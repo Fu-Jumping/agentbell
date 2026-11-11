@@ -120,6 +120,16 @@ fn tools() -> Value {
             "name": "list_pending",
             "description": "查看当前未确认的提醒摘要。",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "mute",
+            "description": "静音提示音与语音指定分钟数（缺省 30 分钟）；minutes 传 0 表示取消静音。卡片仍会显示。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "minutes": {"type": "integer", "description": "静音时长（分钟），0 取消静音"}
+                }
+            }
         }
     ])
 }
@@ -140,6 +150,10 @@ fn call_tool(
                 "pending": status.get("pending_items").cloned().unwrap_or(json!([])),
                 "muted": status.get("muted").cloned().unwrap_or(json!(false)),
             })
+        }
+        "mute" => {
+            let minutes = args.get("minutes").and_then(|v| v.as_u64()).unwrap_or(30);
+            runtime.block_on(ipc::send_command("mute", json!({ "minutes": minutes })))?
         }
         other => return Err(format!("未知工具：{other}")),
     };

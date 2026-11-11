@@ -79,6 +79,22 @@ enum Cmd {
     },
     /// 查询后台状态
     Status,
+    /// 确认全部提醒并收起卡片
+    Ack,
+    /// 打开待处理提醒列表视图
+    List,
+    /// 确认单条提醒
+    AckOne {
+        #[arg(long)]
+        id: String,
+    },
+    /// 静音提示音与语音；不带参数为 30 分钟，0 取消
+    Mute {
+        #[arg(long)]
+        minutes: Option<u64>,
+    },
+    /// 取消静音
+    Unmute,
     /// 让后台正常退出（释放托盘图标）
     Quit,
 }
@@ -145,6 +161,46 @@ fn main() {
                 print_doctor(&report);
             }
         }
+        Cmd::Ack => match runtime().block_on(ipc::send_command("ack", json!({}))) {
+            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+            Err(e) => {
+                eprintln!("后台未运行或不可达：{e}");
+                std::process::exit(1);
+            }
+        },
+        Cmd::List => match runtime().block_on(ipc::send_command("list", json!({}))) {
+            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+            Err(e) => {
+                eprintln!("后台未运行或不可达：{e}");
+                std::process::exit(1);
+            }
+        },
+        Cmd::AckOne { id } => {
+            match runtime().block_on(ipc::send_command("ack_one", json!({ "target_id": id }))) {
+                Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(e) => {
+                    eprintln!("后台未运行或不可达：{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Mute { minutes } => {
+            let payload = json!({ "minutes": minutes });
+            match runtime().block_on(ipc::send_command("mute", payload)) {
+                Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+                Err(e) => {
+                    eprintln!("后台未运行或不可达：{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Cmd::Unmute => match runtime().block_on(ipc::send_command("unmute", json!({}))) {
+            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+            Err(e) => {
+                eprintln!("后台未运行或不可达：{e}");
+                std::process::exit(1);
+            }
+        },
         Cmd::Quit => match runtime().block_on(ipc::send_command("quit", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => eprintln!("后台未运行：{e}"),
@@ -282,9 +338,29 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
     let target = paths::install_dir();
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
 
+    let source = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "无法定位当前程序目录".to_string())?;
+
+    // 先算出哪些文件有变化：全部未变化时不打扰运行中的后台。
+    let changed: Vec<&str> = paths::exe_names()
+        .into_iter()
+        .filter(|name| {
+            let from = source.join(name);
+            let to = target.join(name);
+            from.exists()
+                && !matches!(
+                    (std::fs::metadata(&from), std::fs::metadata(&to)),
+                    (Ok(a), Ok(b)) if a.len() == b.len()
+                )
+        })
+        .collect();
+
     // 覆盖前先让旧实例正常退出，避免托盘残留与文件占用
     let target_exe = target.join(paths::daemon_exe_name());
-    if target_exe.exists() {
+    if !changed.is_empty() && target_exe.exists() {
         let _ = runtime().block_on(ipc::send_command("quit", json!({})));
         for _ in 0..20 {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -297,23 +373,36 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
             }
         }
     }
-    let source = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| "无法定位当前程序目录".to_string())?;
 
     let mut copied = Vec::new();
+    let mut skipped = Vec::new();
     for name in paths::exe_names() {
         let from = source.join(name);
         if !from.exists() {
             continue;
         }
         let to = target.join(name);
-        std::fs::copy(&from, &to).map_err(|e| format!("复制 {name} 失败：{e}"))?;
+        // 大小一致视为未变化，跳过复制：避免目标文件被运行中的会话占用时部署失败。
+        let same_size = matches!(
+            (std::fs::metadata(&from), std::fs::metadata(&to)),
+            (Ok(a), Ok(b)) if a.len() == b.len()
+        );
+        if same_size {
+            skipped.push(name);
+            continue;
+        }
+        if std::fs::copy(&from, &to).is_err() {
+            // 目标被运行中的进程占用时（如 ZCode 会话正挂着 MCP 服务），
+            // 先把旧文件改名让位再放新文件；改名也失败才报错。
+            let old = target.join(format!("{name}.old"));
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&to, &old).map_err(|e| format!("复制 {name} 失败：{e}"))?;
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("替换 {name} 失败（旧文件已留作 .old）：{e}"))?;
+        }
         copied.push(name);
     }
-    if copied.is_empty() {
+    if copied.is_empty() && skipped.is_empty() {
         return Err("同目录下没有找到可安装的 AgentBell 程序".into());
     }
 
@@ -357,6 +446,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
         "ok": true,
         "install_dir": target.to_string_lossy(),
         "copied": copied,
+        "skipped_unchanged": skipped,
         "autostart": autostart,
         "hint": if cfg!(windows) {
             "请从安装目录启动 agentbell.exe；若已有旧实例在运行，先退出旧实例。"

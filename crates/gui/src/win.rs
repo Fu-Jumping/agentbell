@@ -80,12 +80,18 @@ pub fn create_card_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
+    use tauri::menu::Submenu;
+
     let test = MenuItem::with_id(app, "test", "发送测试提醒", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "显示最后一条", true, None::<&str>)?;
-    let ack = MenuItem::with_id(app, "ack", "确认当前提醒", true, None::<&str>)?;
-    let mute = MenuItem::with_id(app, "mute", "静音 / 取消静音", true, None::<&str>)?;
+    let list = MenuItem::with_id(app, "list", "待处理列表", true, None::<&str>)?;
+    let unmute = MenuItem::with_id(app, "unmute", "取消静音", true, None::<&str>)?;
+    let m30 = MenuItem::with_id(app, "mute30", "静音 30 分钟", true, None::<&str>)?;
+    let m60 = MenuItem::with_id(app, "mute60", "静音 1 小时", true, None::<&str>)?;
+    let m180 = MenuItem::with_id(app, "mute180", "静音 3 小时", true, None::<&str>)?;
+    let mute_menu = Submenu::with_items(app, "静音", true, &[&m30, &m60, &m180, &unmute])?;
     let quit = MenuItem::with_id(app, "quit", "退出 AgentBell", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&test, &show, &ack, &mute, &quit])?;
+    let menu = Menu::with_items(app, &[&test, &show, &list, &mute_menu, &quit])?;
 
     let tray_state = state.clone();
     let mut builder = TrayIconBuilder::new()
@@ -96,9 +102,18 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "quit" => app.exit(0),
             "test" => tray_state.emit_test(),
             "show" => tray_state.show_last(),
-            "ack" => tray_state.ack_all("tray:ack"),
-            "mute" => {
-                tray_state.toggle_mute();
+            "list" => tray_state.open_pending_list(),
+            "mute30" => {
+                tray_state.mute_for_minutes(30);
+            }
+            "mute60" => {
+                tray_state.mute_for_minutes(60);
+            }
+            "mute180" => {
+                tray_state.mute_for_minutes(180);
+            }
+            "unmute" => {
+                tray_state.mute_for_minutes(0);
             }
             _ => {}
         });
@@ -111,7 +126,12 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             ..
         } = event
         {
-            click_state.show_last();
+            // 多条待处理时左键直接看列表；否则显示最后一条卡片。
+            if click_state.pending() >= 2 {
+                click_state.open_pending_list();
+            } else {
+                click_state.show_last();
+            }
         }
     });
 
@@ -119,15 +139,18 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
 
-    builder.build(app)?;
+    let tray = builder.build(app)?;
+    let _ = state.tray.set(tray);
     Ok(())
 }
 
 pub fn show_reminder(state: &AppState, reminder: &Reminder) {
     let Some(app) = state.app.get() else {
+        crate::pipe::log("show_reminder: no app handle");
         return;
     };
     let Some(window) = app.get_webview_window("card") else {
+        crate::pipe::log("show_reminder: card window missing");
         return;
     };
 
@@ -136,7 +159,29 @@ pub fn show_reminder(state: &AppState, reminder: &Reminder) {
         "window.agentbellShow && window.agentbellShow({payload});"
     ));
 
-    position_and_show(&window);
+    anchor_and_show(&window, 380.0, 178.0);
+}
+
+/// 打开待处理列表视图；没有待处理时收起窗口。
+pub fn show_pending_list(state: &AppState) {
+    let items = state.pending_items();
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("card") else {
+        return;
+    };
+    if items.is_empty() {
+        hide_card(state);
+        return;
+    }
+    let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    let _ = window.eval(&format!(
+        "window.agentbellShowList && window.agentbellShowList({payload});"
+    ));
+    // 列表高度由前端按内容量好后回调 resize_card 调整，这里只负责显示。
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
 }
 
 pub fn hide_card(state: &AppState) {
@@ -168,27 +213,63 @@ fn hwnd_of(window: &WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
 
 // ---------------- 定位与显示 ----------------
 
-/// Windows：Win32 精确控制「置顶显示但不抢焦点」。
+/// 计算「本进程坐标空间 → 真实物理像素」下，把逻辑尺寸换算成应传给 SetWindowPos 的值。
+/// 通过对比显示器信息的坐标宽度与真实物理像素宽度自动探测：
+/// - 进程按物理坐标工作（per-monitor aware）：比例 = 显示器缩放比
+/// - 进程坐标被虚拟化放大：比例 = 缩放比 × 虚拟化系数
+/// 两种情况都能得到正确的 SetWindowPos 尺寸。
 #[cfg(windows)]
-fn position_and_show(window: &WebviewWindow) {
+unsafe fn win32_scale_for(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> f64 {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, GetMonitorInfoW, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFO,
+        MONITORINFOEXW,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !GetMonitorInfoW(hmon, &mut info as *mut _ as *mut MONITORINFO).as_bool() {
+        return 1.0;
+    }
+    let mut dm = DEVMODEW::default();
+    dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    let mut dpi: u32 = 0;
+    let mut dpi_y: u32 = 0;
+    let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    let s = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    if EnumDisplaySettingsW(PCWSTR::from_raw(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm)
+        .as_bool()
+        && dm.dmPelsWidth > 0
+    {
+        let gui_w = (info.monitorInfo.rcMonitor.right - info.monitorInfo.rcMonitor.left) as f64;
+        let phys_w = dm.dmPelsWidth as f64;
+        if gui_w > 0.0 {
+            return s * (gui_w / phys_w);
+        }
+    }
+    s
+}
+
+/// Windows：Win32 精确控制「置顶显示但不抢焦点」，支持指定逻辑尺寸（单卡/列表）。
+#[cfg(windows)]
+fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     };
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     };
 
     let Some(hwnd) = hwnd_of(window) else {
+        crate::pipe::log("anchor_and_show: no hwnd");
         return;
     };
     unsafe {
-        let dpi = GetDpiForWindow(hwnd);
-        let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-
         let mut point = POINT::default();
         if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).is_err() {
+            crate::pipe::log("anchor_and_show: GetCursorPos failed");
             return;
         }
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
@@ -197,16 +278,18 @@ fn position_and_show(window: &WebviewWindow) {
             ..Default::default()
         };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            crate::pipe::log("anchor_and_show: GetMonitorInfoW failed");
             return;
         }
 
-        let width = (380.0 * scale) as i32;
-        let height = (178.0 * scale) as i32;
+        let scale = win32_scale_for(monitor);
+        let width = (logical_w * scale) as i32;
+        let height = (logical_h * scale) as i32;
         let margin = (16.0 * scale) as i32;
         let x = info.rcWork.right - width - margin;
         let y = info.rcWork.bottom - height - margin;
 
-        let _ = SetWindowPos(
+        let placed = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
             x,
@@ -215,13 +298,24 @@ fn position_and_show(window: &WebviewWindow) {
             height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+        if placed.is_err() {
+            crate::pipe::log(&format!(
+                "anchor_and_show: SetWindowPos failed at {x},{y} {width}x{height} err={:?}",
+                placed.unwrap_err()
+            ));
+        } else {
+            crate::pipe::log(&format!(
+                "anchor_and_show: ok at {x},{y} {width}x{height} scale={scale:.2} cursor={}",
+                point.x
+            ));
+        }
     }
 }
 
 /// macOS / Linux：用 Tauri 的窗口 API 定位到鼠标所在屏幕右下角。
 /// 注意：此分支未在真机上验证，行为差异（是否抢焦点）见 docs/cross-platform-plan.md。
 #[cfg(not(windows))]
-fn position_and_show(window: &WebviewWindow) {
+fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
     use tauri::PhysicalPosition;
 
     let app = window.app_handle().clone();
@@ -233,8 +327,8 @@ fn position_and_show(window: &WebviewWindow) {
     };
 
     let scale = monitor.scale_factor();
-    let width = (380.0 * scale) as i32;
-    let height = (178.0 * scale) as i32;
+    let width = (logical_w * scale) as i32;
+    let height = (logical_h * scale) as i32;
     let margin = (16.0 * scale) as i32;
     let work = monitor.work_area();
     let x = work.x + work.width - width - margin;
@@ -244,6 +338,31 @@ fn position_and_show(window: &WebviewWindow) {
     let _ = window.set_position(PhysicalPosition::new(x, y));
     let _ = window.set_size(tauri::PhysicalSize::new(width, height));
     let _ = window.show();
+}
+
+/// 前端量好内容高度后回调：调整窗口尺寸并保持右下角锚定。
+#[tauri::command]
+pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window("card") {
+        let h = height.clamp(120.0, 460.0);
+        anchor_and_show(&window, 380.0, h);
+    }
+}
+
+/// 列表行内撤销单条提醒。
+#[tauri::command]
+pub fn ack_one(state: tauri::State<'_, Arc<AppState>>, id: String) {
+    state.dismiss(&id, "ui:ack_one");
+}
+
+/// 仅收起当前视图（不确认任何提醒）。
+#[tauri::command]
+pub fn dismiss_view(state: tauri::State<'_, Arc<AppState>>) {
+    crate::pipe::log("dismiss_view");
+    hide_card(state.inner().as_ref());
 }
 
 #[tauri::command]

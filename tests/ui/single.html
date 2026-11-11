@@ -11,19 +11,37 @@
 <body>
   <iframe id="card" src="../../crates/gui/ui/index.html"></iframe>
   <script>
-    // 从 URL 参数读取变体：c1 完成 / c2 待处理 / c3 异常 / c4 长文本
+    // 从 URL 参数读取变体：c1 完成 / c2 待处理 / c3 异常 / c4 长文本 / list 列表
     const which = new URLSearchParams(location.search).get("v") || "c2";
     const now = new Date().toISOString();
+    const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
     const mocks = {
       c1: { level: 1, agent_name: "ZCode", event_label: "已完成", title: "重构登录模块并补充测试", message: "", project: "DokiTV", duplicates: 1, cwd: "E:\\p", session_id: "019f-aa11", occurred_at: now },
       c2: { level: 2, agent_name: "Qoder", event_label: "待处理", title: "优化首页性能", message: "工具 Bash 请求确认：cargo build --release", project: "photography", duplicates: 3, cwd: "E:\\p", session_id: "34991fba", occurred_at: now },
       c3: { level: 3, agent_name: "ZCode", event_label: "异常", transient: true, title: "重构登录模块", message: "文件被其他进程占用，写入失败：crates/core/src/event.rs", project: "agentbell", duplicates: 1, cwd: "E:\\p", session_id: "07c7c94f", occurred_at: now },
-      c4: { level: 1, agent_name: "Codex", event_label: "已完成", title: "把整个构建流水线从 Jenkins 迁移到 GitHub Actions 并补齐三平台自动构建检查", message: "已修改 12 个文件：.github/workflows/ci.yml 新增，scripts/package.ps1 与 scripts/package.sh 新增，README 更新平台支持说明，全部测试通过", project: "build-migration", duplicates: 2, cwd: "", session_id: "cc-demo-0002", occurred_at: now }
+      c4: { level: 1, agent_name: "Codex", event_label: "已完成", title: "把整个构建流水线从 Jenkins 迁移到 GitHub Actions 并补齐三平台自动构建检查", message: "已修改 12 个文件：.github/workflows/ci.yml 新增，scripts/package.ps1 与 scripts/package.sh 新增，README 更新平台支持说明，全部测试通过", project: "build-migration", duplicates: 2, cwd: "", session_id: "cc-demo-0002", occurred_at: now },
+      list: [
+        { id: "r1", level: 2, agent_name: "Qoder", event_label: "待处理", title: "优化首页性能", message: "工具 Bash 请求确认：cargo build --release", project: "photography", duplicates: 3, cwd: "E:\\p", session_id: "34991fba", occurred_at: ago(4) },
+        { id: "r2", level: 2, agent_name: "ZCode", event_label: "待处理", title: "跨平台改造的窗口定位分支需要真机验证", message: "需要你选择：优先 macOS 还是 Linux", project: "agentbell", duplicates: 1, cwd: "E:\\p", session_id: "07c7c94f", occurred_at: ago(12) },
+        { id: "r3", level: 3, agent_name: "WorkBuddy", event_label: "异常", transient: true, title: "批量重命名脚本执行失败", message: "路径包含非法字符：E:\\work|tmp", project: "scripts", duplicates: 1, cwd: "E:\\p", session_id: "wb-8812", occurred_at: ago(31) }
+      ]
     };
     const frame = document.getElementById("card");
+    if (which === "list") {
+      frame.style.height = "300px";
+    }
+    const theme = new URLSearchParams(location.search).get("theme");
     frame.addEventListener("load", () => {
-      frame.contentWindow.agentbellShow(mocks[which]);
+      const win = frame.contentWindow;
       const doc = frame.contentDocument;
+      if (theme === "dark" || theme === "light") {
+        doc.documentElement.style.colorScheme = theme;
+      }
+      if (which === "list") {
+        win.agentbellShowList(mocks.list);
+      } else {
+        win.agentbellShow(mocks[which]);
+      }
       const card = doc.getElementById("card");
       card.style.animationDuration = "0.001s";
       const drain = doc.getElementById("drain");

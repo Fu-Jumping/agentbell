@@ -74,16 +74,20 @@ async fn server_loop(state: Arc<AppState>) {
 }
 
 /// 一问一答：读一行请求，回一行响应。
+/// 整体限时限 5 秒：半连接/僵死客户端不会长期占用管道实例。
 async fn serve_connection(
     state: &AppState,
     reader: &mut BufReader<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
 ) {
-    let mut line = String::new();
-    if reader.read_line(&mut line).await.is_ok() && !line.trim().is_empty() {
-        let response = handle_line(state, line.trim());
-        let _ = reader.write_all(format!("{response}\n").as_bytes()).await;
-        let _ = reader.flush().await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.is_ok() && !line.trim().is_empty() {
+            let response = handle_line(state, line.trim());
+            let _ = reader.write_all(format!("{response}\n").as_bytes()).await;
+            let _ = reader.flush().await;
+        }
+    })
+    .await;
 }
 
 fn handle_line(state: &AppState, line: &str) -> String {
@@ -110,6 +114,7 @@ fn handle_line(state: &AppState, line: &str) -> String {
                     "pending": state.pending(),
                     "pending_items": state.pending_summaries(),
                     "muted": state.is_muted(),
+                    "mute_remaining_secs": state.mute_remaining_secs(),
                     "current": state.current_summary(),
                 })
                 .to_string(),
@@ -117,9 +122,33 @@ fn handle_line(state: &AppState, line: &str) -> String {
                     state.ack_all(&format!("pipe:{action}"));
                     json!({"v": 1, "id": id, "ok": true}).to_string()
                 }
+                "ack_one" => {
+                    let target = payload.get("target_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if target.is_empty() {
+                        json!({"v": 1, "id": id, "ok": false, "error": "missing target_id"}).to_string()
+                    } else {
+                        state.dismiss(target, "pipe:ack_one");
+                        json!({"v": 1, "id": id, "ok": true}).to_string()
+                    }
+                }
+                "list" => {
+                    state.open_pending_list();
+                    json!({"v": 1, "id": id, "ok": true, "count": state.pending()}).to_string()
+                }
                 "mute" => {
-                    let muted = state.toggle_mute();
-                    json!({"v": 1, "id": id, "ok": true, "muted": muted}).to_string()
+                    let minutes = payload.get("minutes").and_then(|v| v.as_u64());
+                    let remaining = match minutes {
+                        Some(m) => state.mute_for_minutes(m),
+                        None => {
+                            state.toggle_mute();
+                            state.mute_remaining_secs().unwrap_or(0)
+                        }
+                    };
+                    json!({"v": 1, "id": id, "ok": true, "mute_remaining_secs": remaining}).to_string()
+                }
+                "unmute" => {
+                    state.mute_for_minutes(0);
+                    json!({"v": 1, "id": id, "ok": true, "muted": false}).to_string()
                 }
                 "test" => {
                     state.emit_test();

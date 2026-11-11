@@ -3,7 +3,6 @@ use agentbell_core::{session, util};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
@@ -32,14 +31,15 @@ pub struct Reminder {
 
 pub struct AppState {
     pub app: OnceLock<AppHandle>,
+    pub tray: OnceLock<tauri::tray::TrayIcon>,
     pub current: Mutex<Option<Reminder>>,
     pub last: Mutex<Option<Reminder>>,
     /// 尚未被用户确认的重要提醒（needs_input / 常驻 error）。
     pub pending: Mutex<Vec<Reminder>>,
     pub dedup: Mutex<HashMap<String, (Instant, String, u32)>>,
     pub audio: mpsc::Sender<AudioJob>,
-    pub unread: AtomicUsize,
-    pub muted: AtomicBool,
+    /// 定时静音的截止时刻；None 表示未静音。
+    pub mute_until: Mutex<Option<Instant>>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -47,17 +47,75 @@ impl AppState {
     pub fn new(audio: mpsc::Sender<AudioJob>) -> Arc<Self> {
         let state = Arc::new(Self {
             app: OnceLock::new(),
+            tray: OnceLock::new(),
             current: Mutex::new(None),
             last: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
             dedup: Mutex::new(HashMap::new()),
             audio,
-            unread: AtomicUsize::new(0),
-            muted: AtomicBool::new(false),
+            mute_until: Mutex::new(None),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
         state
+    }
+
+    // ---------------- 静音 ----------------
+
+    pub fn is_muted(&self) -> bool {
+        let mut mute = self.mute_until.lock().unwrap();
+        let muted = mute.map(|until| Instant::now() < until).unwrap_or(false);
+        if !muted && mute.is_some() {
+            *mute = None;
+            drop(mute);
+            self.update_tray_tooltip();
+        }
+        muted
+    }
+
+    /// 静音指定分钟；0 表示取消静音。返回剩余秒数。
+    pub fn mute_for_minutes(&self, minutes: u64) -> u64 {
+        let mut mute = self.mute_until.lock().unwrap();
+        *mute = if minutes == 0 {
+            None
+        } else {
+            Some(Instant::now() + Duration::from_secs(minutes * 60))
+        };
+        let remaining = mute
+            .map(|until| until.duration_since(Instant::now()).as_secs())
+            .unwrap_or(0);
+        drop(mute);
+        self.update_tray_tooltip();
+        remaining
+    }
+
+    /// 无参调用时切换：静音中则取消，否则默认静音 30 分钟。
+    pub fn toggle_mute(&self) -> bool {
+        if self.is_muted() {
+            self.mute_for_minutes(0);
+            false
+        } else {
+            self.mute_for_minutes(30);
+            true
+        }
+    }
+
+    pub fn mute_remaining_secs(&self) -> Option<u64> {
+        self.mute_until
+            .lock()
+            .unwrap()
+            .map(|until| until.saturating_duration_since(Instant::now()).as_secs())
+            .filter(|s| *s > 0)
+    }
+
+    fn update_tray_tooltip(&self) {
+        if let Some(tray) = self.tray.get() {
+            let text = match self.mute_remaining_secs() {
+                Some(secs) => format!("AgentBell（静音中，剩余约 {} 分钟）", (secs + 59) / 60),
+                None => "AgentBell".to_string(),
+            };
+            let _ = tray.set_tooltip(Some(text));
+        }
     }
 
     pub fn handle_event(&self, payload: Value) -> Value {
@@ -205,13 +263,12 @@ impl AppState {
         *self.current.lock().unwrap() = Some(reminder.clone());
         *self.last.lock().unwrap() = Some(reminder.clone());
         if level >= 2 {
-            self.unread.fetch_add(1, Ordering::Relaxed);
             self.push_pending(reminder.clone());
         }
 
         crate::win::show_reminder(self, &reminder);
 
-        if !self.muted.load(Ordering::Relaxed) {
+        if !self.is_muted() {
             let _ = self.audio.send(AudioJob::Beep(level));
             let speech = format!(
                 "{} {}，对话《{}》",
@@ -222,22 +279,13 @@ impl AppState {
             let _ = self.audio.send(AudioJob::Speak(speech));
         }
 
-        // 普通提醒与临时提醒（工具执行失败）到期自动收起。
+        // 普通提醒与临时提醒（工具执行失败）到期自动收起：只撤销这一条，不动其他待处理。
         if level == 1 || reminder.transient {
             if let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) {
                 let reminder_id = reminder.id.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(8)).await;
-                    let should_hide = this
-                        .current
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .map(|r| r.id == reminder_id)
-                        .unwrap_or(false);
-                    if should_hide {
-                        this.ack_all("auto-hide:transient");
-                    }
+                    this.dismiss(&reminder_id, "auto-hide:transient");
                 });
             }
         }
@@ -290,7 +338,40 @@ impl AppState {
         crate::win::hide_card(self);
         *self.current.lock().unwrap() = None;
         self.pending.lock().unwrap().clear();
-        self.unread.store(0, Ordering::Relaxed);
+    }
+
+    /// 撤销单条提醒（自动收起 / 列表行内 ×）：只处理这一条，其他待处理保持不变。
+    pub fn dismiss(&self, id: &str, reason: &str) {
+        let mut pending = self.pending.lock().unwrap();
+        let before = pending.len();
+        pending.retain(|r| r.id != id);
+        let removed = before != pending.len();
+        drop(pending);
+        if removed {
+            crate::pipe::log(&format!("dismiss reason={reason} id={id}"));
+        }
+        let is_current = self
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.id == id)
+            .unwrap_or(false);
+        if is_current {
+            crate::win::hide_card(self);
+            *self.current.lock().unwrap() = None;
+            // 列表可能还开着：刷新为剩余项。
+            crate::win::show_pending_list(self);
+        }
+    }
+
+    /// 打开待处理列表视图（无待处理时不动作）。
+    pub fn open_pending_list(&self) {
+        crate::win::show_pending_list(self);
+    }
+
+    pub fn pending(&self) -> usize {
+        self.pending.lock().unwrap().len()
     }
 
     /// 未确认提醒的摘要（status / MCP list_pending 用）。
@@ -324,18 +405,9 @@ impl AppState {
         }
     }
 
-    pub fn toggle_mute(&self) -> bool {
-        let next = !self.muted.load(Ordering::Relaxed);
-        self.muted.store(next, Ordering::Relaxed);
-        next
-    }
-
-    pub fn pending(&self) -> usize {
-        self.unread.load(Ordering::Relaxed)
-    }
-
-    pub fn is_muted(&self) -> bool {
-        self.muted.load(Ordering::Relaxed)
+    /// 待处理列表视图需要的完整数据。
+    pub fn pending_items(&self) -> Vec<Reminder> {
+        self.pending.lock().unwrap().clone()
     }
 
     pub fn current_summary(&self) -> Value {
@@ -378,7 +450,7 @@ impl AppState {
         *self.current.lock().unwrap() = Some(reminder.clone());
         *self.last.lock().unwrap() = Some(reminder.clone());
         crate::win::show_reminder(self, &reminder);
-        if !self.muted.load(Ordering::Relaxed) {
+        if !self.is_muted() {
             let _ = self.audio.send(AudioJob::Beep(1));
             let _ = self
                 .audio

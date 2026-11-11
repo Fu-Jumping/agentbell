@@ -18,7 +18,7 @@
 | 单实例 | 命名互斥量 | 锁文件（24h 残留自动抢占） | 同左 | ✅ 已实现 |
 | 提示音 | MessageBeep 按级别分级 | `afplay` 系统声音（Ping/Sosumi/Basso） | `canberra-gtk-play`（缺失则静默） | ✅ 已实现 |
 | 语音播报 | SAPI（SpVoice，中文看系统语音包） | `say -r 160` | `espeak-ng` / `spd-say` / `espeak` 依次尝试 | ✅ 已实现；Linux 中文语音依赖系统安装 |
-| 卡片定位 | Win32：置顶 + 不抢焦点 + 多显示器 DPI | Tauri 窗口 API | 同左 | ⚠️ 代码已写，**未真机验证**；Unix 下不保证「不抢焦点」 |
+| 卡片定位 | Win32：置顶 + 不抢焦点；按显示器真实像素自动探测坐标缩放（多屏异缩放率实测通过） | Tauri 窗口 API | 同左 | ⚠️ Windows 分支已实测；Unix 分支未真机验证，不保证「不抢焦点」 |
 | 开机自启 | 注册表 HKCU Run | 未做 | 未做 | ⚠️ 见 §4 |
 | 打开项目目录 | explorer.exe | `open` | `xdg-open` | ✅ 已实现 |
 

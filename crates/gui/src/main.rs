@@ -20,8 +20,11 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             win::ack,
+            win::ack_one,
             win::dismiss,
-            win::open_project
+            win::dismiss_view,
+            win::open_project,
+            win::resize_card
         ])
         .setup(move |app| {
             let _ = state.app.set(app.handle().clone());

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>AgentBell 卡片预览</title>
+<style>
+  body {
+    margin: 0;
+    padding: 24px;
+    background: #17171c;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    display: flex;
+    flex-direction: column;
+    gap: 26px;
+  }
+  .slot { width: 380px; }
+  .slot .caption {
+    color: rgba(255, 255, 255, 0.45);
+    font-size: 11px;
+    margin: 0 0 8px 2px;
+  }
+  iframe {
+    width: 380px;
+    height: 178px;
+    border: none;
+    display: block;
+    border-radius: 16px;
+  }
+</style>
+</head>
+<body>
+  <div class="slot">
+    <p class="caption">1 · 完成（绿色对勾，8 秒自动收起 → 底部倒计时进度条）</p>
+    <iframe id="c1" src="../../crates/gui/ui/index.html"></iframe>
+  </div>
+  <div class="slot">
+    <p class="caption">2 · 待处理（琥珀色旗子，常驻 + 橙环脉冲；补充信息展示待确认内容；×3 重复合并）</p>
+    <iframe id="c2" src="../../crates/gui/ui/index.html"></iframe>
+  </div>
+  <div class="slot">
+    <p class="caption">3 · 异常 / 工具执行失败（红色叉，临时 → 自动收起；补充信息展示错误详情）</p>
+    <iframe id="c3" src="../../crates/gui/ui/index.html"></iframe>
+  </div>
+  <div class="slot">
+    <p class="caption">4 · 长标题 + 长补充信息（各两行截断；无项目目录时隐藏「打开项目」）</p>
+    <iframe id="c4" src="../../crates/gui/ui/index.html"></iframe>
+  </div>
+
+  <script>
+    const now = new Date().toISOString();
+    const mocks = {
+      c1: {
+        level: 1, agent_name: "ZCode", event_label: "已完成",
+        title: "重构登录模块并补充测试",
+        message: "",
+        project: "DokiTV", duplicates: 1,
+        cwd: "E:\\project\\code\\dokitev",
+        session_id: "019f-aa11", occurred_at: now
+      },
+      c2: {
+        level: 2, agent_name: "Qoder", event_label: "待处理",
+        title: "优化首页性能",
+        message: "工具 Bash 请求确认：cargo build --release",
+        project: "photography", duplicates: 3,
+        cwd: "E:\\project\\code\\photography",
+        session_id: "34991fba", occurred_at: now
+      },
+      c3: {
+        level: 3, agent_name: "ZCode", event_label: "异常", transient: true,
+        title: "重构登录模块",
+        message: "文件被其他进程占用，写入失败：crates/core/src/event.rs",
+        project: "agentbell", duplicates: 1,
+        cwd: "E:\\project\\code\\agentbell",
+        session_id: "07c7c94f", occurred_at: now
+      },
+      c4: {
+        level: 1, agent_name: "Codex", event_label: "已完成",
+        title: "把整个构建流水线从 Jenkins 迁移到 GitHub Actions 并补齐三平台自动构建检查",
+        message: "已修改 12 个文件：.github/workflows/ci.yml 新增，scripts/package.ps1 与 scripts/package.sh 新增，README 更新平台支持说明，全部测试通过",
+        project: "build-migration", duplicates: 2,
+        cwd: "",
+        session_id: "cc-demo-0002", occurred_at: now
+      }
+    };
+
+    for (const [id, mock] of Object.entries(mocks)) {
+      const frame = document.getElementById(id);
+      frame.addEventListener("load", () => {
+        frame.contentWindow.agentbellShow(mock);
+        const doc = frame.contentDocument;
+        const card = doc.getElementById("card");
+        // 立刻跳到动画终态，进度条停在 55% 便于预览
+        card.style.animationDuration = "0.001s";
+        const drain = doc.getElementById("drain");
+        drain.style.animation = "none";
+        drain.style.width = "55%";
+      });
+    }
+  </script>
+</body>
+</html>

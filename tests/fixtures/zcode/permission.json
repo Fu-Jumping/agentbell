@@ -1,0 +1,8 @@
+{
+  "session_id": "019f-demo-prompt-0001",
+  "transcript_path": "C:\\Users\\fzp\\.zcode\\projects\\E--work-demo\\019f-demo-prompt-0001.jsonl",
+  "cwd": "E:\\work\\demo",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": { "command": "cargo test", "description": "跑测试" }
+}

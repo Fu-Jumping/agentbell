@@ -1,0 +1,53 @@
+# AgentBell 跨平台改造方案
+
+状态：**第一阶段（平台分支落地）已完成，macOS/Linux 待真机验证。**
+日期：2026-11-11
+
+## 1. 目标与非目标
+
+- 目标：同一份代码在 Windows / macOS / Linux 上都能构建出可用的后台 + CLI + MCP，ZCode / Claude Code 等跨平台智能体可接入。
+- 非目标（本期）：各平台安装器（.dmg / .deb / .AppImage）、系统原生通知中心的深度整合、多语言界面。
+
+## 2. 分层改造矩阵
+
+| 层 | Windows | macOS | Linux | 状态 |
+|---|---|---|---|---|
+| 数据目录 | `%LOCALAPPDATA%\AgentBell` | `~/Library/Application Support/AgentBell` | `$XDG_DATA_HOME/agentbell` | ✅ 已实现 |
+| 安装目录 | `%LOCALAPPDATA%\Programs\AgentBell` | 数据目录 `bin/` | 数据目录 `bin/` | ✅ 已实现 |
+| 本机通信 | 命名管道 `\\.\pipe\agentbell.v1.<user>` | Unix 域套接字 | Unix 域套接字 `<data>/agentbell.<user>.sock` | ✅ 已实现（core/cli/mcp 已通过 Linux 交叉编译检查） |
+| 单实例 | 命名互斥量 | 锁文件（24h 残留自动抢占） | 同左 | ✅ 已实现 |
+| 提示音 | MessageBeep 按级别分级 | `afplay` 系统声音（Ping/Sosumi/Basso） | `canberra-gtk-play`（缺失则静默） | ✅ 已实现 |
+| 语音播报 | SAPI（SpVoice，中文看系统语音包） | `say -r 160` | `espeak-ng` / `spd-say` / `espeak` 依次尝试 | ✅ 已实现；Linux 中文语音依赖系统安装 |
+| 卡片定位 | Win32：置顶 + 不抢焦点 + 多显示器 DPI | Tauri 窗口 API | 同左 | ⚠️ 代码已写，**未真机验证**；Unix 下不保证「不抢焦点」 |
+| 开机自启 | 注册表 HKCU Run | 未做 | 未做 | ⚠️ 见 §4 |
+| 打开项目目录 | explorer.exe | `open` | `xdg-open` | ✅ 已实现 |
+
+## 3. 关键取舍
+
+1. **通信层用行式 JSON over 本机通道**（命名管道/域套接字），协议自带版本号（`v: 1`），新旧版本混用时可识别。
+2. **Unix 分支优先用系统自带命令**（afplay/say/canberra），不引入额外依赖；装不上就静默跳过，不阻塞提醒卡片。
+3. **弹窗定位的「不抢焦点」只有 Windows 做到精确保证**（SWP_NOACTIVATE）。macOS/Linux 用 Tauri 通用 API，焦点行为以真机测试为准；如不可接受，macOS 可改用 NSPanel no-activate（后续项）。
+4. **事件协议新增 `transient` 可选字段**（工具执行失败的临时红色提醒），旧版后台收到该字段会忽略，向前兼容。
+
+## 4. 剩余工作（按优先级）
+
+1. **CI 三平台构建矩阵**（.github/workflows/ci.yml 已配置）：macOS/Linux runner 上首次真实编译 GUI crate，修掉窗口/音频分支的编译问题。
+2. **真机验收清单**（每平台）：
+   - 单实例锁生效；杀进程后锁可恢复（Linux/macOS）
+   - socket 残留清理逻辑（崩溃后重启能重新绑定）
+   - 卡片定位到鼠标所在显示器右下角；置顶；是否抢焦点
+   - 提示音 + 语音（macOS：`say` 中文；Linux：espeak-ng 中文语音包 `pacman -S espeak-ng` / `apt install espeak-ng` + `espeak-ng-data` 中文）
+   - spool 补发、CLI notify、MCP roundtrip
+   - ZCode / Claude Code hook 触发（两平台路径用正斜杠已处理）
+3. **开机自启**：
+   - macOS：写 `~/Library/LaunchAgents/com.agentbell.desktop.plist`（LaunchAgent，`launchctl load`）
+   - Linux：写 `~/.config/autostart/agentbell.desktop`（XDG Autostart，主流桌面可用）
+4. **分发**：GitHub Releases 附件（win-x64 zip / macos-universal tar.gz / linux x64 tar.gz）；后续考虑 .dmg 与 .deb。
+5. **可选增强**：Linux 用 `notify-send` 做系统通知中心的补充通道；macOS 用 `osascript` display notification。
+
+## 5. 风险与已知问题
+
+- GUI 的 Unix 分支（win.rs / audio.rs / pipe.rs）尚未在任何真机编译过——CI 会先拦住语法/API 误用。
+- Linux 语音几乎必然缺中文语音包，首次体验是「有卡片无语音」；README 需写明安装指引。
+- Lock 文件方案在 NFS 等网络家目录上语义弱化（少见场景，暂不处理）。
+- ZCode/Qoder/WorkBuddy 等智能体自身在 macOS/Linux 上的目录结构（`~/.zcode` 等）与 Windows 一致性未逐一验证。

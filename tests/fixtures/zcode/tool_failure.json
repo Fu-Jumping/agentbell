@@ -1,0 +1,9 @@
+{
+  "session_id": "019f-demo-prompt-0001",
+  "transcript_path": "C:\\Users\\fzp\\.zcode\\projects\\E--work-demo\\019f-demo-prompt-0001.jsonl",
+  "cwd": "E:\\work\\demo",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Edit",
+  "tool_input": { "file_path": "E:\\work\\demo\\src\\main.rs" },
+  "error": "文件被其他进程占用，写入失败"
+}

@@ -1,0 +1,14 @@
+[package]
+name = "agentbell-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "agentbell-mcp"
+path = "src/main.rs"
+
+[dependencies]
+agentbell-core.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

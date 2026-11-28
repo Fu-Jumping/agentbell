@@ -2,6 +2,7 @@
 //! 弹窗位置用九宫格枚举表达，place 负责把位置换算成屏幕坐标。
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -282,6 +283,13 @@ pub struct Settings {
     pub sound_volume_mode: SoundVolumeMode,
     /// 固定音量的刻度（1–100），sound_volume_mode 为 fixed 时使用。
     pub sound_volume: u8,
+    /// 助手专属提示音（3.4）：助手标识 → 提示音副本路径。文件由 `pick_sound_file`
+    /// 复制进数据目录；取音顺序变为「助手专属 → 事件档位 → 全局 → 系统默认」，
+    /// 表里没登记的助手沿用后面的层。
+    pub agent_sound_files: HashMap<String, String>,
+    /// 按助手关闭提醒（2.7）：列表里的助手一切提醒不入账——不弹卡、不出声、
+    /// 不计数（入账最前面就滤掉）。不在列表里的助手默认全开。
+    pub muted_agents: Vec<String>,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -330,6 +338,9 @@ impl Default for Settings {
             card_screen: CardScreen::FollowMouse,
             sound_volume_mode: SoundVolumeMode::FollowSystem,
             sound_volume: 80,
+            // 助手专属音默认一个都没有（都走全局）；助手提醒默认全开（不静音谁）。
+            agent_sound_files: HashMap::new(),
+            muted_agents: Vec::new(),
         }
     }
 }
@@ -426,6 +437,30 @@ pub fn screen_setup(app: tauri::AppHandle) -> ScreenSetup {
     }
 }
 
+/// 设置页「接入过的助手」一行（3.4 专属提示音 / 2.7 按助手开关）的数据。
+#[derive(Debug, Serialize)]
+pub struct AgentInfo {
+    /// 助手标识（事件里的 agent 字段）。
+    pub id: String,
+    /// 界面显示名（core 的助手名称对照）。
+    pub name: String,
+}
+
+/// 实际接入过的助手：历史留底里出现过的助手标识（判定口径见
+/// `history::agents_seen`——装了但没发来过事件的不算，发来过的永远在列）。
+/// 没接入过任何助手时返回空列表，设置页整块只留「运行出错时弹卡片」开关。
+#[tauri::command]
+pub fn connected_agents() -> Vec<AgentInfo> {
+    let path = crate::history::history_file();
+    crate::history::agents_seen(&path)
+        .into_iter()
+        .map(|id| AgentInfo {
+            name: agentbell_core::event::agent_display_name(&id).to_string(),
+            id,
+        })
+        .collect()
+}
+
 /// 「普通提醒停留时长」只认这几档（2.1）：5/8/15/30 秒，0 表示不自动收起。
 /// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 8 秒。
 fn clamp_auto_hide_secs(secs: u32) -> u32 {
@@ -478,6 +513,10 @@ pub fn save_settings(
             }
         }
     }
+    // 助手专属音的副本同理：失效就当没配过，落回「事件档位 → 全局」的既有顺序。
+    next
+        .agent_sound_files
+        .retain(|_, path| std::path::Path::new(path).is_file());
 
     if next.autostart != previous.autostart {
         let result = if next.autostart {
@@ -913,5 +952,39 @@ mod tests {
             "Settings::default 不该做 I/O，耗时 {:?}",
             started.elapsed()
         );
+    }
+
+    // ---------------- 按助手区分声音 / 按助手关闭提醒（3.4 / 2.7） ----------------
+
+    #[test]
+    fn agent_settings_roundtrip() {
+        let settings = Settings::default();
+        assert!(
+            settings.agent_sound_files.is_empty(),
+            "助手专属音默认一个都没有"
+        );
+        assert!(settings.muted_agents.is_empty(), "助手提醒默认全开");
+
+        let mut settings = Settings::default();
+        settings
+            .agent_sound_files
+            .insert("zcode".into(), r"C:\sounds\zcode.wav".into());
+        settings.muted_agents.push("codex".into());
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            parsed.agent_sound_files.get("zcode").map(String::as_str),
+            Some(r"C:\sounds\zcode.wav")
+        );
+        assert_eq!(parsed.muted_agents, vec!["codex".to_string()]);
+    }
+
+    /// 旧版 settings.json 缺这两个字段时各取默认：专属音没有、提醒全开。
+    #[test]
+    fn old_settings_file_gets_agent_defaults() {
+        let raw = r#"{ "position": "top_left", "sound": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert!(settings.agent_sound_files.is_empty());
+        assert!(settings.muted_agents.is_empty());
     }
 }

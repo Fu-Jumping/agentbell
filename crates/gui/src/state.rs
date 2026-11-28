@@ -320,8 +320,8 @@ impl AppState {
     /// 按当前设置发出提示音与语音播报。优先级从高到低：
     /// 静音 / 免打扰时段（完全无声不念话）→ 会议模式（不出语音、提示音一律最轻）
     /// → 夜间轻声（换最轻星号音、语音音量减半）。
-    /// 提示音按提醒级别取当档配置（三档分事件音），某档没配退回全局提示音，再退回系统默认音。
-    fn play_alert(&self, level: u8, speech: String) {
+    /// 提示音按「助手专属 → 事件档位 → 全局 → 系统默认」的顺序取音（3.4）。
+    fn play_alert(&self, agent: &str, level: u8, speech: String) {
         if self.is_muted() || self.in_dnd_window() {
             return;
         }
@@ -334,7 +334,7 @@ impl AppState {
             (s.sound, s.voice, s.voice_scope)
         };
         if sound {
-            let _ = self.audio.send(self.alert_sound_job(level, light));
+            let _ = self.audio.send(self.alert_sound_job(agent, level, light));
         }
         if voice && !meeting && (scope == VoiceScope::All || level >= 2) {
             let (volume, voice_id, rate) = {
@@ -357,10 +357,12 @@ impl AppState {
     }
 
     /// 组装一条提示音任务。会议模式与夜间轻声时段一律换成最轻的星号音
-    /// （系统默认音的轻档）；否则按级别取当档自定义音频，没配的档退回全局音频，
-    /// 再退回系统默认音。固定音量只随自定义音频下发（2.4）：系统默认音没有
-    /// 音量旋钮，下发了也无处生效。
-    fn alert_sound_job(&self, level: u8, light: bool) -> AudioJob {
+    /// （系统默认音的轻档）；否则按「助手专属 → 事件档位专属 → 全局 → 系统默认」
+    /// 的顺序取音（3.4）：某个助手配了专属音就优先用它，没配的助手沿用三档
+    /// 分事件音，某档没配再退回全局音频，最后退回系统默认音。固定音量只随
+    /// 自定义音频下发（2.4），助手专属音也属自定义音频、同样带音量；
+    /// 系统默认音没有音量旋钮，下发了也无处生效。
+    fn alert_sound_job(&self, agent: &str, level: u8, light: bool) -> AudioJob {
         if light {
             return AudioJob::Sound {
                 level: 1,
@@ -375,7 +377,10 @@ impl AppState {
                 3 => s.sound_file_error.clone(),
                 _ => s.sound_file_completed.clone(),
             };
-            let file = custom_path(tier.or_else(|| s.sound_file.clone()));
+            // 每一级先验副本文件还在不在（被手动删掉视为没配过），再往下一级找。
+            let file = custom_path(s.agent_sound_files.get(agent).cloned())
+                .or_else(|| custom_path(tier))
+                .or_else(|| custom_path(s.sound_file.clone()));
             let volume = if file.is_some() {
                 s.sound_volume_value()
             } else {
@@ -401,10 +406,10 @@ impl AppState {
         let _ = self.audio.send(AudioJob::Alarm { level });
     }
 
-    /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则），
-    /// `heavy=true` 换成最重的错误档系统警告音。会议模式与夜间轻声时段一并降到
-    /// 最轻档；静音与免打扰时段内不出声（重呼只有声、不念话）。
-    fn play_realert_sound(&self, level: u8, heavy: bool) {
+    /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则，
+    /// 含助手专属音），`heavy=true` 换成最重的错误档系统警告音。会议模式与夜间
+    /// 轻声时段一并降到最轻档；静音与免打扰时段内不出声（重呼只有声、不念话）。
+    fn play_realert_sound(&self, agent: &str, level: u8, heavy: bool) {
         if self.is_muted() || self.in_dnd_window() {
             return;
         }
@@ -416,7 +421,7 @@ impl AppState {
                 volume: None,
             });
         } else {
-            let _ = self.audio.send(self.alert_sound_job(level, light));
+            let _ = self.audio.send(self.alert_sound_job(agent, level, light));
         }
     }
 
@@ -470,6 +475,7 @@ impl AppState {
             .map(|(seq, _)| *seq)
             .unwrap_or(0);
         let id = reminder.id.clone();
+        let agent = reminder.agent.clone();
         let level = reminder.level;
         tauri::async_runtime::spawn(async move {
             for _round in 1..=REALERT_MAX_ROUNDS {
@@ -477,12 +483,12 @@ impl AppState {
                 if state.realert_finished(&id, &key, seq) {
                     return;
                 }
-                state.play_realert_sound(level, false);
+                state.play_realert_sound(&agent, level, false);
                 tokio::time::sleep(REALERT_ROUND_SECS - REALERT_FIRST_DELAY).await;
                 if state.realert_finished(&id, &key, seq) {
                     return;
                 }
-                state.play_realert_sound(level, true);
+                state.play_realert_sound(&agent, level, true);
             }
         });
     }
@@ -729,6 +735,28 @@ impl AppState {
             .map(|s| s.to_string())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
+        // 按助手关闭提醒（2.7）：关掉的助手一切提醒在入账最前面就滤掉——
+        // 不弹卡、不出声、不计数，也不写历史留底；重呼、连响报警、托盘角标
+        // 计数都在入账之后才发生，随之自然不存在。
+        if self
+            .settings
+            .lock()
+            .unwrap()
+            .muted_agents
+            .iter()
+            .any(|muted| muted == agent.as_str())
+        {
+            crate::pipe::log(&format!("suppress event agent={agent} id={id} reason=agent_muted"));
+            return json!({
+                "v": 1,
+                "id": id,
+                "ok": true,
+                "accepted": false,
+                "suppressed": true,
+                "reason": "agent_muted"
+            });
+        }
+
         // 错误型提醒默认静默：写代码时命令失败、工具重试属于常态，逐条弹卡只是噪音。
         // 卡片、提示音、语音、待处理计数一律不动，只在设置里打开「运行出错时弹卡片」后才照常提醒。
         if event == "error" && !self.settings.lock().unwrap().notify_errors {
@@ -961,7 +989,7 @@ impl AppState {
                 ));
             } else {
                 let speech = self.build_speech(&reminder);
-                self.play_alert(level, speech);
+                self.play_alert(&reminder.agent, level, speech);
             }
         }
 
@@ -1155,7 +1183,7 @@ impl AppState {
         *self.current.lock().unwrap() = Some(reminder.clone());
         *self.last.lock().unwrap() = Some(reminder.clone());
         crate::win::show_reminder(self, &reminder);
-        self.play_alert(1, "AgentBell 测试提醒，链路正常".into());
+        self.play_alert("agentbell", 1, "AgentBell 测试提醒，链路正常".into());
     }
 }
 
@@ -1722,6 +1750,162 @@ mod tests {
         assert_eq!(file, None);
         assert_eq!(volume, None, "系统默认音不下发音量");
         let _ = std::fs::remove_dir_all(wav.parent().unwrap());
+    }
+
+    // ---------------- 按助手区分声音（3.4） ----------------
+
+    #[test]
+    fn agent_sound_beats_tier_then_falls_back() {
+        let (st, audio_rx) = state();
+        let zcode_wav = temp_wav("zcode-s", b"RIFF\x30\x00\x00\x00WAVEfmt ");
+        let tier = temp_wav("atier-s", b"RIFF\x28\x00\x00\x00WAVEfmt ");
+        let global = temp_wav("aglobal-s", b"RIFF\x20\x00\x00\x00WAVEfmt ");
+        let mut settings = Settings::default();
+        settings.sound_file = Some(global.to_string_lossy().into_owned());
+        settings.sound_file_error = Some(tier.to_string_lossy().into_owned());
+        settings
+            .agent_sound_files
+            .insert("workbuddy".into(), zcode_wav.to_string_lossy().into_owned());
+        settings.sound_volume_mode = crate::settings::SoundVolumeMode::Fixed;
+        settings.sound_volume = 45;
+        settings.notify_errors = true;
+        *st.settings.lock().unwrap() = settings;
+
+        // ZCode 没配专属音：出错档有自己的配置，用出错档。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "zcode", "event": "error",
+                "session_id": "s-agent-z", "title_hint": "取音验收出错"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { file, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file.as_deref(), Some(tier.as_path()), "没配专属音的助手用事件档位音");
+        let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
+        st.ack_all("test:clear-agent-z");
+
+        // WorkBuddy 出错：专属音优先于事件档位音，且作为自定义音频带上下发的音量。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "error",
+                "session_id": "s-agent-w", "title_hint": "取音验收出错二"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { file, volume, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file.as_deref(), Some(zcode_wav.as_path()), "专属音优先于事件档位音");
+        assert_eq!(volume, Some(45), "助手专属音属自定义音频，同样带音量");
+        let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
+        st.ack_all("test:clear-agent-w");
+
+        // WorkBuddy 待确认：专属音不分事件档，照样优先。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-agent-w2", "title_hint": "取音验收待确认"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { file, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file.as_deref(), Some(zcode_wav.as_path()));
+        let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
+
+        // Codex 待确认：没配专属音、待确认档也没配，退回全局音。
+        st.ack_all("test:clear-agent-w2");
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "codex", "event": "needs_input",
+                "session_id": "s-agent-c", "title_hint": "取音验收待确认二"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { file, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file.as_deref(), Some(global.as_path()), "层层没配的退回全局音");
+
+        for dir in [zcode_wav, tier, global] {
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn agent_sound_missing_file_falls_down_the_chain() {
+        let (st, _audio_rx) = state();
+        let tier = temp_wav("atier-m", b"RIFF\x28\x00\x00\x00WAVEfmt ");
+        let mut settings = Settings::default();
+        settings.agent_sound_files.insert(
+            "workbuddy".into(),
+            r"E:\no-such-dir\agentbell-gone.wav".into(),
+        );
+        settings.sound_file_needs_input = Some(tier.to_string_lossy().into_owned());
+        *st.settings.lock().unwrap() = settings;
+
+        // 专属音的副本被删掉：当成没配过，落回事件档位音。
+        let AudioJob::Sound { file, volume, .. } = st.alert_sound_job("workbuddy", 2, false) else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file.as_deref(), Some(tier.as_path()));
+        assert_eq!(volume, None, "音量只随实际用的自定义音频下发");
+        let _ = std::fs::remove_dir_all(tier.parent().unwrap());
+    }
+
+    // ---------------- 按助手关闭提醒（2.7） ----------------
+
+    #[test]
+    fn muted_agent_suppresses_everything_at_intake() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().muted_agents.push("workbuddy".into());
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-mute-w", "title_hint": "静音助手验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["reason"], json!("agent_muted"));
+        assert!(st.current_summary().is_null(), "关掉的助手不弹卡");
+        assert_eq!(st.pending(), 0, "关掉的助手不计数");
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ), "关掉的助手不出声不念话");
+        assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
+
+        // 没关掉的助手照常提醒。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "zcode", "event": "needs_input",
+                "session_id": "s-mute-z", "title_hint": "静音助手验收对照"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.pending(), 1);
+        assert_eq!(st.history_entries().len(), 1);
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ));
+
+        // 把助手重新打开后提醒恢复（开关即时生效）。
+        st.ack_all("test:clear-mute");
+        st.settings.lock().unwrap().muted_agents.clear();
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-mute-w2", "title_hint": "静音助手恢复验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.pending(), 1);
     }
 
     // ---------------- 嗓音与语速（3.9） ----------------

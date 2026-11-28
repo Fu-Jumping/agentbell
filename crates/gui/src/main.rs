@@ -33,6 +33,7 @@ fn main() {
             settings::get_settings,
             settings::save_settings,
             settings::screen_setup,
+            settings::connected_agents,
             settings::pick_sound_file,
             settings::preview_sound,
             settings::preview_voice,

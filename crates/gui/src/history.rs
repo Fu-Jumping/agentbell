@@ -76,6 +76,36 @@ pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
         .find(|reminder| reminder.id == id)
 }
 
+/// 历史留底里出现过的助手标识（3.4 专属提示音 / 2.7 按助手开关的
+/// 「接入过的助手」判定口径）：留底文件只增不删，扫全量收集去重即可，
+/// 装过但还没发来过事件的助手不出现，发出过事件的助手永远在列。
+/// 只认已登记的助手标识（名称对照见 core 的 agent_display_name），
+/// MCP 自报的杂散标识不进设置页清单；按已知名单顺序返回，行序稳定。
+pub fn agents_seen(path: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let known = agentbell_core::event::known_agent_ids();
+    let mut seen: Vec<String> = Vec::new();
+    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+        // 逐行按宽松结构取 agent 字段：半行脏数据、字段缺失都跳过，不中断扫描。
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(agent) = value.get("agent").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if known.contains(&agent) && !seen.iter().any(|item| item == agent) {
+            seen.push(agent.to_string());
+        }
+    }
+    known
+        .iter()
+        .filter(|id| seen.iter().any(|item| item == *id))
+        .map(|id| (*id).to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +215,49 @@ mod tests {
         append_to(&path, &reminder("h-new", "workbuddy", "2026-11-28T12:00:00+08:00"));
         assert_eq!(entries_from(&path).len(), 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // ---------------- 接入过的助手（3.4 / 2.7） ----------------
+
+    #[test]
+    fn agents_seen_collects_known_ids_in_canonical_order() {
+        let path = temp_file("seen");
+
+        append_to(&path, &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
+        append_to(&path, &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        // MCP 自报的杂散标识：显示名是兜底的「智能体」，不进清单。
+        append_to(&path, &reminder("h-3", "mybot", "2026-11-28T11:30:00+08:00"));
+        // 重复出现只算一次。
+        append_to(&path, &reminder("h-4", "workbuddy", "2026-11-28T12:00:00+08:00"));
+
+        let seen = agents_seen(&path);
+        assert_eq!(
+            seen,
+            vec!["zcode".to_string(), "workbuddy".to_string()],
+            "按已知名单顺序返回，杂散标识被排除"
+        );
+
+        // 混进脏行与缺 agent 字段的行也不中断扫描。
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let _ = writeln!(file, "{{broken half line");
+            let _ = writeln!(file, r#"{{"id":"h-5"}}"#);
+        }
+        append_to(&path, &reminder("h-6", "codex", "2026-11-28T13:00:00+08:00"));
+        let seen = agents_seen(&path);
+        assert_eq!(
+            seen,
+            vec!["zcode".to_string(), "codex".to_string(), "workbuddy".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn agents_seen_missing_file_means_no_agents() {
+        let path = temp_file("seen-missing");
+        std::fs::remove_file(&path).ok();
+        assert!(agents_seen(&path).is_empty());
     }
 }

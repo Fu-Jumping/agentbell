@@ -104,3 +104,41 @@ pub fn agent_display_name(agent: &str) -> &'static str {
         _ => "智能体",
     }
 }
+
+/// 已登记的助手标识（与 [`agent_display_name`] 的对照一一对应，按常用顺序排列）。
+/// 设置页「接入过的助手」只列这些（3.4 专属提示音 / 2.7 按助手开关）：
+/// MCP 自报的杂散标识显示名统一落到兜底的「智能体」，列出来认不出是谁，不进清单。
+pub fn known_agent_ids() -> &'static [&'static str] {
+    &[
+        "zcode",
+        "codex",
+        "claudecode",
+        "workbuddy",
+        "qoder",
+        "qoderwork",
+        "qodercn",
+        "dsh",
+        "trae",
+        "generic",
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 已知名单里的每个标识都应取到非兜底的显示名，
+    /// 设置页「接入过的助手」行显示的才都是认得出的名字。
+    #[test]
+    fn known_agent_ids_all_have_display_names() {
+        for id in known_agent_ids() {
+            assert_ne!(
+                agent_display_name(id),
+                "智能体",
+                "{id} 的显示名落到了兜底值"
+            );
+        }
+        // 没登记的标识才会落到兜底值。
+        assert_eq!(agent_display_name("mybot"), "智能体");
+    }
+}

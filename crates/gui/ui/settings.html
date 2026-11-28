@@ -271,6 +271,8 @@
     </div>
     <p class="hint" id="soundLabel"></p>
     <div id="tierBox"></div>
+    <div id="agentSoundBox"></div>
+    <p class="hint" id="agentSoundHint" hidden>专属提示音按「这个助手 → 事件档位 → 全局」的顺序取用，谁干完了听声就知道。</p>
     <div class="row" id="soundVolRow">
       <span>提示音音量</span>
       <div class="seg" id="soundVolSeg" role="radiogroup" aria-label="提示音音量">
@@ -358,6 +360,8 @@
       <span>运行出错时弹卡片</span>
     </label>
     <p class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</p>
+    <div id="agentScopeBox"></div>
+    <p class="hint" id="agentScopeHint" hidden>关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
     <div class="row">
       <span>语音播报</span>
       <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
@@ -524,6 +528,119 @@
     for (const tier of TIERS) paintTier(tier);
   }
 
+  // ---- 接入过的助手（3.4 专属提示音 / 2.7 按助手开关） ----
+
+  // 接入过的助手清单由后端按历史留底里出现过的助手标识给出；
+  // 一个都没有时这两块助手行整块不出现，设置页只留原有开关。
+  let agents = [];
+
+  function agentSoundFile(id) {
+    return (settings && settings.agent_sound_files && settings.agent_sound_files[id]) || null;
+  }
+  function isAgentMuted(id) {
+    return Boolean(settings && settings.muted_agents && settings.muted_agents.includes(id));
+  }
+  function toggleAgentMuted(id, muted) {
+    if (!settings.muted_agents) settings.muted_agents = [];
+    if (muted) {
+      if (!settings.muted_agents.includes(id)) settings.muted_agents.push(id);
+    } else {
+      settings.muted_agents = settings.muted_agents.filter((a) => a !== id);
+    }
+    save();
+  }
+
+  function paintAgentSound(id) {
+    const row = document.getElementById("agentSound-" + id);
+    if (!row) return;
+    const custom = Boolean(agentSoundFile(id));
+    for (const btn of row.querySelector(".seg").children) {
+      const on = (btn.dataset.kind === "custom") === custom;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    row.querySelector(".agent-change").hidden = !custom;
+    row.classList.toggle("dim", !settings.sound);
+  }
+  function paintAgentSounds() {
+    for (const agent of agents) paintAgentSound(agent.id);
+  }
+  function paintAgentScope() {
+    for (const agent of agents) {
+      const input = document.querySelector("#agentScope-" + agent.id + " input");
+      if (input) input.checked = !isAgentMuted(agent.id);
+    }
+  }
+
+  function buildAgentRows() {
+    const soundBox = document.getElementById("agentSoundBox");
+    const scopeBox = document.getElementById("agentScopeBox");
+    soundBox.innerHTML = "";
+    scopeBox.innerHTML = "";
+    document.getElementById("agentSoundHint").hidden = agents.length === 0;
+    document.getElementById("agentScopeHint").hidden = agents.length === 0;
+    for (const agent of agents) {
+      // 声音组：这个助手的专属提示音一行，复用分档行的「跟随全局 / 自定义」样式。
+      const row = document.createElement("div");
+      row.className = "sound-tier";
+      row.id = "agentSound-" + agent.id;
+      row.innerHTML =
+        '<span class="tier-label">' + agent.name + '</span>' +
+        '<div class="seg" role="radiogroup" aria-label="' + agent.name + '专属提示音来源">' +
+        '<button type="button" role="radio" data-kind="global">跟随全局</button>' +
+        '<button type="button" role="radio" data-kind="custom">自定义</button>' +
+        '</div>' +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="ghost mini agent-change" hidden>更换</button>' +
+        '<button type="button" class="ghost mini agent-preview">试听</button>';
+      soundBox.appendChild(row);
+      row.querySelector(".seg").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-kind]");
+        if (!btn || !settings) return;
+        if (btn.dataset.kind === "global") {
+          if (!agentSoundFile(agent.id)) return;
+          delete settings.agent_sound_files[agent.id];
+          paintAgentSound(agent.id);
+          save();
+        } else if (!agentSoundFile(agent.id)) {
+          chooseSound({ agent: agent.id });   // 还没选过音频：直接弹选择框
+        }
+      });
+      row.querySelector(".agent-change").addEventListener("click", () => chooseSound({ agent: agent.id }));
+      row.querySelector(".agent-preview").addEventListener("click", () => {
+        // 没单独配时实际用的就是全局音，试听跟着放全局音。
+        invoke("preview_sound", { path: agentSoundFile(agent.id) })
+          .catch((err) => setSaveHint("试听失败：" + err, true));
+      });
+
+      // 提醒范围组：这个助手的提醒开关（默认开）。
+      const toggle = document.createElement("label");
+      toggle.className = "toggle";
+      toggle.id = "agentScope-" + agent.id;
+      toggle.innerHTML =
+        '<input type="checkbox" />' +
+        '<span class="switch"></span>' +
+        '<span>接收 ' + agent.name + ' 的提醒</span>';
+      scopeBox.appendChild(toggle);
+      toggle.querySelector("input").addEventListener("change", (e) => {
+        if (!settings) return;
+        toggleAgentMuted(agent.id, !e.target.checked);
+      });
+    }
+    paintAgentSounds();
+    paintAgentScope();
+  }
+
+  function loadAgents() {
+    invoke("connected_agents")
+      .then((list) => {
+        agents = list || [];
+        buildAgentRows();
+        fitWindow();
+      })
+      .catch(() => {});
+  }
+
   function paintWindowDim() {
     // 通报保留档只在「默认补发」下生效；选了只补重要/全不补就整行变灰。
     document.getElementById("windowRow").classList.toggle("off", settings.replay_mode !== "normal");
@@ -576,6 +693,8 @@
     paintPosition();
     paintSound();
     paintTiers();
+    paintAgentSounds();
+    paintAgentScope();
     paintWindowDim();
     paintTimesOff();
     paintVoiceExtras();
@@ -671,6 +790,7 @@
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitWindow);
         loadVoices();
         loadScreenSetup();
+        loadAgents();
       })
       .catch((err) => setSaveHint("读取设置失败：" + err, true));
   }
@@ -788,6 +908,7 @@
     settings.sound = e.target.checked;
     paintSound();
     paintTiers();
+    paintAgentSounds();
     save();
   });
   document.getElementById("voice").addEventListener("change", (e) => {
@@ -921,11 +1042,11 @@
 
   // 系统文件框是模态的：用 picking 挡住连点，避免弹出两个框。
   let picking = false;
-  let pickTarget = null;   // null = 全局提示音；三档分事件行传对应的 tier
-  function chooseSound(tier) {
+  let pickTarget = null;   // null = 全局提示音；{ field } = 三档分事件行；{ agent } = 助手专属行
+  function chooseSound(target) {
     if (picking || !settings) return;
     picking = true;
-    pickTarget = tier || null;
+    pickTarget = target || null;
     setSaveHint("正在选择音频…");
     invoke("pick_sound_file")
       .then((path) => {
@@ -933,7 +1054,10 @@
           setSaveHint("");
           return;
         }
-        if (pickTarget) {
+        if (pickTarget && pickTarget.agent) {
+          settings.agent_sound_files[pickTarget.agent] = path;
+          paintAgentSound(pickTarget.agent);
+        } else if (pickTarget) {
           settings[pickTarget.field] = path;
           paintTier(pickTarget);
         } else {

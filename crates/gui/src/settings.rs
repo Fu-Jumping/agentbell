@@ -163,6 +163,28 @@ pub enum NormalStyle {
     Bar,
 }
 
+/// 提醒卡片出现的屏幕（2.3）：多显示器时卡片落在哪一块。
+/// 只接一块屏时设置页整行隐藏，没有选择的意义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardScreen {
+    /// 跟随鼠标所在的那块屏（原有行为，默认）。
+    FollowMouse,
+    /// 主屏：系统设置里标为主显示器的那块。
+    Primary,
+}
+
+/// 提示音音量档（2.4）：只对自定义提示音生效——系统默认音只有 Windows 的
+/// 三档固定轻重，没有音量旋钮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundVolumeMode {
+    /// 跟随 Windows 当前音量：播放端不做额外衰减（默认）。
+    FollowSystem,
+    /// 固定音量：按 sound_volume（1–100）播放。
+    Fixed,
+}
+
 /// 启动后补发积压提醒的策略（2.9）：程序重新打开后（含开机自动启动）
 /// 把后台没运行期间积下的提醒补弹出来，弹哪些由这里决定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +276,12 @@ pub struct Settings {
     pub replay_mode: ReplayMode,
     /// 普通通报补发的保留档（2.9）：最近 1 小时/12 小时/24 小时/不补。
     pub notify_replay_window: NotifyReplayWindow,
+    /// 提醒卡片出现的屏幕（2.3）：默认跟随鼠标，可选主屏。
+    pub card_screen: CardScreen,
+    /// 提示音音量档（2.4）：跟随 Windows / 固定音量。仅自定义提示音生效。
+    pub sound_volume_mode: SoundVolumeMode,
+    /// 固定音量的刻度（1–100），sound_volume_mode 为 fixed 时使用。
+    pub sound_volume: u8,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -297,6 +325,23 @@ impl Default for Settings {
             // 启动补发沿用原有写死的行为：重要全补、普通通报只补最近 1 小时。
             replay_mode: ReplayMode::Normal,
             notify_replay_window: NotifyReplayWindow::OneHour,
+            // 卡片默认跟随鼠标（原有行为）；提示音默认不做额外衰减、跟随 Windows 音量，
+            // 固定档的刻度取与语音音量一致的 80。
+            card_screen: CardScreen::FollowMouse,
+            sound_volume_mode: SoundVolumeMode::FollowSystem,
+            sound_volume: 80,
+        }
+    }
+}
+
+impl Settings {
+    /// 提示音的播放音量（2.4）：固定档返回 Some(1–100)，跟随 Windows 档返回 None
+    /// （播放端不做额外衰减）。仅自定义提示音使用；系统默认音没有音量旋钮，
+    /// 下发了也无处生效。
+    pub fn sound_volume_value(&self) -> Option<u8> {
+        match self.sound_volume_mode {
+            SoundVolumeMode::FollowSystem => None,
+            SoundVolumeMode::Fixed => Some(self.sound_volume.clamp(1, 100)),
         }
     }
 }
@@ -362,6 +407,25 @@ pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> Settings {
     state.settings.lock().unwrap().clone()
 }
 
+/// 设置页「出现屏幕」行的显隐依据（2.3）：本机接了几块屏。
+/// 只有一块屏时该行整行隐藏——落点没有选择的意义，查询失败也按单屏处理。
+#[derive(Debug, Serialize)]
+pub struct ScreenSetup {
+    /// 接了两块及以上的屏才提供「出现屏幕」选择。
+    pub multi_monitor: bool,
+}
+
+#[tauri::command]
+pub fn screen_setup(app: tauri::AppHandle) -> ScreenSetup {
+    let count = app
+        .available_monitors()
+        .map(|monitors| monitors.len())
+        .unwrap_or(1);
+    ScreenSetup {
+        multi_monitor: count > 1,
+    }
+}
+
 /// 「普通提醒停留时长」只认这几档（2.1）：5/8/15/30 秒，0 表示不自动收起。
 /// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 8 秒。
 fn clamp_auto_hide_secs(secs: u32) -> u32 {
@@ -372,9 +436,9 @@ fn clamp_auto_hide_secs(secs: u32) -> u32 {
 }
 
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
-/// position 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
+/// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
-/// 换了位置时顺手把已经挂着的卡片挪过去，切换后马上能看到效果。
+/// 换了位置或落点屏幕时顺手把已经挂着的卡片挪过去，切换后马上能看到效果。
 #[tauri::command]
 pub fn save_settings(
     state: tauri::State<'_, Arc<AppState>>,
@@ -386,6 +450,7 @@ pub fn save_settings(
     let mut next = settings;
     next.voice_volume = next.voice_volume.clamp(0, 100);
     next.voice_rate = next.voice_rate.clamp(-10, 10);
+    next.sound_volume = next.sound_volume.clamp(1, 100);
     next.auto_hide_secs = clamp_auto_hide_secs(next.auto_hide_secs);
     for mins in [
         &mut next.quiet_start_min,
@@ -424,8 +489,10 @@ pub fn save_settings(
     }
 
     let position_changed = next.position != previous.position;
+    // 换了落点屏幕（2.3）时同样立刻把挂着的卡片挪过去，与换位置同一体验。
+    let screen_changed = next.card_screen != previous.card_screen;
     *state.settings.lock().unwrap() = next.clone();
-    if position_changed {
+    if position_changed || screen_changed {
         crate::win::reanchor_card(state.inner().as_ref());
     }
     save_async(next);
@@ -433,7 +500,7 @@ pub fn save_settings(
     let elapsed = started.elapsed();
     if elapsed > Duration::from_millis(50) {
         crate::pipe::log(&format!(
-            "save_settings slow {}ms position_changed={position_changed}",
+            "save_settings slow {}ms position_changed={position_changed} screen_changed={screen_changed}",
             elapsed.as_millis()
         ));
     }
@@ -693,6 +760,17 @@ mod tests {
             NotifyReplayWindow::OneHour,
             "旧文件缺项时普通通报保留档回到最近 1 小时"
         );
+        assert_eq!(
+            settings.card_screen,
+            CardScreen::FollowMouse,
+            "旧文件缺项时卡片默认跟随鼠标"
+        );
+        assert_eq!(
+            settings.sound_volume_mode,
+            SoundVolumeMode::FollowSystem,
+            "旧文件缺项时提示音默认跟随 Windows 音量"
+        );
+        assert_eq!(settings.sound_volume, 80);
     }
 
     // ---------------- 停留时长 / 待确认收起 / 提示形式（2.1 / 2.2 / 4.4） ----------------
@@ -760,6 +838,63 @@ mod tests {
         );
         assert_eq!(Settings::default().replay_mode, ReplayMode::Normal);
         assert_eq!(Settings::default().notify_replay_window, NotifyReplayWindow::OneHour);
+    }
+
+    // ---------------- 卡片落点屏幕 / 提示音音量（2.3 / 2.4） ----------------
+
+    #[test]
+    fn screen_and_volume_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.card_screen = CardScreen::Primary;
+        settings.sound_volume_mode = SoundVolumeMode::Fixed;
+        settings.sound_volume = 30;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.card_screen, CardScreen::Primary);
+        assert_eq!(parsed.sound_volume_mode, SoundVolumeMode::Fixed);
+        assert_eq!(parsed.sound_volume_value(), Some(30));
+        assert!(raw.contains("card_screen") && raw.contains("sound_volume_mode"));
+    }
+
+    #[test]
+    fn defaults_follow_mouse_and_windows_volume() {
+        let settings = Settings::default();
+        assert_eq!(settings.card_screen, CardScreen::FollowMouse, "默认跟随鼠标");
+        assert_eq!(
+            settings.sound_volume_mode,
+            SoundVolumeMode::FollowSystem,
+            "音量默认跟随 Windows，不做额外衰减"
+        );
+        assert_eq!(settings.sound_volume, 80);
+        assert_eq!(settings.sound_volume_value(), None);
+    }
+
+    /// 固定音量刻度钳在 1–100；跟随 Windows 档无论刻度是多少都不下发音量。
+    #[test]
+    fn sound_volume_value_clamps_and_follows_mode() {
+        let mut s = Settings::default();
+        s.sound_volume_mode = SoundVolumeMode::Fixed;
+        s.sound_volume = 0;
+        assert_eq!(s.sound_volume_value(), Some(1), "刻度最低 1");
+        s.sound_volume = 200;
+        assert_eq!(s.sound_volume_value(), Some(100), "刻度最高 100");
+        s.sound_volume = 45;
+        assert_eq!(s.sound_volume_value(), Some(45));
+        s.sound_volume_mode = SoundVolumeMode::FollowSystem;
+        assert_eq!(s.sound_volume_value(), None, "跟随 Windows 档不下发音量");
+    }
+
+    /// 手改设置文件写进不认识的屏幕/音量档位时与补发策略同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底。
+    #[test]
+    fn unknown_screen_and_volume_values_fall_back_to_defaults() {
+        let raw = r#"{ "card_screen": "side_screen", "sound_volume_mode": "louder" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().card_screen, CardScreen::FollowMouse);
+        assert_eq!(Settings::default().sound_volume_mode, SoundVolumeMode::FollowSystem);
     }
 
     /// Default 里不能有 I/O：serde 每次反序列化都会先构造一次默认值。

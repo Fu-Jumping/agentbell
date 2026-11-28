@@ -217,6 +217,16 @@
     <h2>弹窗</h2>
     <div class="grid" id="grid" role="group" aria-label="选择提醒卡片出现的位置"></div>
     <p class="hint" id="posLabel"></p>
+    <div id="screenBox" hidden>
+      <div class="row">
+        <span>出现屏幕</span>
+        <div class="seg" id="screenSeg" role="radiogroup" aria-label="提醒卡片出现的屏幕">
+          <button type="button" role="radio" data-v="follow_mouse">跟随鼠标</button>
+          <button type="button" role="radio" data-v="primary">主屏</button>
+        </div>
+      </div>
+      <p class="hint">多显示器时提醒卡片落在哪块屏；主屏是系统设置里标为主显示器的那块。</p>
+    </div>
     <div class="row">
       <span>停留时长</span>
       <div class="seg" id="hideSeg" role="radiogroup" aria-label="普通提醒停留时长">
@@ -261,6 +271,19 @@
     </div>
     <p class="hint" id="soundLabel"></p>
     <div id="tierBox"></div>
+    <div class="row" id="soundVolRow">
+      <span>提示音音量</span>
+      <div class="seg" id="soundVolSeg" role="radiogroup" aria-label="提示音音量">
+        <button type="button" role="radio" data-v="follow_system">跟随 Windows</button>
+        <button type="button" role="radio" data-v="fixed">固定音量</button>
+      </div>
+    </div>
+    <div class="volume sub" id="soundVolSlider">
+      <span>音量</span>
+      <input type="range" id="soundVolume" min="1" max="100" aria-label="提示音固定音量" />
+      <span class="vol-val" id="soundVolumeVal"></span>
+    </div>
+    <p class="hint" id="soundVolHint">音量仅对自定义提示音生效；系统默认音只有 Windows 的三档轻重，调不了。</p>
     <label class="toggle">
       <input type="checkbox" id="voice" />
       <span class="switch"></span>
@@ -471,6 +494,18 @@
     const dim = !settings.sound;
     document.getElementById("soundSrc").classList.toggle("dim", dim);
     label.classList.toggle("dim", dim);
+    paintSoundVolume();
+  }
+
+  // 提示音音量（2.4）：固定音量才显示刻度条，跟随 Windows 时整行变灰；
+  // 提示音关掉时这一块跟着变灰。
+  function paintSoundVolume() {
+    const fixed = settings.sound_volume_mode === "fixed";
+    document.getElementById("soundVolSlider").classList.toggle("off", !fixed);
+    const dim = !settings.sound;
+    for (const id of ["soundVolRow", "soundVolSlider", "soundVolHint"]) {
+      document.getElementById(id).classList.toggle("dim", dim);
+    }
   }
 
   // 三档分事件提示音：跟随全局 / 自定义。
@@ -561,6 +596,12 @@
     paintSeg(document.getElementById("scopeSeg"), settings.voice_scope);
     paintSeg(document.getElementById("replaySeg"), settings.replay_mode);
     paintSeg(document.getElementById("windowSeg"), settings.notify_replay_window);
+    paintSeg(document.getElementById("screenSeg"), settings.card_screen);
+    paintSeg(document.getElementById("soundVolSeg"), settings.sound_volume_mode);
+
+    const soundVolume = document.getElementById("soundVolume");
+    soundVolume.value = settings.sound_volume;
+    document.getElementById("soundVolumeVal").textContent = settings.sound_volume + "%";
 
     const volume = document.getElementById("volume");
     volume.value = settings.voice_volume;
@@ -629,8 +670,20 @@
         // 字体加载完后高度可能变一点，再对一次。
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitWindow);
         loadVoices();
+        loadScreenSetup();
       })
       .catch((err) => setSaveHint("读取设置失败：" + err, true));
+  }
+
+  // 「出现屏幕」行的显隐（2.3）：只接一块屏时没有选择的意义，整行隐藏。
+  // 查询失败也按单屏处理，不显示这一行。
+  function loadScreenSetup() {
+    invoke("screen_setup")
+      .then((info) => {
+        document.getElementById("screenBox").hidden = !(info && info.multi_monitor);
+        fitWindow();
+      })
+      .catch(() => {});
   }
 
   // 嗓音下拉的数据：本机已装的中文朗读人声。一个都没有时整行隐藏。
@@ -792,8 +845,23 @@
     current: () => settings.notify_replay_window,
     set: (v) => { settings.notify_replay_window = v; }
   });
+  bindSeg(document.getElementById("screenSeg"), {
+    current: () => settings.card_screen,
+    set: (v) => { settings.card_screen = v; }
+  });
+  bindSeg(document.getElementById("soundVolSeg"), {
+    current: () => settings.sound_volume_mode,
+    set: (v) => { settings.sound_volume_mode = v; },
+    after: paintSoundVolume
+  });
 
   // ---- 音量与语速 ----
+
+  document.getElementById("soundVolume").addEventListener("input", (e) => {
+    settings.sound_volume = Number(e.target.value);
+    document.getElementById("soundVolumeVal").textContent = settings.sound_volume + "%";
+  });
+  document.getElementById("soundVolume").addEventListener("change", save);
 
   document.getElementById("volume").addEventListener("input", (e) => {
     settings.voice_volume = Number(e.target.value);

@@ -32,6 +32,7 @@ fn main() {
             win::resize_card,
             settings::get_settings,
             settings::save_settings,
+            settings::screen_setup,
             settings::pick_sound_file,
             settings::preview_sound,
             settings::preview_voice,

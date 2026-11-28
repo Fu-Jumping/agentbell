@@ -358,21 +358,32 @@ impl AppState {
 
     /// 组装一条提示音任务。会议模式与夜间轻声时段一律换成最轻的星号音
     /// （系统默认音的轻档）；否则按级别取当档自定义音频，没配的档退回全局音频，
-    /// 再退回系统默认音。
+    /// 再退回系统默认音。固定音量只随自定义音频下发（2.4）：系统默认音没有
+    /// 音量旋钮，下发了也无处生效。
     fn alert_sound_job(&self, level: u8, light: bool) -> AudioJob {
         if light {
-            return AudioJob::Sound { level: 1, file: None };
+            return AudioJob::Sound {
+                level: 1,
+                file: None,
+                volume: None,
+            };
         }
-        let file = {
+        let (file, volume) = {
             let s = self.settings.lock().unwrap();
             let tier = match level {
                 2 => s.sound_file_needs_input.clone(),
                 3 => s.sound_file_error.clone(),
                 _ => s.sound_file_completed.clone(),
             };
-            custom_path(tier.or_else(|| s.sound_file.clone()))
+            let file = custom_path(tier.or_else(|| s.sound_file.clone()));
+            let volume = if file.is_some() {
+                s.sound_volume_value()
+            } else {
+                None
+            };
+            (file, volume)
         };
-        AudioJob::Sound { level, file }
+        AudioJob::Sound { level, file, volume }
     }
 
     /// 连响报警：同一提醒短时间重复太多时额外放一声急促的双响。
@@ -402,6 +413,7 @@ impl AppState {
             let _ = self.audio.send(AudioJob::Sound {
                 level: if light { 1 } else { 3 },
                 file: None,
+                volume: None,
             });
         } else {
             let _ = self.audio.send(self.alert_sound_job(level, light));
@@ -477,14 +489,18 @@ impl AppState {
 
     /// 设置页「试听」：只放提示音、不念语音，也不看提示音开关——点了就是要听。
     /// `path` 用于试听刚选好、还没落盘的文件；不传就按当前设置放。
+    /// 音量跟随当前设置（2.4）；放不出自定义音时退回的系统提示音不带音量。
     pub fn preview_sound(&self, path: Option<String>) {
-        let chosen = match path {
-            Some(path) => Some(path),
-            None => self.settings.lock().unwrap().sound_file.clone(),
+        let (chosen, volume) = {
+            let s = self.settings.lock().unwrap();
+            (s.sound_file.clone(), s.sound_volume_value())
         };
+        let file = custom_path(path.or(chosen));
+        let volume = file.as_ref().map(|_| volume).flatten();
         let _ = self.audio.send(AudioJob::Sound {
             level: 1,
-            file: custom_path(chosen),
+            file,
+            volume,
         });
     }
 
@@ -1353,7 +1369,8 @@ mod tests {
             audio_rx.try_recv().unwrap(),
             AudioJob::Sound {
                 level: 2,
-                file: None
+                file: None,
+                volume: None
             }
         ));
         assert!(matches!(
@@ -1404,7 +1421,8 @@ mod tests {
             audio_rx.try_recv().unwrap(),
             AudioJob::Sound {
                 level: 1,
-                file: None
+                file: None,
+                volume: None
             }
         ));
         assert!(matches!(
@@ -1644,6 +1662,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(global.parent().unwrap());
     }
 
+    // ---------------- 提示音音量（2.4） ----------------
+
+    #[test]
+    fn sound_volume_only_rides_with_custom_file() {
+        let (st, audio_rx) = state();
+        let wav = temp_wav("vol", b"RIFF\x24\x00\x00\x00WAVEfmt ");
+        let mut settings = Settings::default();
+        settings.sound_file = Some(wav.to_string_lossy().into_owned());
+        settings.sound_volume_mode = crate::settings::SoundVolumeMode::Fixed;
+        settings.sound_volume = 45;
+        *st.settings.lock().unwrap() = settings;
+
+        // 自定义音 + 固定音量：任务带上 45% 的音量。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-vol", "title_hint": "音量验收"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { file, volume, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file.as_deref(), Some(wav.as_path()));
+        assert_eq!(volume, Some(45), "固定音量应随自定义音频下发");
+        let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
+
+        // 换回跟随 Windows：任务不再带音量，播放端不做额外衰减。
+        st.settings.lock().unwrap().sound_volume_mode =
+            crate::settings::SoundVolumeMode::FollowSystem;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-vol2", "title_hint": "音量验收二"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { volume, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(volume, None);
+        let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
+
+        // 没有自定义音（系统默认）时固定档也不带音量：系统默认音没有音量旋钮。
+        st.settings.lock().unwrap().sound_volume_mode =
+            crate::settings::SoundVolumeMode::Fixed;
+        st.settings.lock().unwrap().sound_file = None;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-vol3", "title_hint": "音量验收三"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { file, volume, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有提示音任务");
+        };
+        assert_eq!(file, None);
+        assert_eq!(volume, None, "系统默认音不下发音量");
+        let _ = std::fs::remove_dir_all(wav.parent().unwrap());
+    }
+
     // ---------------- 嗓音与语速（3.9） ----------------
 
     #[test]
@@ -1710,7 +1790,8 @@ mod tests {
             audio_rx.try_recv().unwrap(),
             AudioJob::Sound {
                 level: 1,
-                file: None
+                file: None,
+                volume: None
             }
         ));
         // 语音音量压到设置值的一半（80 → 40）。
@@ -1954,7 +2035,8 @@ mod tests {
             audio_rx.try_recv().unwrap(),
             AudioJob::Sound {
                 level: 1,
-                file: None
+                file: None,
+                volume: None
             }
         ));
         assert!(matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
@@ -1969,7 +2051,7 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        let AudioJob::Sound { level, file } = audio_rx.try_recv().unwrap() else {
+        let AudioJob::Sound { level, file, volume: _ } = audio_rx.try_recv().unwrap() else {
             panic!("恢复后应有提示音");
         };
         assert_eq!(level, 2);

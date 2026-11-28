@@ -1,4 +1,4 @@
-use crate::settings::Position;
+use crate::settings::{CardScreen, Position};
 use crate::state::{AppState, CardKind, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -245,11 +245,15 @@ fn anchor_card(
 ) {
     *state.card_size.lock().unwrap() = (logical_w, logical_h);
     *state.card_kind.lock().unwrap() = kind;
-    let pos = match kind {
-        CardKind::Card => state.settings.lock().unwrap().position,
-        CardKind::Bar => Position::BottomCenter,
+    let (pos, screen) = {
+        let s = state.settings.lock().unwrap();
+        let pos = match kind {
+            CardKind::Card => s.position,
+            CardKind::Bar => Position::BottomCenter,
+        };
+        (pos, s.card_screen)
     };
-    anchor_and_show(window, logical_w, logical_h, pos);
+    anchor_and_show(window, logical_w, logical_h, pos, screen);
 }
 
 /// 设置里换了弹窗位置：卡片正挂在屏幕上就立刻挪过去，没显示时保持不动。
@@ -417,9 +421,16 @@ unsafe fn win32_scale_for(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> f64 
 }
 
 /// Windows：Win32 精确控制「置顶显示但不抢焦点」，支持指定逻辑尺寸（单卡/列表）。
-/// 弹出位置取自用户设置（pos），默认仍是右下角。
+/// 弹出位置取自用户设置（pos），默认仍是右下角；落点屏幕取自设置（screen，2.3）：
+/// 默认跟随鼠标所在的那块屏，也可固定在主屏。
 #[cfg(windows)]
-fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64, pos: Position) {
+fn anchor_and_show(
+    window: &WebviewWindow,
+    logical_w: f64,
+    logical_h: f64,
+    pos: Position,
+    screen: CardScreen,
+) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -433,8 +444,12 @@ fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64, pos: 
         return;
     };
     unsafe {
+        // 主屏在 Windows 桌面坐标系里左上角恒为 (0,0)，拿这个点去取显示器、
+        // 配上「取不到就回落主屏」的标志，能稳定命中主屏；跟随鼠标则先取光标位置。
         let mut point = POINT::default();
-        if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).is_err() {
+        if screen == CardScreen::FollowMouse
+            && windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).is_err()
+        {
             crate::pipe::log("anchor_and_show: GetCursorPos failed");
             return;
         }
@@ -479,24 +494,36 @@ fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64, pos: 
             ));
         } else {
             crate::pipe::log(&format!(
-                "anchor_and_show: ok at {x},{y} {width}x{height} scale={scale:.2} cursor={}",
+                "anchor_and_show: ok at {x},{y} {width}x{height} scale={scale:.2} screen={screen:?} cursor={}",
                 point.x
             ));
         }
     }
 }
 
-/// macOS / Linux：用 Tauri 的窗口 API 定位到鼠标所在屏幕的设置位置。
+/// macOS / Linux：用 Tauri 的窗口 API 定位到设置选定的屏幕（跟随鼠标或主屏）。
 /// 注意：此分支未在真机上验证，行为差异（是否抢焦点）见 docs/cross-platform-plan.md。
 #[cfg(not(windows))]
-fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64, pos: Position) {
+fn anchor_and_show(
+    window: &WebviewWindow,
+    logical_w: f64,
+    logical_h: f64,
+    pos: Position,
+    screen: CardScreen,
+) {
     use tauri::PhysicalPosition;
 
     let app = window.app_handle().clone();
-    let Ok(cursor) = app.cursor_position() else {
-        return;
+    let monitor = match screen {
+        CardScreen::Primary => app.primary_monitor().ok().flatten(),
+        CardScreen::FollowMouse => {
+            let Ok(cursor) = app.cursor_position() else {
+                return;
+            };
+            app.monitor_from_point(cursor).ok()
+        }
     };
-    let Ok(monitor) = app.monitor_from_point(cursor) else {
+    let Some(monitor) = monitor else {
         return;
     };
 

@@ -11,7 +11,13 @@ pub struct VoiceInfo {
 #[derive(Debug, Clone)]
 pub enum AudioJob {
     /// 提示音。`file` 为自定义音频，None 表示系统默认提示音；`level` 决定默认音的轻重。
-    Sound { level: u8, file: Option<PathBuf> },
+    /// `volume` 是固定音量（1–100，2.4），只随自定义音频下发——系统默认音没有
+    /// 音量旋钮；None 表示跟随 Windows 当前音量（播放端不做额外衰减）。
+    Sound {
+        level: u8,
+        file: Option<PathBuf>,
+        volume: Option<u8>,
+    },
     /// 急促的双响（连响报警用）：两声系统提示音，间隔约 0.15 秒。
     Alarm { level: u8 },
     /// volume 为 0–100 的语音音量；`voice` 为本机嗓音标识（None = 系统默认人声），
@@ -45,7 +51,9 @@ mod imp {
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Duration;
     use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    use windows::Win32::Media::Audio::{
+        PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT, SND_SYNC,
+    };
     use windows::Win32::Media::Multimedia::{mciGetErrorStringW, mciSendStringW};
     use windows::Win32::Media::Speech::{
         ISpDataKey, ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory,
@@ -62,6 +70,17 @@ mod imp {
 
     /// MCI 别名，播放自定义音频时占用；同一时刻只放一个。
     const ALIAS: &str = "agentbell_alert";
+
+    /// 带音量播放一次的结果（2.4）：调用方据此决定是否继续占着 MCI 别名、
+    /// 要不要退回系统提示音。
+    pub enum Outcome {
+        /// MCI 别名已打开并开始播放，放完后要关掉。
+        Holding,
+        /// 已经出声（含 WAV 全音量降级重放），不必再补系统提示音。
+        Played,
+        /// 没放出来，调用方退回系统提示音。
+        Failed,
+    }
     /// Windows 语音接口里「朗读人声」这一类的注册表位置（SAPI5 约定）。
     const SPCAT_VOICES: &str = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices";
 
@@ -93,8 +112,8 @@ mod imp {
             };
 
             match job {
-                Some(AudioJob::Sound { level, file }) => {
-                    holding = play_sound(level, file.as_deref());
+                Some(AudioJob::Sound { level, file, volume }) => {
+                    holding = play_sound(level, file.as_deref(), volume);
                 }
                 Some(AudioJob::Alarm { level }) => {
                     play_double_beep(level);
@@ -290,9 +309,15 @@ mod imp {
     /// 自定义音频放不出来（文件损坏、缺少解码器）时退回系统提示音，
     /// 保证提醒在任何情况下都有声音，而不是静悄悄地过去。
     /// 返回 true 表示 MCI 别名正占着音频文件，调用方要在放完后关掉。
-    fn play_sound(level: u8, file: Option<&Path>) -> bool {
+    fn play_sound(level: u8, file: Option<&Path>, volume: Option<u8>) -> bool {
         if let Some(path) = file {
-            if play_file(path) {
+            if let Some(percent) = volume {
+                match play_with_volume(path, percent) {
+                    Outcome::Holding => return true,
+                    Outcome::Played => return false,
+                    Outcome::Failed => {} // 放不出来：落到下面的系统提示音
+                }
+            } else if play_file(path) {
                 return !is_wav(path);
             }
         }
@@ -360,6 +385,25 @@ mod imp {
     /// MP3 等走 MCI（Windows 自带 mpegvideo 设备），异步播放。
     /// 别名一直开到下一次播放或线程退出，中途关闭会把声音掐断。
     fn play_mci(path: &Path, ext: &str) -> bool {
+        if !mci_open(path, ext) {
+            return false;
+        }
+        let play = mci(&format!("play {ALIAS}"));
+        if play != 0 {
+            crate::pipe::log(&format!(
+                "sound mci play {} {}",
+                mci_text(play),
+                path.display()
+            ));
+            let _ = mci(&format!("close {ALIAS}"));
+            return false;
+        }
+        true
+    }
+
+    /// 打开 MCI 别名（MP3 指定 mpegvideo 设备，其余按扩展名自动识别，WAV 即
+    /// waveaudio）。成功后由调用方 play / setaudio / close。
+    fn mci_open(path: &Path, ext: &str) -> bool {
         let _ = mci(&format!("close {ALIAS}"));
         let dev = if ext == "mp3" {
             " type mpegvideo"
@@ -375,6 +419,63 @@ mod imp {
             ));
             return false;
         }
+        true
+    }
+
+    /// 带固定音量播放自定义音频（2.4）。两条路都在本机核实过：
+    /// - MP3：MCI 的 setaudio volume（0–1000）被 mpegvideo 设备接受，打开后、
+    ///   播放前下发即可；
+    /// - WAV：waveaudio 设备实测不支持 setaudio（返回 261），改走软件衰减——
+    ///   把 PCM 采样按音量缩放后用 PlaySound 的内存形态播放；缩不了的压缩
+    ///   编码如实降级，按系统音量放完并在流水账记录，不假装调过。
+    /// 满音量与「跟随 Windows」等价，直接走原播放路径。
+    pub fn play_with_volume(path: &Path, percent: u8) -> Outcome {
+        let percent = percent.clamp(1, 100);
+        if percent >= 100 {
+            return match play_file(path) {
+                true if is_wav(path) => Outcome::Played, // PlaySound 异步，不占别名
+                true => Outcome::Holding,
+                false => Outcome::Failed,
+            };
+        }
+        if is_wav(path) {
+            return match scaled_wav_bytes(path, percent) {
+                Some(bytes) => {
+                    play_wav_memory(&bytes);
+                    Outcome::Played
+                }
+                None => {
+                    // 压缩编码的 WAV（ADPCM 等）缩不了采样：如实降级为全音量。
+                    crate::pipe::log(&format!(
+                        "sound volume fallback loud path={}",
+                        path.display()
+                    ));
+                    if play_file(path) {
+                        Outcome::Played
+                    } else {
+                        Outcome::Failed
+                    }
+                }
+            };
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !mci_open(path, &ext) {
+            return Outcome::Failed;
+        }
+        let vol = mci_volume(percent);
+        let set = mci(&format!("setaudio {ALIAS} volume to {vol}"));
+        if set != 0 {
+            // 这台机器的解码设备不认音量命令：照常放完这一次，流水账如实记录。
+            crate::pipe::log(&format!(
+                "sound setaudio {} vol={vol} path={}",
+                mci_text(set),
+                path.display()
+            ));
+        }
         let play = mci(&format!("play {ALIAS}"));
         if play != 0 {
             crate::pipe::log(&format!(
@@ -383,9 +484,135 @@ mod imp {
                 path.display()
             ));
             let _ = mci(&format!("close {ALIAS}"));
-            return false;
+            return Outcome::Failed;
         }
-        true
+        Outcome::Holding
+    }
+
+    /// 界面音量（1–100）映射到 MCI 的音量刻度（0–1000）。
+    pub fn mci_volume(percent: u8) -> u32 {
+        (percent.clamp(1, 100) as u32) * 10
+    }
+
+    /// 把 WAV 的 PCM 采样按音量（1–99）缩放，返回能直接交给 PlaySound 的内存
+    /// WAV：头部与非采样块原样保留，只改 data 块里的采样值。只认无压缩的整型 /
+    /// 浮点 PCM（提示音的实际主流）；压缩编码（ADPCM 等）返回 None，调用方如实
+    /// 降级为全音量播放。
+    pub fn scaled_wav_bytes(path: &Path, volume: u8) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut raw = Vec::new();
+        std::fs::File::open(path).ok()?.read_to_end(&mut raw).ok()?;
+        if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
+            return None;
+        }
+        // 走一遍块目录：fmt 拿编码与采样位宽，data 拿采样区位置。
+        let mut fmt: Option<(u16, u16)> = None; // (编码, 位宽)
+        let mut data: Option<(usize, usize)> = None; // (起点, 长度)
+        let mut offset = 12usize;
+        while offset + 8 <= raw.len() {
+            let id = &raw[offset..offset + 4];
+            let size = u32::from_le_bytes([
+                raw[offset + 4],
+                raw[offset + 5],
+                raw[offset + 6],
+                raw[offset + 7],
+            ]) as usize;
+            let body = offset + 8;
+            if body + size > raw.len() {
+                return None; // 声明的长度越界：文件不完整，交给原有播放路径兜底
+            }
+            match id {
+                b"fmt " => {
+                    if size < 16 {
+                        return None;
+                    }
+                    let mut codec = u16::from_le_bytes([raw[body], raw[body + 1]]);
+                    let bits = u16::from_le_bytes([raw[body + 14], raw[body + 15]]);
+                    // 扩展形态（0xFFFE）的真正编码写在子格式 GUID 的前 2 字节里。
+                    if codec == 0xFFFE && size >= 26 {
+                        codec = u16::from_le_bytes([raw[body + 24], raw[body + 25]]);
+                    }
+                    fmt = Some((codec, bits));
+                }
+                b"data" => data = Some((body, size)),
+                _ => {}
+            }
+            // 块按 2 字节对齐：奇数长度的块后面有一个填充字节。
+            offset = body + size + (size & 1);
+        }
+        let (codec, bits) = fmt?;
+        let (start, len) = data?;
+        if len == 0 {
+            return None;
+        }
+        let factor = volume as i32;
+        {
+            let samples = &mut raw[start..start + len];
+            match (codec, bits) {
+                (1, 8) => {
+                    // 8 位是无偏移的无符号采样，先搬到带符号中点再缩放。
+                    for b in samples.iter_mut() {
+                        let centered = (*b as i32 - 128) * factor / 100;
+                        *b = (centered + 128).clamp(0, 255) as u8;
+                    }
+                }
+                (1, 16) => {
+                    for chunk in samples.chunks_exact_mut(2) {
+                        let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+                        let scaled =
+                            ((s as i32 * factor) / 100).clamp(i16::MIN as i32, i16::MAX as i32);
+                        chunk.copy_from_slice(&(scaled as i16).to_le_bytes());
+                    }
+                }
+                (1, 24) => {
+                    for chunk in samples.chunks_exact_mut(3) {
+                        let raw24 = (chunk[0] as i32)
+                            | ((chunk[1] as i32) << 8)
+                            | ((chunk[2] as i32) << 16);
+                        let s = if raw24 & 0x80_0000 != 0 {
+                            raw24 - 0x100_0000
+                        } else {
+                            raw24
+                        };
+                        let scaled = (s * factor / 100).clamp(-(1 << 23), (1 << 23) - 1);
+                        chunk[0] = (scaled & 0xFF) as u8;
+                        chunk[1] = ((scaled >> 8) & 0xFF) as u8;
+                        chunk[2] = ((scaled >> 16) & 0xFF) as u8;
+                    }
+                }
+                (1, 32) => {
+                    for chunk in samples.chunks_exact_mut(4) {
+                        let s = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let scaled = ((s as i64 * factor as i64) / 100)
+                            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                        chunk.copy_from_slice(&scaled.to_le_bytes());
+                    }
+                }
+                (3, 32) => {
+                    for chunk in samples.chunks_exact_mut(4) {
+                        let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let scaled = s * (factor as f32 / 100.0);
+                        chunk.copy_from_slice(&scaled.to_le_bytes());
+                    }
+                }
+                _ => return None, // 压缩编码或罕见位宽：缩不了，交给降级路径
+            }
+        }
+        Some(raw)
+    }
+
+    /// 播放内存里的 WAV（PlaySound 的 SND_MEMORY 形态）。同步放完：发声线程
+    /// 本来就为语音朗读阻塞，提示音只有一两秒；换来的是缓冲区随函数返回即可
+    /// 释放，不必为异步播放把整份采样一直留在内存里。
+    fn play_wav_memory(bytes: &[u8]) -> bool {
+        unsafe {
+            PlaySoundW(
+                PCWSTR(bytes.as_ptr() as *const u16),
+                None,
+                SND_MEMORY | SND_SYNC | SND_NODEFAULT,
+            )
+        }
+        .as_bool()
     }
 
     pub fn mci(command: &str) -> u32 {
@@ -448,7 +675,7 @@ mod imp {
     pub fn run(rx: Receiver<AudioJob>) {
         while let Ok(job) = rx.recv() {
             match job {
-                AudioJob::Sound { level, file } => {
+                AudioJob::Sound { level, file, .. } => {
                     if !file.as_deref().map(play_file).unwrap_or(false) {
                         beep(level);
                     }
@@ -592,6 +819,103 @@ mod tests {
         for voice in &voices {
             assert!(!voice.id.is_empty(), "人声标识不能为空");
             assert!(!voice.name.is_empty(), "人声展示名不能为空");
+        }
+    }
+
+    // ---------------- 提示音音量（2.4） ----------------
+
+    /// 造一个最小的 16 位 PCM WAV：44 字节规范头 + 采样。
+    fn mini_wav(samples: &[i16]) -> Vec<u8> {
+        let data_bytes = samples.len() * 2;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + data_bytes) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // 无压缩 PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // 单声道
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&88200u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes()); // 块对齐
+        wav.extend_from_slice(&16u16.to_le_bytes()); // 位宽
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+        for s in samples {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn percent_maps_to_mci_volume_scale() {
+        assert_eq!(imp::mci_volume(1), 10, "刻度下限 1 → 10");
+        assert_eq!(imp::mci_volume(50), 500, "线性映射：界面 1–100 → MCI 0–1000");
+        assert_eq!(imp::mci_volume(100), 1000, "刻度上限 100 → 1000");
+        assert_eq!(imp::mci_volume(0), 10, "越界值钳回下限");
+        assert_eq!(imp::mci_volume(255), 1000, "越界值钳回上限");
+    }
+
+    #[test]
+    fn scales_pcm_wav_samples_and_keeps_header() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentbell-sound-scale-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ding.wav");
+        std::fs::write(&path, mini_wav(&[16000, -16000, 100, -100])).unwrap();
+
+        let scaled = imp::scaled_wav_bytes(&path, 50).expect("PCM WAV 应能缩放");
+        // 采样减半，头部与非采样区原样保留。
+        assert_eq!(scaled, mini_wav(&[8000, -8000, 50, -50]));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 压缩编码的 WAV（a-law）缩不了采样：如实返回 None，让调用方降级为全音量。
+    #[test]
+    fn skips_compressed_wav() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentbell-sound-compressed-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ding.wav");
+        let mut wav = mini_wav(&[1000]);
+        wav[20] = 6; // fmt 块里的编码字段：6 = a-law 压缩
+        std::fs::write(&path, &wav).unwrap();
+
+        assert!(imp::scaled_wav_bytes(&path, 50).is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 真会出声：两条音量路线各放一遍。WAV 走采样缩放（软件衰减），
+    /// MP3 走 MCI 的 setaudio volume（本机实测 mpegvideo 设备接受）。
+    #[test]
+    #[ignore = "会真的出声，按需运行：cargo test -p agentbell-gui -- --ignored"]
+    fn volume_paths_play_wav_and_mp3() {
+        let wav = std::path::Path::new(r"C:\Windows\Media\Alarm01.wav");
+        if wav.is_file() {
+            assert!(
+                matches!(imp::play_with_volume(wav, 30), imp::Outcome::Played),
+                "缩放后的 WAV 应能播放"
+            );
+        }
+        let mp3 = std::path::Path::new(
+            r"C:\Windows\ImmersiveControlPanel\SystemSettings\Assets\Guy.mp3",
+        );
+        if mp3.is_file() {
+            let outcome = imp::play_with_volume(mp3, 30);
+            // 别一直占着这个文件。
+            let _ = imp::mci("close agentbell_alert");
+            assert!(
+                matches!(outcome, imp::Outcome::Holding),
+                "MP3 应经 MCI 带音量播放"
+            );
         }
     }
 }

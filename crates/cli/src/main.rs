@@ -335,6 +335,15 @@ fn is_managed_entry(entry: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// 两个文件内容是否完全一致；任一文件读不到时视为不一致。
+/// 只比大小不可靠：改动后大小恰好相同（如嵌入的界面资源变化）会被误判为未变化、漏部署。
+fn files_identical(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
 fn setup(no_autostart: bool) -> Result<Value, String> {
     let target = paths::install_dir();
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
@@ -352,10 +361,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
             let from = source.join(name);
             let to = target.join(name);
             from.exists()
-                && !matches!(
-                    (std::fs::metadata(&from), std::fs::metadata(&to)),
-                    (Ok(a), Ok(b)) if a.len() == b.len()
-                )
+                && !files_identical(&from, &to)
         })
         .collect();
 
@@ -383,12 +389,9 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
             continue;
         }
         let to = target.join(name);
-        // 大小一致视为未变化，跳过复制：避免目标文件被运行中的会话占用时部署失败。
-        let same_size = matches!(
-            (std::fs::metadata(&from), std::fs::metadata(&to)),
-            (Ok(a), Ok(b)) if a.len() == b.len()
-        );
-        if same_size {
+        // 内容一致视为未变化，跳过复制：避免目标文件被运行中的会话占用时部署失败。
+        // 按内容而不是按大小比对——大小恰好相同、内容不同时会误判为未变化、漏部署。
+        if files_identical(&from, &to) {
             skipped.push(name);
             continue;
         }

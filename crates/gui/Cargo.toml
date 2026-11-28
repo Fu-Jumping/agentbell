@@ -19,6 +19,8 @@ chrono.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
+# Windows 系统通知（4.3）：界面框架官方现成插件，与 Tauri 2 配套。
+tauri-plugin-notification = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

@@ -164,6 +164,20 @@ pub enum NormalStyle {
     Bar,
 }
 
+/// 提醒形式（4.3）：实时提醒弹自绘卡片，还是发 Windows 系统通知。二选一，
+/// 避免同一提醒既弹卡又发通知的双重打扰。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertStyle {
+    /// 弹自绘提醒卡片（默认，现状行为）。
+    Card,
+    /// Windows 系统通知：右下角滑出的系统样式通知条，自动留在通知中心留痕。
+    /// 提醒照常入待处理清单、写历史留底、角标/胶囊/光晕计数，只是展示形式
+    /// 不同；待确认的「常驻」语义由通知中心天然接手。显式查看（托盘
+    /// 「显示最后一条」、待处理列表、历史回看）仍是完整卡片。
+    SystemNotification,
+}
+
 /// 提醒卡片出现的屏幕（2.3）：多显示器时卡片落在哪一块。
 /// 只接一块屏时设置页整行隐藏，没有选择的意义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +322,16 @@ pub struct Settings {
     pub indicator_edge_glow: bool,
     /// 悬浮胶囊：屏幕右下角的迷你计数，点击打开待处理列表（4.5）。
     pub indicator_capsule: bool,
+    /// 全屏聚焦遮罩（4.7）：待确认/出错提醒挂满设定分钟还没确认时，升级为
+    /// 半透明遮罩盖住主屏工作区、中央一张放大确认卡（只有「知道了」「打开对话」
+    /// 两个按钮）。默认关——它是重呼之后的最后一级干预，慎用。定时独立于
+    /// 「无人回应再喊一声」：重呼关着遮罩也能开，但都要求提醒仍在待处理清单里。
+    pub mask_enabled: bool,
+    /// 遮罩超时档（4.7）：固定档 3/5/10 分钟，界外的值在保存时回到默认 5。
+    pub mask_timeout_mins: u32,
+    /// 提醒形式（4.3）：弹卡片（默认）或系统通知，二选一避免双重弹。
+    /// 选系统通知时实时提醒不再弹自绘卡片，改发 Windows 系统通知。
+    pub alert_style: AlertStyle,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -369,6 +393,11 @@ impl Default for Settings {
             indicator_tray_badge: true,
             indicator_edge_glow: false,
             indicator_capsule: false,
+            // 全屏遮罩是最后一级干预手段，默认关；超时档取中间的 5 分钟。
+            mask_enabled: false,
+            mask_timeout_mins: 5,
+            // 提醒形式沿用现状：弹自绘卡片。
+            alert_style: AlertStyle::Card,
         }
     }
 }
@@ -507,6 +536,15 @@ fn clamp_presence_idle_mins(mins: u32) -> u32 {
     }
 }
 
+/// 「超时全屏提醒」的分钟档只认这几档（4.7）：3/5/10 分钟。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 5 分钟。
+fn clamp_mask_timeout_mins(mins: u32) -> u32 {
+    match mins {
+        3 | 5 | 10 => mins,
+        _ => 5,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
@@ -525,6 +563,7 @@ pub fn save_settings(
     next.sound_volume = next.sound_volume.clamp(1, 100);
     next.auto_hide_secs = clamp_auto_hide_secs(next.auto_hide_secs);
     next.presence_idle_mins = clamp_presence_idle_mins(next.presence_idle_mins);
+    next.mask_timeout_mins = clamp_mask_timeout_mins(next.mask_timeout_mins);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -1113,5 +1152,49 @@ mod tests {
         assert!(settings.indicator_tray_badge);
         assert!(!settings.indicator_edge_glow);
         assert!(!settings.indicator_capsule);
+    }
+
+    // ---------------- 全屏聚焦遮罩 / 提醒形式（4.7 / 4.3） ----------------
+
+    #[test]
+    fn mask_and_alert_style_defaults() {
+        let settings = Settings::default();
+        assert!(!settings.mask_enabled, "超时全屏提醒默认关（最后一级干预慎用）");
+        assert_eq!(settings.mask_timeout_mins, 5, "超时档默认 5 分钟");
+        assert_eq!(settings.alert_style, AlertStyle::Card, "提醒形式默认弹卡片（现状）");
+    }
+
+    #[test]
+    fn mask_and_alert_style_roundtrip() {
+        let mut settings = Settings::default();
+        settings.mask_enabled = true;
+        settings.mask_timeout_mins = 3;
+        settings.alert_style = AlertStyle::SystemNotification;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.mask_enabled);
+        assert_eq!(parsed.mask_timeout_mins, 3);
+        assert_eq!(parsed.alert_style, AlertStyle::SystemNotification);
+        assert!(raw.contains("mask_enabled") && raw.contains("alert_style"));
+    }
+
+    #[test]
+    fn mask_timeout_mins_accepts_only_known_steps() {
+        for mins in [3, 5, 10] {
+            assert_eq!(clamp_mask_timeout_mins(mins), mins);
+        }
+        assert_eq!(clamp_mask_timeout_mins(0), 5, "界外的值回到默认 5 分钟");
+        assert_eq!(clamp_mask_timeout_mins(4), 5);
+        assert_eq!(clamp_mask_timeout_mins(30), 5);
+    }
+
+    /// 旧版 settings.json 缺这几个字段时各取默认：遮罩关、5 分钟档、弹卡片。
+    #[test]
+    fn old_settings_file_gets_mask_and_style_defaults() {
+        let raw = r#"{ "position": "top_center", "sound": true, "voice": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert!(!settings.mask_enabled);
+        assert_eq!(settings.mask_timeout_mins, 5);
+        assert_eq!(settings.alert_style, AlertStyle::Card);
     }
 }

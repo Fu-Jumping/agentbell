@@ -2,7 +2,7 @@ use agentbell_core::event::{agent_display_name, event_label, event_speech, level
 use agentbell_core::{session, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use tauri::image::Image;
 use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
-use crate::settings::{NormalStyle, Settings, VoiceScope};
+use crate::settings::{AlertStyle, NormalStyle, Settings, VoiceScope};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reminder {
@@ -140,6 +140,12 @@ pub struct AppState {
     pub glow_epoch: Mutex<u64>,
     /// 悬浮胶囊（4.5）的定时器代数：展开缩回、淡出隐藏共用，逻辑同上。
     pub capsule_epoch: Mutex<u64>,
+    /// 全屏聚焦遮罩（4.7）：当前遮着的提醒 id；None 表示遮罩没在展示。
+    /// 确认、退回时按它收起窗口，遮罩一次只遮一条，后到的升级覆盖前一条。
+    pub mask_shown: Mutex<Option<String>>,
+    /// 被用户点遮罩空白退回过的提醒 id：这些条目不再自动重试遮罩（同一条
+    /// 退回过就退回过了，反复盖屏只会招人烦）。
+    pub mask_backed_out: Mutex<HashSet<String>>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -166,6 +172,8 @@ impl AppState {
             history_file: Mutex::new(crate::history::history_file()),
             glow_epoch: Mutex::new(0),
             capsule_epoch: Mutex::new(0),
+            mask_shown: Mutex::new(None),
+            mask_backed_out: Mutex::new(HashSet::new()),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
@@ -686,6 +694,100 @@ impl AppState {
         });
     }
 
+    // ---------------- 提醒形式：弹卡片 / Windows 系统通知（4.3） ----------------
+
+    /// 提醒形式是否选了「系统通知」（4.3）：选了它实时提醒一律不再弹自绘卡片，
+    /// 改发 Windows 系统通知——待确认与出错也一样，常驻语义由通知中心天然
+    /// 留痕接手。入清单、留底、计数、发声判断链都不受影响。
+    pub fn uses_system_notification(&self) -> bool {
+        self.settings.lock().unwrap().alert_style == AlertStyle::SystemNotification
+    }
+
+    // ---------------- 全屏聚焦遮罩（4.7） ----------------
+
+    /// 给一条已入待处理清单的重要提醒挂上遮罩升级定时：挂满设定的分钟档还没
+    /// 人理时，升级为半透明遮罩盖住主屏工作区。定时独立于「无人回应再喊一声」
+    /// 的开关（重呼关着遮罩也能开）；确认之后到点的定时自然空转——清单里
+    /// 找不到这一条就不遮。
+    fn spawn_mask_timer(&self, reminder: &Reminder) {
+        let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let timeout = {
+            let s = self.settings.lock().unwrap();
+            Duration::from_secs(u64::from(s.mask_timeout_mins) * 60)
+        };
+        let armed_at = Instant::now();
+        let id = reminder.id.clone();
+        let snapshot = reminder.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            if this.mask_upgrade_due_for(&id, armed_at, timeout) {
+                crate::pipe::log(&format!("mask escalate id={id}"));
+                this.mask_show(&snapshot);
+            }
+        });
+    }
+
+    /// 遮罩到点判定（状态版）：把设置开关、待处理清单与退回记录喂给纯逻辑判定。
+    fn mask_upgrade_due_for(&self, id: &str, armed_at: Instant, timeout: Duration) -> bool {
+        let enabled = self.settings.lock().unwrap().mask_enabled;
+        let found = self
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.level);
+        let Some(level) = found else {
+            return false;
+        };
+        let backed_out = self.mask_backed_out.lock().unwrap().contains(id);
+        mask_upgrade_due(enabled, level, true, backed_out, armed_at, timeout)
+    }
+
+    /// 升级展示遮罩：中央一张放大确认卡（只有「知道了」「打开对话」两个按钮），
+    /// 盖住主屏工作区；记住遮的是哪一条，确认/退回时按它收起。一次只遮一条，
+    /// 后到的升级覆盖前一条。
+    pub fn mask_show(&self, reminder: &Reminder) {
+        *self.mask_shown.lock().unwrap() = Some(reminder.id.clone());
+        crate::win::show_mask(self, reminder);
+    }
+
+    /// 确认动作里顺带收起遮罩：遮的正是在确认的那一条才收（dismiss/ack_all
+    /// 都走这里，窗口操作在无界面句柄时自动跳过，测试里是纯状态变化）。
+    pub fn mask_close_if_showing(&self, id: &str) {
+        let showing = {
+            let mut shown = self.mask_shown.lock().unwrap();
+            let hit = shown.as_deref() == Some(id);
+            if hit {
+                *shown = None;
+            }
+            hit
+        };
+        if showing {
+            crate::win::hide_mask(self);
+        }
+    }
+
+    /// 全部确认时收起遮罩：遮着哪条都收（待处理清单已清空，遮罩没有理由留着）。
+    pub fn mask_close_any(&self) {
+        if self.mask_shown.lock().unwrap().take().is_some() {
+            crate::win::hide_mask(self);
+        }
+    }
+
+    /// 点遮罩任意空白处退回：收起遮罩并记录这一条，之后不再自动重试同一条；
+    /// 提醒本身不动，仍留在待处理清单里。返回退回的提醒 id。
+    pub fn mask_back_out(&self) -> Option<String> {
+        let id = self.mask_shown.lock().unwrap().take();
+        if let Some(id) = &id {
+            self.mask_backed_out.lock().unwrap().insert(id.clone());
+            crate::win::hide_mask(self);
+        }
+        id
+    }
+
     // ---------------- 常驻指示器三件套的统一刷新点（4.1 / 4.2 / 4.5） ----------------
 
     /// 托盘角标、边缘光晕、悬浮胶囊一起刷新：三者共用同一份常驻状态
@@ -898,7 +1000,12 @@ impl AppState {
                 if let Some(reminder) = current.as_mut() {
                     if reminder.id == reminder_id {
                         reminder.duplicates = count;
-                        crate::win::show_reminder(self, reminder);
+                        // 提醒形式选了系统通知（4.3）时连发不重复发通知——
+                        // 通知中心里那一条已在，重复发只会刷屏；计数照常累计，
+                        // 待处理列表与托盘角标里看得到。
+                        if !self.uses_system_notification() {
+                            crate::win::show_reminder(self, reminder);
+                        }
                     }
                 }
                 return json!({
@@ -1074,6 +1181,15 @@ impl AppState {
             self.spawn_realert(&reminder);
         }
 
+        // 全屏聚焦遮罩（4.7）：重要提醒挂满设定分钟还没人理时的最后通牒，与
+        // 重呼组成升级链「30 秒重呼 → 2 分钟加重音 → 3 轮后停 →（可选）超时
+        // 遮罩」。定时独立于重呼开关（重呼关着遮罩也能开）；启动补发同样挂
+        // 定时——积压的重要提醒一直没人确认，遮罩保证回来第一眼撞见。免打扰
+        // 选了「连卡片也不弹」的用户要的是清净，遮罩这种更强的弹出同样不出。
+        if level >= 2 && !hide_card && self.settings.lock().unwrap().mask_enabled {
+            self.spawn_mask_timer(&reminder);
+        }
+
         if origin == EventOrigin::Live {
             let age_secs = occurred_age_secs(&reminder.occurred_at);
             if age_secs > LIVE_VOICE_MAX_AGE_SECS {
@@ -1092,10 +1208,15 @@ impl AppState {
         // 到期自动收起（2.1 / 2.2）：普通提醒与临时提醒（工具执行失败）按设置的
         // 停留时长收起（0 = 不自动收起，点掉才走）；待确认卡片在「待确认也自动收起」
         // 打开时到点只收起卡片——提醒仍留在待处理清单里，托盘角标照常计数。
-        // 轻量条形态由展示层自己的 5 秒滑走定时负责，这里不重复挂；
-        // 免打扰「连卡片也不弹」时没展示就无所谓收起，也不挂。
+        // 轻量条形态由展示层自己的 5 秒滑走定时负责，这里不重复挂；系统通知形式
+        // （4.3）没有卡片可收，也不挂；免打扰「连卡片也不弹」时没展示就无所谓
+        // 收起，同样不挂。
         let auto_secs = self.auto_hide_secs_for(&reminder);
-        if auto_secs > 0 && !hide_card && !self.uses_light_bar(&reminder) {
+        if auto_secs > 0
+            && !hide_card
+            && !self.uses_light_bar(&reminder)
+            && !self.uses_system_notification()
+        {
             let collapse_only = reminder.event == "needs_input" && !reminder.transient;
             if let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) {
                 let reminder_id = reminder.id.clone();
@@ -1163,6 +1284,8 @@ impl AppState {
         crate::win::hide_card(self);
         *self.current.lock().unwrap() = None;
         self.pending.lock().unwrap().clear();
+        // 清单清空即收起遮罩（4.7）：待处理都确认了，遮罩没有理由继续盖屏。
+        self.mask_close_any();
         // 确认清零即还原默认图标、更新悬停文字，光晕渐隐、胶囊淡出（4.1/4.2/4.5）。
         self.refresh_indicators();
     }
@@ -1174,6 +1297,8 @@ impl AppState {
         pending.retain(|r| r.id != id);
         let removed = before != pending.len();
         drop(pending);
+        // 撤掉一条就顺带收起遮罩（4.7）：遮的正是在撤的这条才动，否则无感。
+        self.mask_close_if_showing(id);
         if removed {
             crate::pipe::log(&format!("dismiss reason={reason} id={id}"));
             // 撤掉一条也同步刷新常驻指示三件套（4.1/4.2/4.5）。
@@ -1448,6 +1573,24 @@ fn voice_suppressed_by_presence(enabled: bool, idle_mins: u32, idle_secs: Option
         Some(idle) => idle < u64::from(idle_mins) * 60,
         None => false,
     }
+}
+
+/// 全屏聚焦遮罩的到点纯逻辑判定（4.7），升级链里「（可选）超时遮罩」这一步的
+/// 触发条件，五个条件缺一不可：
+/// - 开关仍开着（挂定时期间被关掉就不遮）；
+/// - 级别 ≥2（待确认/出错），普通提醒永远不遮屏；
+/// - 提醒仍未确认（还在待处理清单里）；
+/// - 用户没有点遮罩空白退回过这一条（退回后不再自动重试）；
+/// - 距武装时刻已到设定的分钟档（没到时不遮）。
+fn mask_upgrade_due(
+    enabled: bool,
+    level: u8,
+    still_pending: bool,
+    backed_out: bool,
+    armed_at: Instant,
+    timeout: Duration,
+) -> bool {
+    enabled && level >= 2 && still_pending && !backed_out && armed_at.elapsed() >= timeout
 }
 
 #[cfg(test)]
@@ -2714,5 +2857,166 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].title, "留底顺序验收后", "最新的排在最前");
         assert_eq!(entries[1].title, "留底顺序验收先");
+    }
+
+    // ---------------- 全屏聚焦遮罩（4.7） ----------------
+
+    #[test]
+    fn mask_upgrade_due_requires_every_condition() {
+        let timeout = Duration::from_secs(5 * 60);
+        // 已到时：按「武装于 5 分钟前」构造。
+        let armed = Instant::now() - timeout;
+
+        // 五个条件齐了才遮。
+        assert!(mask_upgrade_due(true, 2, true, false, armed, timeout));
+        // 出错档同样会遮。
+        assert!(mask_upgrade_due(true, 3, true, false, armed, timeout));
+
+        // 开关关着（含挂定时期间被关掉）不遮。
+        assert!(!mask_upgrade_due(false, 2, true, false, armed, timeout));
+        // 普通级别永远不遮屏。
+        assert!(!mask_upgrade_due(true, 1, true, false, armed, timeout));
+        // 已确认（不在待处理清单）不遮。
+        assert!(!mask_upgrade_due(true, 2, false, false, armed, timeout));
+        // 点遮罩空白退回过的不重试。
+        assert!(!mask_upgrade_due(true, 2, true, true, armed, timeout));
+        // 没到时不遮。
+        assert!(!mask_upgrade_due(
+            true,
+            2,
+            true,
+            false,
+            Instant::now(),
+            timeout
+        ));
+    }
+
+    #[test]
+    fn mask_timer_checks_pending_backout_and_confirm() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().mask_enabled = true;
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-mask", "title_hint": "遮罩验收"
+            }),
+            EventOrigin::Live,
+        );
+        let rid = response["reminder_id"].as_str().unwrap().to_string();
+        let timeout = Duration::from_secs(5 * 60);
+        let armed = Instant::now() - timeout;
+
+        // 提醒还在待处理清单里且已到时：该遮。
+        assert!(st.mask_upgrade_due_for(&rid, armed, timeout));
+
+        // 用户点遮罩空白退回：同一条不再自动重试。
+        st.mask_backed_out.lock().unwrap().insert(rid.clone());
+        assert!(!st.mask_upgrade_due_for(&rid, armed, timeout));
+
+        // 确认之后到点的定时自然空转：清单里找不到了就不遮。
+        st.mask_backed_out.lock().unwrap().clear();
+        st.dismiss(&rid, "test:mask-confirm");
+        assert!(!st.mask_upgrade_due_for(&rid, armed, timeout));
+
+        // 开关关掉后到点同样不遮。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "zcode", "event": "needs_input",
+                "session_id": "s-mask-2", "title_hint": "遮罩验收二"
+            }),
+            EventOrigin::Live,
+        );
+        let rid2 = st.pending_items()[0].id.clone();
+        *st.mask_backed_out.lock().unwrap() = HashSet::new();
+        st.settings.lock().unwrap().mask_enabled = false;
+        assert!(!st.mask_upgrade_due_for(&rid2, armed, timeout), "开关关着不遮");
+    }
+
+    #[test]
+    fn mask_closes_when_confirmed_or_backed_out() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().mask_enabled = true;
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-mask-close", "title_hint": "遮罩收起验收"
+            }),
+            EventOrigin::Live,
+        );
+        let rid = response["reminder_id"].as_str().unwrap().to_string();
+
+        // 单条确认（列表 ×、遮罩上的「知道了」都走 dismiss）：遮的正是在撤的
+        // 这条时收起遮罩。
+        *st.mask_shown.lock().unwrap() = Some(rid.clone());
+        st.dismiss(&rid, "test:mask-dismiss");
+        assert!(st.mask_shown.lock().unwrap().is_none(), "确认应收起遮罩");
+
+        // 全部确认（卡片「知道了」、托盘菜单都走 ack_all）：遮着哪条都收。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "zcode", "event": "needs_input",
+                "session_id": "s-mask-close-2", "title_hint": "遮罩收起验收二"
+            }),
+            EventOrigin::Live,
+        );
+        *st.mask_shown.lock().unwrap() = Some("another-id".into());
+        st.ack_all("test:mask-ack-all");
+        assert!(st.mask_shown.lock().unwrap().is_none(), "全部确认应收起遮罩");
+
+        // 点遮罩空白退回：收起并记录，这一条不再自动重试；提醒仍在清单里。
+        let response2 = st.handle_event(
+            json!({
+                "kind": "event", "agent": "codex", "event": "needs_input",
+                "session_id": "s-mask-close-3", "title_hint": "遮罩退回验收"
+            }),
+            EventOrigin::Live,
+        );
+        let rid3 = response2["reminder_id"].as_str().unwrap().to_string();
+        *st.mask_shown.lock().unwrap() = Some(rid3.clone());
+        let backed = st.mask_back_out();
+        assert_eq!(backed.as_deref(), Some(rid3.as_str()));
+        assert!(st.mask_shown.lock().unwrap().is_none());
+        assert!(
+            st.mask_backed_out.lock().unwrap().contains(&rid3),
+            "退回过的应记录在案"
+        );
+        assert_eq!(st.pending(), 1, "退回不清待处理清单");
+    }
+
+    // ---------------- 提醒形式：系统通知（4.3） ----------------
+
+    #[test]
+    fn system_notification_form_keeps_intake_chain() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().alert_style = AlertStyle::SystemNotification;
+        assert!(
+            st.uses_system_notification(),
+            "选了系统通知后实时提醒改走系统通知"
+        );
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-sysnotify", "title_hint": "系统通知验收"
+            }),
+            EventOrigin::Live,
+        );
+        // 只是展示形式不同：照常入待处理清单、写历史留底、出声提醒。
+        assert_eq!(st.pending(), 1, "系统通知形式照常入清单计数");
+        assert_eq!(st.history_entries().len(), 1, "系统通知形式照常留底");
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 2, .. }),
+            "提示音不受形式选择影响"
+        );
+        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }));
+
+        // 换回弹卡片：回到现状行为。
+        st.settings.lock().unwrap().alert_style = AlertStyle::Card;
+        assert!(!st.uses_system_notification());
+    }
+
+    #[test]
+    fn system_notification_form_defaults_to_card() {
+        let (st, _audio_rx) = state();
+        assert!(!st.uses_system_notification(), "提醒形式默认弹卡片（现状）");
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_notification::NotificationExt;
 
 /// 轻量提示条（4.4）的逻辑尺寸：与卡片同宽，高约 44 像素的一行横条。
 const BAR_WIDTH: f64 = 380.0;
@@ -196,6 +197,14 @@ pub fn show_reminder_full(state: &AppState, reminder: &Reminder) {
 }
 
 fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
+    // 提醒形式选了「系统通知」（4.3）：实时提醒一律改发 Windows 系统通知，
+    // 自绘卡片不再弹（照常入清单、留底、计数，只是展示形式不同）。显式查看
+    // （force_card：托盘「显示最后一条」）仍用完整卡片——点了就是要看全。
+    if !force_card && state.uses_system_notification() {
+        send_system_notification(state, reminder);
+        return;
+    }
+
     let Some(app) = state.app.get() else {
         crate::pipe::log("show_reminder: no app handle");
         return;
@@ -370,6 +379,87 @@ pub fn hide_card(state: &AppState) {
     }
     #[cfg(not(windows))]
     {
+        let _ = window.hide();
+    }
+}
+
+// ---------------- Windows 系统通知（4.3） ----------------
+
+/// 发一条 Windows 系统通知（右下角滑出的系统样式通知条，自动留在通知中心）：
+/// 标题＝助手名＋事件，正文＝对话标题与补充说明。第一版按不带按钮的简单通知
+/// 做（点击通知不做动作，属进阶）；无界面句柄（单元测试、启动极早期）时
+/// 静默跳过——通知只是展示形式，提醒已照常入账。
+pub fn send_system_notification(state: &AppState, reminder: &Reminder) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let mut body = reminder.title.clone();
+    let message = reminder.message.trim();
+    if !message.is_empty() {
+        body.push('\n');
+        body.push_str(message);
+    }
+    let shown = app
+        .notification()
+        .builder()
+        .title(format!("{} {}", reminder.agent_name, reminder.event_label))
+        .body(body)
+        .show();
+    match shown {
+        Ok(()) => crate::pipe::log(&format!("notify system ok id={}", reminder.id)),
+        Err(err) => crate::pipe::log(&format!(
+            "notify system failed id={} err={err}",
+            reminder.id
+        )),
+    }
+}
+
+// ---------------- 全屏聚焦遮罩（4.7） ----------------
+
+/// 遮罩窗口：透明置顶、不进任务栏、不抢键盘焦点（点按钮靠鼠标，与产品
+/// 「置顶但不抢焦点」原则一致）；随启动创建并隐藏待命，与边缘光晕/悬浮胶囊
+/// 同一做法。
+pub fn create_mask_window(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, "mask", WebviewUrl::App("mask.html".into()))
+        .title("AgentBell 全屏提醒")
+        .inner_size(800.0, 500.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .resizable(false)
+        .shadow(false)
+        .build()?;
+    Ok(())
+}
+
+/// 升级展示遮罩：把提醒交给遮罩页面（半透明暗幕＋中央放大确认卡），再把
+/// 窗口盖满主屏工作区——第一版只做主屏，与边缘光晕同一口径。
+pub fn show_mask(state: &AppState, reminder: &Reminder) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("mask") else {
+        crate::pipe::log("show_mask: mask window missing");
+        return;
+    };
+    let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
+    let _ = window.eval(&format!(
+        "window.agentbellMask && window.agentbellMask({payload});"
+    ));
+    anchor_fullscreen_primary(&window);
+}
+
+/// 收起遮罩：窗口藏回待命，页面状态一并复位（下次展示重新播进场动画）。
+pub fn hide_mask(state: &AppState) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window("mask") {
+        let _ = window.eval("window.agentbellMask && window.agentbellMask(null);");
         let _ = window.hide();
     }
 }
@@ -735,6 +825,12 @@ pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
 /// 避免用户点了没反应还以为程序坏了。打开成功后撤销这一条提醒——人已经去处理了。
 #[tauri::command]
 pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
+    open_session_inner(state.inner().as_ref(), id);
+}
+
+/// open_session 的实质逻辑：遮罩上的「打开对话」（4.7）与卡片按钮共用同一套
+/// 落点跳转，跳转成功提醒随之撤销。
+fn open_session_inner(state: &AppState, id: Option<String>) {
     let current = state.current.lock().unwrap().clone();
     let pending = state.pending.lock().unwrap().clone();
     // 列表里点开的行必须按 id 定位：宿主侧的 current 只在实时事件时更新。
@@ -752,6 +848,38 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
     if launch_handoff(&reminder) {
         state.dismiss(&reminder.id, "ui:open_session");
     }
+}
+
+// ---------------- 遮罩上的按钮（4.7） ----------------
+
+/// 遮罩上的「知道了」：确认这一条（移出待处理清单），遮罩随之收起。
+#[tauri::command]
+pub fn mask_ack(state: tauri::State<'_, Arc<AppState>>, id: String) {
+    crate::pipe::log(&format!("mask ack id={id}"));
+    let inner = state.inner().as_ref();
+    inner.mask_close_any();
+    inner.dismiss(&id, "mask:ack");
+}
+
+/// 遮罩上的「打开对话」：与卡片按钮同一套落点跳转（会话/项目/窗口/目录四档），
+/// 跳转成功提醒随之撤销；无论成败都先收起遮罩——遮罩是最后通牒形态，
+/// 点过按钮就算处理过这一次，提醒没撤掉时托盘列表里仍找得回。
+#[tauri::command]
+pub fn mask_open(state: tauri::State<'_, Arc<AppState>>, id: String) {
+    crate::pipe::log(&format!("mask open id={id}"));
+    let inner = state.inner().as_ref();
+    inner.mask_close_any();
+    open_session_inner(inner, Some(id));
+}
+
+/// 点遮罩任意空白处退回：收起遮罩，这一条不再自动重试（提醒仍在待处理清单里）。
+#[tauri::command]
+pub fn mask_back(state: tauri::State<'_, Arc<AppState>>) {
+    let backed = state.inner().as_ref().mask_back_out();
+    crate::pipe::log(&format!(
+        "mask back id={}",
+        backed.as_deref().unwrap_or("-")
+    ));
 }
 
 /// 历史条目的点击回跳（4.6 第一步）：按 id 从本机历史留底里找出那条记录，

@@ -251,6 +251,14 @@
       </div>
     </div>
     <p class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</p>
+    <div class="row">
+      <span>提醒形式</span>
+      <div class="seg" id="alertStyleSeg" role="radiogroup" aria-label="提醒形式">
+        <button type="button" role="radio" data-v="card">弹卡片</button>
+        <button type="button" role="radio" data-v="system_notification">系统通知</button>
+      </div>
+    </div>
+    <p class="hint">选系统通知时，提醒改由 Windows 右下角的系统通知弹出，并自动留在通知中心（任务栏右下角时间旁点开的面板）；提醒照常进托盘待处理、留历史、计数，语音与提示音不受影响。</p>
     <p class="hint" id="indicatorLabel">常驻提醒指示——还有几条没确认的提醒，常驻显示供组合：</p>
     <label class="toggle">
       <input type="checkbox" id="indTrayBadge" />
@@ -268,6 +276,20 @@
       <span>悬浮胶囊（右下角迷你计数，点击看列表）</span>
     </label>
     <p class="hint">默认只开托盘角标。光晕贴屏幕四边缓缓呼吸、全部确认后渐隐；胶囊常驻右下角、新提醒到达时短暂展开标题。</p>
+    <label class="toggle" id="maskToggle">
+      <input type="checkbox" id="maskEnabled" />
+      <span class="switch"></span>
+      <span>超时全屏提醒</span>
+    </label>
+    <div class="row sub" id="maskTimeoutRow">
+      <span>超时档</span>
+      <div class="seg" id="maskTimeoutSeg" role="radiogroup" aria-label="待确认超时多久后全屏提醒">
+        <button type="button" role="radio" data-v="3">3 分钟</button>
+        <button type="button" role="radio" data-v="5">5 分钟</button>
+        <button type="button" role="radio" data-v="10">10 分钟</button>
+      </div>
+    </div>
+    <p class="hint">待确认或出错的提醒挂满设定时长还没确认时，用半透明遮罩盖住主屏、屏幕中央放一张放大的确认卡；点遮罩空白处退回，这条不再自动重试。默认关——重喊之后才轮到它的最后手段。</p>
   </section>
 
   <section>
@@ -690,6 +712,8 @@
     document.getElementById("quietTimes").classList.toggle("off", !settings.quiet_enabled);
     // 离席阈值只对「有人敲键盘时不出语音」生效：开关关着就整行变灰。
     document.getElementById("presenceIdleRow").classList.toggle("off", !settings.presence_voice_suppress);
+    // 超时档只对「超时全屏提醒」生效：开关关着就整行变灰。
+    document.getElementById("maskTimeoutRow").classList.toggle("off", !settings.mask_enabled);
   }
 
   function paintVoiceExtras() {
@@ -744,6 +768,7 @@
     document.getElementById("indTrayBadge").checked = settings.indicator_tray_badge;
     document.getElementById("indEdgeGlow").checked = settings.indicator_edge_glow;
     document.getElementById("indCapsule").checked = settings.indicator_capsule;
+    document.getElementById("maskEnabled").checked = settings.mask_enabled;
     document.getElementById("sound").checked = settings.sound;
     document.getElementById("voice").checked = settings.voice;
     document.getElementById("voiceDetails").checked = settings.voice_details;
@@ -758,6 +783,8 @@
     paintSeg(document.getElementById("presenceIdleSeg"), settings.presence_idle_mins);
     paintSeg(document.getElementById("hideSeg"), settings.auto_hide_secs);
     paintSeg(document.getElementById("styleSeg"), settings.normal_style);
+    paintSeg(document.getElementById("alertStyleSeg"), settings.alert_style);
+    paintSeg(document.getElementById("maskTimeoutSeg"), settings.mask_timeout_mins);
     paintSeg(document.getElementById("scopeSeg"), settings.voice_scope);
     paintSeg(document.getElementById("replaySeg"), settings.replay_mode);
     paintSeg(document.getElementById("windowSeg"), settings.notify_replay_window);
@@ -963,6 +990,12 @@
     settings.indicator_capsule = e.target.checked;
     save();
   });
+  // 超时全屏提醒（4.7）：开关即时生效；开着时才能选超时档。
+  document.getElementById("maskEnabled").addEventListener("change", (e) => {
+    settings.mask_enabled = e.target.checked;
+    paintTimesOff();
+    save();
+  });
   document.getElementById("sound").addEventListener("change", (e) => {
     settings.sound = e.target.checked;
     paintSound();
@@ -1024,6 +1057,14 @@
   bindSeg(document.getElementById("styleSeg"), {
     current: () => settings.normal_style,
     set: (v) => { settings.normal_style = v; }
+  });
+  bindSeg(document.getElementById("alertStyleSeg"), {
+    current: () => settings.alert_style,
+    set: (v) => { settings.alert_style = v; }
+  });
+  bindSeg(document.getElementById("maskTimeoutSeg"), {
+    current: () => settings.mask_timeout_mins,
+    set: (v) => { settings.mask_timeout_mins = Number(v); }
   });
   bindSeg(document.getElementById("scopeSeg"), {
     current: () => settings.voice_scope,

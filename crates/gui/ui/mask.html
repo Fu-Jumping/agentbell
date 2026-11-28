@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentBell 全屏提醒</title>
+<style>
+  /* ---- 主题变量：与卡片窗口（index.html）同一套，light-dark() 跟随系统深浅色 ---- */
+  :root {
+    color-scheme: light dark;
+    --accent: light-dark(#047857, #34d399);
+    --accent-soft: light-dark(rgba(4, 120, 87, 0.12), rgba(52, 211, 153, 0.14));
+    --accent-glow: light-dark(rgba(4, 120, 87, 0.08), rgba(52, 211, 153, 0.10));
+    --accent-ink: light-dark(#ffffff, #062018);
+    --text: light-dark(#26262c, #f5f5f7);
+    --text-title: light-dark(#16161b, #f8f8fa);
+    --text-dim: light-dark(rgba(0, 0, 0, 0.64), rgba(255, 255, 255, 0.55));
+    --text-faint: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.42));
+    --border: light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.09));
+    --border-soft: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.07));
+    --bg-top: light-dark(rgba(250, 250, 252, 0.98), rgba(34, 36, 40, 0.97));
+    --bg-bottom: light-dark(rgba(238, 238, 243, 0.98), rgba(17, 18, 22, 0.97));
+    --ghost-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06));
+    --ghost-bg-hover: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
+    --ghost-text: light-dark(rgba(0, 0, 0, 0.66), rgba(255, 255, 255, 0.72));
+    --shadow-color: light-dark(rgba(30, 32, 40, 0.28), rgba(0, 0, 0, 0.55));
+    --inset-hl: light-dark(rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.05));
+    /* 待确认档：琥珀（与卡片 level-2 同源） */
+    --level-accent: light-dark(#b45309, #fbbf24);
+    --level-soft: light-dark(rgba(180, 83, 9, 0.13), rgba(251, 191, 36, 0.14));
+    --level-ink: light-dark(#ffffff, #241a04);
+  }
+  /* 出错档：红（与卡片 level-3 同源） */
+  body.level-3 {
+    --level-accent: light-dark(#b91c1c, #f87171);
+    --level-soft: light-dark(rgba(185, 28, 28, 0.12), rgba(248, 113, 113, 0.15));
+    --level-ink: light-dark(#ffffff, #2a0d0d);
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body { color: var(--text); }
+
+  /* ---- 遮罩：半透明暗幕盖满窗口（窗口已盖满主屏工作区），点空白处退回 ---- */
+  #veil {
+    position: fixed;
+    inset: 0;
+    background: rgba(9, 11, 15, 0.52);
+    opacity: 0;
+    transition: opacity 260ms ease;
+    cursor: default;
+  }
+  body.on #veil { opacity: 1; }
+
+  /* ---- 中央放大确认卡：只有「知道了」「打开对话」两个按钮 ---- */
+  #panel {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%) scale(0.97);
+    box-sizing: border-box;
+    width: min(520px, calc(100% - 96px));
+    padding: 22px 26px 20px 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-radius: 16px;
+    background:
+      radial-gradient(220px 150px at 14% -6%, var(--level-soft), transparent 70%),
+      linear-gradient(150deg, var(--bg-top), var(--bg-bottom));
+    border: 1px solid var(--border);
+    box-shadow: 0 26px 64px var(--shadow-color), inset 0 1px 0 var(--inset-hl);
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  body.on #panel {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+    pointer-events: auto;
+    transition: opacity 220ms ease, transform 220ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  }
+  #panel::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 16px;
+    bottom: 16px;
+    width: 4px;
+    border-radius: 0 4px 4px 0;
+    background: var(--level-accent);
+    box-shadow: 0 0 14px var(--level-accent);
+  }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .agent {
+    display: inline-flex; align-items: center; gap: 9px;
+    font-size: 15px; font-weight: 600; letter-spacing: 0.2px; color: var(--text);
+  }
+  .agent svg { width: 18px; height: 18px; color: var(--level-accent); flex: none; }
+  .right { display: inline-flex; align-items: center; gap: 10px; }
+  .badge {
+    font-size: 12.5px; font-weight: 600; color: var(--level-accent);
+    background: var(--level-soft); border: 1px solid var(--border-soft);
+    padding: 2px 10px; border-radius: 999px; white-space: nowrap;
+  }
+  .time { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+
+  .title {
+    font-size: 22px; font-weight: 650; line-height: 1.3; letter-spacing: 0.1px;
+    color: var(--text-title);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .message {
+    font-size: 14px; line-height: 1.5; color: var(--text-dim);
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .message:empty { display: none; }
+
+  .bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
+  .meta { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-faint); min-width: 0; }
+  .project { max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actions { display: flex; gap: 10px; flex: none; }
+
+  button {
+    font-family: inherit; font-size: 14px; font-weight: 600;
+    padding: 9px 22px; border-radius: 10px; border: 1px solid transparent;
+    cursor: pointer; color: var(--text);
+    transition: background 120ms ease, transform 120ms ease, filter 120ms ease;
+  }
+  button:active { transform: scale(0.97); }
+  .primary { color: var(--level-ink); background: var(--level-accent); border-color: rgba(0, 0, 0, 0.16); }
+  .primary:hover { filter: brightness(1.09); }
+  .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
+  .ghost:hover { background: var(--ghost-bg-hover); }
+
+  /* 点遮罩空白处的退回提示：一行小字，收回后随窗口隐藏 */
+  .back-hint {
+    position: fixed;
+    left: 0; right: 0; bottom: 22px;
+    text-align: center;
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.62);
+    opacity: 0;
+    transition: opacity 260ms ease;
+    pointer-events: none;
+  }
+  body.on .back-hint { opacity: 1; }
+</style>
+</head>
+<body class="level-2">
+  <div id="veil" title="点空白处退回"></div>
+  <main id="panel">
+    <div class="top">
+      <div class="agent"><span id="icon"></span><span id="agent">AgentBell</span></div>
+      <div class="right">
+        <span id="badge" class="badge">提醒</span>
+        <span id="time" class="time">刚刚</span>
+      </div>
+    </div>
+    <div id="title" class="title">等待提醒</div>
+    <div id="message" class="message"></div>
+    <div class="bottom">
+      <div class="meta"><span id="project" class="project">本机</span></div>
+      <div class="actions">
+        <button id="open" class="ghost" type="button">打开对话</button>
+        <button id="ack" class="primary" type="button">知道了</button>
+      </div>
+    </div>
+  </main>
+  <div class="back-hint">点遮罩空白处退回，这条提醒仍留在托盘待处理里</div>
+
+  <script>
+    const ICONS = {
+      1: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.6l3.1 3.1L13 4.8"/></svg>',
+      2: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 13.6V2.8m0 .4h7L9.2 6.2l2 3h-7"/></svg>',
+      3: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
+    };
+
+    // 落点档位 → 按钮文案：与卡片（index.html）同一套口径。
+    const HANDOFF_LABEL = {
+      session: "打开对话",
+      workspace: "打开项目",
+      app: "打开窗口",
+      directory: "打开目录"
+    };
+    const AGENT_HANDOFF_LABEL = { trae: "回到 Trae", dsh: "打开 DSH" };
+
+    // 当前遮着的是哪一条：按钮命令都要带上 id，跳转与确认才不会张冠李戴。
+    let shownId = "";
+
+    function invoke(command, args) {
+      if (window.__TAURI__ && window.__TAURI__.core) {
+        window.__TAURI__.core.invoke(command, args || {}).catch(() => {});
+      }
+    }
+
+    function relativeTime(iso) {
+      const then = new Date(iso).getTime();
+      if (Number.isNaN(then)) return "刚刚";
+      const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+      if (seconds < 60) return "刚刚";
+      if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
+      return Math.floor(seconds / 3600) + " 小时前";
+    }
+
+    // 宿主在升级展示与收起时调用：reminder = 提醒数据，null = 收起复位。
+    window.agentbellMask = function (reminder) {
+      if (!reminder) {
+        document.body.classList.remove("on");
+        shownId = "";
+        return;
+      }
+      shownId = reminder.id || "";
+      const level = Math.min(3, Math.max(2, reminder.level || 2));
+      document.getElementById("icon").innerHTML = ICONS[level] || ICONS[2];
+      document.getElementById("agent").textContent = reminder.agent_name || "智能体";
+      document.getElementById("badge").textContent = reminder.event_label || "提醒";
+      document.getElementById("title").textContent = reminder.title || "未命名对话";
+      document.getElementById("message").textContent = (reminder.message || "").trim();
+      document.getElementById("project").textContent = reminder.project || "本机";
+      document.getElementById("time").textContent = relativeTime(reminder.occurred_at);
+
+      const label = AGENT_HANDOFF_LABEL[reminder.agent] || HANDOFF_LABEL[reminder.handoff] || "";
+      const openBtn = document.getElementById("open");
+      openBtn.textContent = label || "打开对话";
+      openBtn.style.display = label || reminder.cwd ? "" : "none";
+      openBtn.title = label || "";
+
+      // 进场动画：先摘掉 on 再强制回流，保证每次展示都重新播。
+      document.body.classList.remove("on");
+      document.body.className = "level-" + level;
+      void document.body.offsetWidth;
+      document.body.classList.add("on");
+    };
+
+    document.getElementById("ack").addEventListener("click", () =>
+      invoke("mask_ack", { id: shownId })
+    );
+    document.getElementById("open").addEventListener("click", () =>
+      invoke("mask_open", { id: shownId })
+    );
+    // 点遮罩任意空白处（暗幕）退回：收起，这一条不再自动重试。
+    document.getElementById("veil").addEventListener("click", () => invoke("mask_back"));
+  </script>
+</body>
+</html>

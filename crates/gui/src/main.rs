@@ -23,6 +23,9 @@ fn main() {
     let state = AppState::new(audio_tx);
 
     tauri::Builder::default()
+        // Windows 系统通知插件（4.3）：提醒形式选「系统通知」时由它发出
+        // 系统样式的通知条（右下角滑出，自动留在通知中心）。
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             win::ack,
             win::ack_one,
@@ -31,6 +34,9 @@ fn main() {
             win::open_session,
             win::open_history_entry,
             win::resize_card,
+            win::mask_ack,
+            win::mask_open,
+            win::mask_back,
             indicators::capsule_open_list,
             settings::get_settings,
             settings::save_settings,
@@ -52,6 +58,12 @@ fn main() {
             // 常驻指示器窗口（边缘光晕 / 悬浮胶囊，4.2 / 4.5）：随启动创建并
             // 隐藏待命，开关与状态变化时按需显示。
             indicators::create_windows(app.handle());
+            // 全屏聚焦遮罩窗口（4.7）：同样随启动创建并隐藏待命，重要提醒
+            // 超时升级时盖满主屏工作区。创建失败只记流水账，不阻断启动——
+            // 遮罩是可选的最后一级干预，少它不该影响提醒主链路。
+            if let Err(err) = win::create_mask_window(app.handle()) {
+                pipe::log(&format!("create mask window failed: {err}"));
+            }
             win::create_tray(app.handle(), state.clone())?;
             // 先补发后台未运行期间积压的提醒，再开始接收新事件。
             replay_spool(&state);

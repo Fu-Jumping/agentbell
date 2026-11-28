@@ -429,6 +429,26 @@
       <span>运行出错时弹卡片</span>
     </label>
     <p class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</p>
+    <label class="toggle">
+      <input type="checkbox" id="smallTaskSkip" />
+      <span class="switch"></span>
+      <span>小任务不弹卡</span>
+    </label>
+    <div class="row sub" id="smallTaskRow">
+      <span>忙碌阈值</span>
+      <div class="seg" id="smallTaskSeg" role="radiogroup" aria-label="任务跑满多久才弹卡">
+        <button type="button" role="radio" data-v="10">10 秒</button>
+        <button type="button" role="radio" data-v="20">20 秒</button>
+        <button type="button" role="radio" data-v="60">60 秒</button>
+      </div>
+    </div>
+    <p class="hint">开着时，从你发出新指令到任务完成不足阈值的轻量通报不弹卡、不出声也不计数（历史里仍留底）。只影响完成与普通通报；待确认与出错照常提醒，探不到开始信号的助手也照常提醒。</p>
+    <label class="toggle">
+      <input type="checkbox" id="backToChatClear" />
+      <span class="switch"></span>
+      <span>回到对话自动清卡</span>
+    </label>
+    <p class="hint">你在某个对话里发出新指令后，几秒内自动收起那个对话挂着的重要提醒卡片（历史留底保留，随时可翻）。被清的卡片不算确认，需要确认的事仍要点卡片处理。</p>
     <div id="agentScopeBox"></div>
     <p class="hint" id="agentScopeHint" hidden>关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
     <div class="row">
@@ -723,6 +743,8 @@
     document.getElementById("presenceIdleRow").classList.toggle("off", !settings.presence_voice_suppress);
     // 超时档只对「超时全屏提醒」生效：开关关着就整行变灰。
     document.getElementById("maskTimeoutRow").classList.toggle("off", !settings.mask_enabled);
+    // 忙碌阈值只对「小任务不弹卡」生效：开关关着就整行变灰。
+    document.getElementById("smallTaskRow").classList.toggle("off", !settings.small_task_skip);
   }
 
   function paintVoiceExtras() {
@@ -773,6 +795,8 @@
     paintVoiceExtras();
 
     document.getElementById("notifyErrors").checked = settings.notify_errors;
+    document.getElementById("smallTaskSkip").checked = settings.small_task_skip;
+    document.getElementById("backToChatClear").checked = settings.back_to_chat_clear;
     document.getElementById("needsInputAutoHide").checked = settings.needs_input_auto_hide;
     document.getElementById("indTrayBadge").checked = settings.indicator_tray_badge;
     document.getElementById("indEdgeGlow").checked = settings.indicator_edge_glow;
@@ -800,6 +824,7 @@
     paintSeg(document.getElementById("screenSeg"), settings.card_screen);
     paintSeg(document.getElementById("soundVolSeg"), settings.sound_volume_mode);
     paintSeg(document.getElementById("cooldownSeg"), settings.repeat_cooldown);
+    paintSeg(document.getElementById("smallTaskSeg"), settings.small_task_threshold_secs);
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -983,6 +1008,17 @@
     settings.notify_errors = e.target.checked;
     save();
   });
+  // 小任务不弹卡（1.3 第 1 条）：开关即时生效；开着时才能选忙碌阈值档。
+  document.getElementById("smallTaskSkip").addEventListener("change", (e) => {
+    settings.small_task_skip = e.target.checked;
+    paintTimesOff();
+    save();
+  });
+  // 回到对话自动清卡（1.3 第 3 条）：开关即时生效。
+  document.getElementById("backToChatClear").addEventListener("change", (e) => {
+    settings.back_to_chat_clear = e.target.checked;
+    save();
+  });
   document.getElementById("needsInputAutoHide").addEventListener("change", (e) => {
     settings.needs_input_auto_hide = e.target.checked;
     save();
@@ -1101,6 +1137,10 @@
   bindSeg(document.getElementById("cooldownSeg"), {
     current: () => settings.repeat_cooldown,
     set: (v) => { settings.repeat_cooldown = v; }
+  });
+  bindSeg(document.getElementById("smallTaskSeg"), {
+    current: () => settings.small_task_threshold_secs,
+    set: (v) => { settings.small_task_threshold_secs = Number(v); }
   });
 
   // ---- 音量与语速 ----

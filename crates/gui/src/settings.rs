@@ -349,6 +349,19 @@ pub struct Settings {
     /// 同类提醒冷却（1.3 第 9 条）：冷却期内同类事件不重复弹卡、只累计次数。
     /// 默认关，保持 5 秒连发合并的现状行为。
     pub repeat_cooldown: RepeatCooldown,
+    /// 小任务不弹卡（1.3 第 1 条忙碌阈值）：开着时，从「用户发新指令」（开始信号）
+    /// 到提醒不足阈值的轻级别提醒（已完成/普通通报）整体跳过——不弹卡、不出声、
+    /// 不计入待处理，历史留底照写。待确认与出错永远不受影响；探不到开始信号的
+    /// 助手照常提醒（宁可多提醒也不误吞）。默认关。
+    pub small_task_skip: bool,
+    /// 忙碌阈值档（1.3 第 1 条）：任务从开始信号到提醒相隔多少秒才算「长任务」。
+    /// 固定档 10/20/60 秒，界外的值在保存时回到默认 20。
+    pub small_task_threshold_secs: u32,
+    /// 回到对话自动清卡（1.3 第 3 条）：开着时，某会话一收到「用户回到对话」
+    /// 信号（用户在该对话发出新指令）就清掉它挂着的全部待处理提醒——不弹卡
+    /// 不出声也不再催，历史留底保留。清卡不是确认，不触发任何确认动作。
+    /// 默认关。
+    pub back_to_chat_clear: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -416,6 +429,11 @@ impl Default for Settings {
             // 提醒形式沿用现状：弹自绘卡片；同类提醒冷却默认关（5 秒连发合并不变）。
             alert_style: AlertStyle::Card,
             repeat_cooldown: RepeatCooldown::Off,
+            // 忙碌阈值与回到对话清卡都是「聪明时机」类可选增强，默认关：
+            // 开着的行为改变提醒的出现与消失方式，让用户显式选择。
+            small_task_skip: false,
+            small_task_threshold_secs: 20,
+            back_to_chat_clear: false,
         }
     }
 }
@@ -563,6 +581,16 @@ fn clamp_mask_timeout_mins(mins: u32) -> u32 {
     }
 }
 
+/// 「小任务不弹卡」的忙碌阈值档只认这几档（1.3 第 1 条）：10/20/60 秒。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 20 秒
+/// （与报告口径的竞品默认一致）。
+fn clamp_small_task_threshold_secs(secs: u32) -> u32 {
+    match secs {
+        10 | 20 | 60 => secs,
+        _ => 20,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
@@ -582,6 +610,7 @@ pub fn save_settings(
     next.auto_hide_secs = clamp_auto_hide_secs(next.auto_hide_secs);
     next.presence_idle_mins = clamp_presence_idle_mins(next.presence_idle_mins);
     next.mask_timeout_mins = clamp_mask_timeout_mins(next.mask_timeout_mins);
+    next.small_task_threshold_secs = clamp_small_task_threshold_secs(next.small_task_threshold_secs);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -802,6 +831,30 @@ mod tests {
     #[test]
     fn error_alerts_are_off_by_default() {
         assert!(!Settings::default().notify_errors);
+    }
+
+    // ---------------- 忙碌阈值与回到对话清卡（1.3 第 1 / 3 条） ----------------
+
+    #[test]
+    fn small_task_and_back_to_chat_default_off_with_threshold_20() {
+        let settings = Settings::default();
+        // 两个开关都默认关：它们改变提醒的出现与消失方式，由用户显式打开。
+        assert!(!settings.small_task_skip);
+        assert!(!settings.back_to_chat_clear);
+        // 阈值默认 20 秒（报告口径的竞品默认）。
+        assert_eq!(settings.small_task_threshold_secs, 20);
+    }
+
+    #[test]
+    fn small_task_threshold_clamps_to_known_tiers() {
+        // 设置页分段按钮的 10/20/60 三档原样保留。
+        for tier in [10, 20, 60] {
+            assert_eq!(clamp_small_task_threshold_secs(tier), tier);
+        }
+        // 旁路送来的界外值回到默认 20 秒。
+        for bad in [0, 1, 5, 15, 30, 45, 100] {
+            assert_eq!(clamp_small_task_threshold_secs(bad), 20, "{bad} 应回落到 20");
+        }
     }
 
     /// 旧版 settings.json 没有 notify_errors 字段：要能照常读出，且新开关取默认（关）。

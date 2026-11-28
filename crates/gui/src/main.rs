@@ -68,6 +68,9 @@ fn main() {
             // 先补发后台未运行期间积压的提醒，再开始接收新事件。
             replay_spool(&state);
             pipe::spawn(state.clone());
+            // 回到对话自动清卡（1.3 第 3 条）：开着时轮询会话线索目录，
+            // 用户在某个对话发出新指令后几秒内清掉它的待处理卡片。
+            AppState::spawn_back_to_chat_watcher(&state);
             Ok(())
         })
         .run(tauri::generate_context!())

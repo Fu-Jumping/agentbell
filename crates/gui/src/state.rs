@@ -59,6 +59,9 @@ const MEETING_MODE_DURATION: Duration = Duration::from_secs(60 * 60);
 /// 轻量提示条（4.4）的停留时长：弹出一行通报后自动滑走，报告口径 4–6 秒，取中 5 秒。
 /// 与「停留时长」设置无关——细条是「路过瞥一眼」的形态，不提供常驻档。
 const BAR_LINGER: Duration = Duration::from_secs(5);
+/// 回到对话自动清卡（1.3 第 3 条）的轮询间隔：每 2 秒扫一遍会话线索目录。
+/// 用户发出新指令后几秒内卡片就该让路；扫的是几十个几百字节的小文件，开销可忽略。
+const BACK_TO_CHAT_POLL: Duration = Duration::from_secs(2);
 
 /// 解析事件的发生时间，返回距今的秒数；解析不了按刚发生处理（返回 0）。
 pub fn occurred_age_secs(occurred_at: &str) -> i64 {
@@ -132,6 +135,11 @@ pub struct AppState {
     /// 会话动态序号：`agent|session` → (序号, 最近一次动态时间)。
     /// 无人回应重呼用它判断「该会话有新动态」：序号一变就停。
     pub session_seq: Mutex<HashMap<String, (u64, Instant)>>,
+    /// 回到对话自动清卡（1.3 第 3 条）：各会话上次见到的「最后一条指令」时刻
+    /// （会话线索文件里的 updated_at，由 CLI 的指令钩子在用户发新指令时落盘）。
+    /// 轮询对比用：值一变大说明用户刚回到那个对话，清掉它挂着的待处理提醒。
+    /// 每轮扫描后整表重置为本次扫到的内容，不随历史无限增长。
+    pub prompt_seen: Mutex<HashMap<String, String>>,
     /// 历史留底文件（4.6 第一步）：提醒入账时同步追加。
     /// 测试里指到临时文件，避免把测试提醒混进真实历史。
     pub history_file: Mutex<PathBuf>,
@@ -169,6 +177,7 @@ impl AppState {
             card_kind: Mutex::new(CardKind::Card),
             bar_epoch: Mutex::new(0),
             session_seq: Mutex::new(HashMap::new()),
+            prompt_seen: Mutex::new(HashMap::new()),
             history_file: Mutex::new(crate::history::history_file()),
             glow_epoch: Mutex::new(0),
             capsule_epoch: Mutex::new(0),
@@ -1064,18 +1073,6 @@ impl AppState {
         dedup.insert(key, (now, id.clone(), 1));
         drop(dedup);
 
-        // 会话动态序号 +1：任何被接受的新事件都算该会话的新动态，
-        // 停掉这个会话上仍在等待的「无人回应重呼」。冷却窗口内被合并的
-        // 重复连发与重复的同一份完成回复不算（那是提醒自己又来了一遍，不是新动态）。
-        let session_key = format!("{agent}|{session_id}");
-        {
-            let mut seq = self.session_seq.lock().unwrap();
-            seq.retain(|_, (_, at)| now.duration_since(*at) < SESSION_SEQ_TTL);
-            let entry = seq.entry(session_key.clone()).or_insert((0, now));
-            entry.0 += 1;
-            entry.1 = now;
-        }
-
         let hint = payload
             .get("title_hint")
             .and_then(|v| v.as_str())
@@ -1141,6 +1138,52 @@ impl AppState {
                 reminder.handoff.as_str()
             }
         ));
+
+        // 忙碌阈值提醒（1.3 第 1 条）：任务从「用户发新指令」到提醒相隔不足
+        // 阈值的轻级别提醒（已完成/普通通报）整体跳过——不弹卡、不出声、
+        // 不计入待处理，也不算会话新动态（见下）。开始信号取本会话线索里的
+        // updated_at：指令钩子在用户每次发新指令时落盘，它就是这轮任务的起点；
+        // 没接指令钩子的助手（DSH、MCP 直连等）取不到信号，照常提醒。
+        {
+            let (skip_on, threshold_secs) = {
+                let s = self.settings.lock().unwrap();
+                (s.small_task_skip, s.small_task_threshold_secs)
+            };
+            let elapsed = cached
+                .as_ref()
+                .and_then(|h| turn_elapsed_secs(&h.updated_at, &reminder.occurred_at));
+            if small_task_skipped(skip_on, threshold_secs, level, elapsed) {
+                // 历史留底照写（翻旧账保持完整），其余一律不动。
+                self.history_append(&reminder);
+                crate::pipe::log(&format!(
+                    "suppress small_task id={} elapsed_secs={} threshold_secs={threshold_secs}",
+                    reminder.id,
+                    elapsed.unwrap_or_default()
+                ));
+                return json!({
+                    "v": 1,
+                    "id": id,
+                    "ok": true,
+                    "accepted": false,
+                    "suppressed": true,
+                    "reason": "small_task"
+                });
+            }
+        }
+
+        // 会话动态序号 +1：任何被接受的新事件都算该会话的新动态，
+        // 停掉这个会话上仍在等待的「无人回应重呼」。冷却窗口内被合并的
+        // 重复连发与重复的同一份完成回复不算（那是提醒自己又来了一遍，不是新动态）；
+        // 被忙碌阈值跳过的小任务也不算——用户根本看不到它，不该因此停掉重呼，
+        // 所以这一步放在上面的阈值判定之后。
+        let session_key = format!("{agent}|{session_id}");
+        {
+            let mut seq = self.session_seq.lock().unwrap();
+            seq.retain(|_, (_, at)| now.duration_since(*at) < SESSION_SEQ_TTL);
+            let entry = seq.entry(session_key.clone()).or_insert((0, now));
+            entry.0 += 1;
+            entry.1 = now;
+        }
 
         // 历史留底（4.6 第一步）：提醒入账即同步追加一条完整记录到独立的历史文件
         // （实时与启动补发都算入账）。被去重挡住的连发与重复完成回复不追加——
@@ -1331,6 +1374,125 @@ impl AppState {
             *self.current.lock().unwrap() = None;
             // 列表可能还开着：刷新为剩余项。
             crate::win::show_pending_list(self);
+        }
+    }
+
+    // ---------------- 回到对话自动清卡（1.3 第 3 条） ----------------
+
+    /// 清掉某个会话挂着的全部待处理提醒：从待处理清单移除、正在展示的对应
+    /// 卡片收起、遮罩按条收起、常驻指示刷新；被清的提醒逐条在运行流水账记
+    /// 一笔（历史留底入账时已写过，不动，翻旧账仍完整）。清卡不是确认——
+    /// 不触发任何确认动作，只当「用户人已经回来了」处理。「无人回应重呼」
+    /// 与「超时遮罩」的到点定时无需显式取消：它们每轮到点都先核对这条还在
+    /// 不在清单里，条目被清后自然空转停掉。开关关着时整体不动作。
+    pub fn clear_for_session(&self, session_id: &str) {
+        let enabled = self.settings.lock().unwrap().back_to_chat_clear;
+        if !enabled {
+            return;
+        }
+        let cleared: Vec<String> = {
+            let mut pending = self.pending.lock().unwrap();
+            let ids: Vec<String> = pending
+                .iter()
+                .filter(|r| r.session_id == session_id)
+                .map(|r| r.id.clone())
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            pending.retain(|r| r.session_id != session_id);
+            ids
+        };
+        for id in &cleared {
+            crate::pipe::log(&format!(
+                "clear reason=back_to_chat session={session_id} id={id}"
+            ));
+            // 遮的正是在清的这条才收起遮罩，否则无感。
+            self.mask_close_if_showing(id);
+        }
+        // 正在展示的是这个会话的卡片（含普通通报卡）才收起：人已回到对话，
+        // 卡片让路；收起后若列表视图还开着，刷新为剩余项（与逐条撤销同一体验）。
+        let current_in_session = self
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.session_id == session_id)
+            .unwrap_or(false);
+        if current_in_session {
+            let current_id = self
+                .current
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.clone());
+            if let Some(id) = current_id {
+                self.collapse(&id, "back_to_chat");
+            }
+            crate::win::show_pending_list(self);
+        }
+        // 清单变少即刷新常驻指示三件套（托盘角标/光晕/胶囊）。
+        self.refresh_indicators();
+    }
+
+    /// 回到对话自动清卡的轮询循环（1.3 第 3 条）：定期扫一遍会话线索目录，
+    /// 某会话的「最后一条指令」时刻比上次见到的更新，说明用户刚在那个对话里
+    /// 发出了新指令，清掉它挂着的待处理提醒。信号源与对话标题同一条链路——
+    /// CLI 的指令钩子（各家助手的 UserPromptSubmit）落盘的会话线索；没接这条
+    /// 链路的助手（DSH、MCP 直连等）没有这个信号，如实不覆盖，卡片照常挂着。
+    pub fn spawn_back_to_chat_watcher(state: &Arc<AppState>) {
+        let state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(BACK_TO_CHAT_POLL).await;
+                state.poll_back_to_chat();
+            }
+        });
+    }
+
+    /// 轮询的一轮：读会话线索目录，对比各会话的指令时刻；触发的会话在锁外
+    /// 逐个清卡。开关关着时整轮不动作（也不建基线，首次打开后的第一轮扫描
+    /// 只记基线、不触发清卡）。目录作参数传入，测试里指到临时目录。
+    fn poll_back_to_chat(&self) {
+        self.poll_back_to_chat_from(&agentbell_core::paths::sessions_dir());
+    }
+
+    fn poll_back_to_chat_from(&self, dir: &std::path::Path) {
+        if !self.settings.lock().unwrap().back_to_chat_clear {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut seen_now: Vec<(String, String)> = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(raw) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            // 半行脏数据、字段缺失的线索文件跳过，不中断整轮扫描。
+            let Ok(hint) = serde_json::from_slice::<session::SessionHint>(&raw) else {
+                continue;
+            };
+            if hint.session_id.is_empty() || hint.updated_at.is_empty() {
+                continue;
+            }
+            seen_now.push((hint.session_id, hint.updated_at));
+        }
+        let mut arrived: Vec<String> = Vec::new();
+        {
+            let mut seen = self.prompt_seen.lock().unwrap();
+            // 已消失的会话条目顺手清掉，表不随历史无限增长。
+            seen.retain(|key, _| seen_now.iter().any(|(id, _)| id == key));
+            for (session_id, updated_at) in &seen_now {
+                let prev = seen.get(session_id).cloned();
+                if prompt_arrived(prev.as_deref(), updated_at) {
+                    arrived.push(session_id.clone());
+                }
+                seen.insert(session_id.clone(), updated_at.clone());
+            }
+        }
+        for session_id in arrived {
+            self.clear_for_session(&session_id);
         }
     }
 
@@ -1621,6 +1783,51 @@ fn cooldown_windows(cooldown: RepeatCooldown) -> (Duration, Duration) {
             Duration::from_secs(5 * 60 + 5),
         ),
     }
+}
+
+/// 这一轮任务跑了多久（1.3 第 1 条忙碌阈值的时长计算）：从「开始信号」
+/// （CLI 的指令钩子在用户发新指令时落盘的会话线索时间，即会话线索里的
+/// updated_at）到本条提醒的发生时间，返回相隔的秒数。任一时间解析不了、
+/// 或相隔为负（提醒早于最后一次开始信号，属旧一轮的旧事，开始信号对不上号）
+/// 都返回 None，由判定端按「探不准」处理。
+fn turn_elapsed_secs(start_iso: &str, occurred_iso: &str) -> Option<i64> {
+    let start = chrono::DateTime::parse_from_rfc3339(start_iso).ok()?;
+    let occurred = chrono::DateTime::parse_from_rfc3339(occurred_iso).ok()?;
+    let secs = occurred.signed_duration_since(start).num_seconds();
+    (secs >= 0).then_some(secs)
+}
+
+/// 忙碌阈值判定（1.3 第 1 条）纯逻辑：开关开着、且是轻级别提醒（已完成/普通
+/// 通报，级别 1）、且本会话有可算的任务时长、且时长不足阈值，四条齐备才跳过。
+/// 相隔恰好达到阈值（含整秒相等）算长任务，照常提醒；重要提醒（级别 ≥2）
+/// 永远不跳；没有开始信号（None）照常提醒——宁可多提醒也不误吞。
+fn small_task_skipped(
+    enabled: bool,
+    threshold_secs: u32,
+    level: u8,
+    elapsed_secs: Option<i64>,
+) -> bool {
+    enabled
+        && level == 1
+        && matches!(elapsed_secs, Some(secs) if secs < i64::from(threshold_secs))
+}
+
+/// 「用户回到对话」判定（1.3 第 3 条）纯逻辑：上次见过的会话线索时间存在、
+/// 且本次的更新（两边都能解析成时间且严格更大），才算用户刚在这个会话里
+/// 发出了新指令。上次为 None 只当首次见到的基线，不触发——程序启动或刚打开
+/// 开关的第一轮扫描不该把盘里所有旧会话都当成「刚回到对话」；任一时间解析
+/// 不了不动作，探不准宁可不清卡。
+fn prompt_arrived(prev: Option<&str>, current: &str) -> bool {
+    let Some(prev) = prev else {
+        return false;
+    };
+    let (Ok(prev_at), Ok(cur_at)) = (
+        chrono::DateTime::parse_from_rfc3339(prev),
+        chrono::DateTime::parse_from_rfc3339(current),
+    ) else {
+        return false;
+    };
+    cur_at > prev_at
 }
 
 #[cfg(test)]
@@ -3206,5 +3413,284 @@ mod tests {
     fn system_notification_form_defaults_to_card() {
         let (st, _audio_rx) = state();
         assert!(!st.uses_system_notification(), "提醒形式默认弹卡片（现状）");
+    }
+
+    // ---------------- 忙碌阈值提醒（1.3 第 1 条） ----------------
+
+    /// 任务时长计算：从开始信号到提醒发生，跨时区按同一时刻折算。
+    #[test]
+    fn turn_elapsed_secs_measures_across_timezones() {
+        // 同一时区相隔 30 秒。
+        assert_eq!(
+            turn_elapsed_secs("2026-11-28T10:00:00+08:00", "2026-11-28T10:00:30+08:00"),
+            Some(30)
+        );
+        // 写法不同但同一时刻（东八区 10:00 = 零区 02:00），仍算 30 秒。
+        assert_eq!(
+            turn_elapsed_secs("2026-11-28T10:00:00+08:00", "2026-11-28T02:00:30+00:00"),
+            Some(30)
+        );
+        // 提醒早于开始信号（旧一轮的旧事）：返回 None，判定端按探不准处理。
+        assert_eq!(
+            turn_elapsed_secs("2026-11-28T10:00:30+08:00", "2026-11-28T10:00:00+08:00"),
+            None
+        );
+        // 任一时间解析不了：返回 None。
+        assert_eq!(turn_elapsed_secs("不是时间", "2026-11-28T10:00:30+08:00"), None);
+        assert_eq!(turn_elapsed_secs("2026-11-28T10:00:00+08:00", ""), None);
+    }
+
+    /// 阈值判定：开关、轻级别、有信号、不足阈值四条缺一不可。
+    #[test]
+    fn small_task_skipped_needs_all_four_conditions() {
+        // 开着 + 轻级别 + 跑了 10 秒（阈值 20）：跳过。
+        assert!(small_task_skipped(true, 20, 1, Some(10)));
+        // 恰好跑满阈值（含相等）算长任务：照常提醒。
+        assert!(!small_task_skipped(true, 20, 1, Some(20)));
+        assert!(!small_task_skipped(true, 20, 1, Some(21)));
+        // 重要提醒（待确认/出错）永远不跳。
+        assert!(!small_task_skipped(true, 20, 2, Some(0)));
+        assert!(!small_task_skipped(true, 20, 3, Some(0)));
+        // 没有开始信号照常提醒：宁可多提醒也不误吞。
+        assert!(!small_task_skipped(true, 20, 1, None));
+        // 开关关着一律不跳。
+        assert!(!small_task_skipped(false, 20, 1, Some(1)));
+        // 换档生效：60 秒档下 30 秒的小任务也跳。
+        assert!(small_task_skipped(true, 60, 1, Some(30)));
+        assert!(!small_task_skipped(true, 10, 1, Some(30)));
+    }
+
+    /// 集成：开始信号 10 秒前的会话来了完成提醒（阈值 20 秒）——整体跳过：
+    /// 不弹卡、不出声、不计待处理、不算会话新动态，但历史留底照写。
+    #[test]
+    fn small_task_below_threshold_is_skipped_but_recorded() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().small_task_skip = true;
+        let session = format!("smalltask-{}", uuid::Uuid::new_v4());
+        let hint_path = write_session_hint_ago(&session, 10);
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": session, "title_hint": "小任务验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(false));
+        assert_eq!(response["reason"], json!("small_task"));
+        assert!(st.current_summary().is_null(), "不弹卡（无当前卡片）");
+        assert_eq!(st.pending(), 0, "不计待处理");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "不出声"
+        );
+        assert_eq!(st.history_entries().len(), 1, "历史留底照写，翻旧账完整");
+        assert!(
+            !st.session_seq
+                .lock()
+                .unwrap()
+                .contains_key(&format!("workbuddy|{session}")),
+            "被跳过的小任务不算会话新动态，不停重呼"
+        );
+        let _ = std::fs::remove_file(hint_path);
+    }
+
+    /// 集成：同样不足阈值，但重要提醒（待确认）与探不到开始信号的会话
+    /// 都照常提醒——宁可多提醒也不误吞。
+    #[test]
+    fn small_task_spares_important_and_signalless_reminders() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().small_task_skip = true;
+        // 有开始信号（10 秒前）的待确认：阈值不影响重要提醒。
+        let session = format!("smalltask-{}", uuid::Uuid::new_v4());
+        let hint_path = write_session_hint_ago(&session, 10);
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": session, "title_hint": "小任务重要验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert_eq!(st.pending(), 1);
+        let _ = std::fs::remove_file(hint_path);
+
+        // 没有任何开始信号的完成提醒：照常弹卡。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "smalltask-no-hint", "title_hint": "小任务无信号验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert!(!st.current_summary().is_null());
+    }
+
+    /// 集成：任务时长达到阈值（开始信号 25 秒前、阈值 20 秒）照常提醒。
+    #[test]
+    fn small_task_at_or_above_threshold_still_alerts() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().small_task_skip = true;
+        let session = format!("smalltask-{}", uuid::Uuid::new_v4());
+        let hint_path = write_session_hint_ago(&session, 25);
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": session, "title_hint": "长任务验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true), "跑满阈值算长任务");
+        assert!(!st.current_summary().is_null());
+        let _ = std::fs::remove_file(hint_path);
+    }
+
+    // ---------------- 回到对话自动清卡（1.3 第 3 条） ----------------
+
+    /// 「回到对话」触发判定：上次为 None 只记基线；时间严格变大才算新指令；
+    /// 变小、相等、解析不了都不动作。
+    #[test]
+    fn prompt_arrived_only_on_strictly_newer_timestamp() {
+        assert!(!prompt_arrived(None, "2026-11-28T10:00:00+08:00"), "首次见到只记基线");
+        assert!(prompt_arrived(
+            Some("2026-11-28T10:00:00+08:00"),
+            "2026-11-28T10:00:01+08:00"
+        ));
+        assert!(!prompt_arrived(
+            Some("2026-11-28T10:00:01+08:00"),
+            "2026-11-28T10:00:00+08:00"
+        ));
+        assert!(!prompt_arrived(
+            Some("2026-11-28T10:00:00+08:00"),
+            "2026-11-28T10:00:00+08:00"
+        ));
+        assert!(!prompt_arrived(Some("坏数据"), "2026-11-28T10:00:00+08:00"));
+        assert!(!prompt_arrived(Some("2026-11-28T10:00:00+08:00"), "坏数据"));
+    }
+
+    /// 清卡：只清目标会话的待处理，别的会话不动；开关关着整体不动作；
+    /// 正在展示的对应卡片收起、遮着的对应条收起遮罩；历史留底一条不删。
+    #[test]
+    fn clear_for_session_targets_only_that_session() {
+        let (st, _audio_rx) = state();
+        // 开关默认关：清卡调用是空操作。
+        st.handle_event(needs_input_event("workbuddy", "s-keep-1", "清卡验收关"), EventOrigin::Live);
+        st.clear_for_session("s-keep-1");
+        assert_eq!(st.pending(), 1, "开关关着不清卡");
+
+        st.settings.lock().unwrap().back_to_chat_clear = true;
+        // 再挂两条：另一会话的待确认 + 目标会话的待确认（后者同时在屏上且被遮罩遮着）。
+        st.handle_event(needs_input_event("zcode", "s-keep-2", "清卡验收别动"), EventOrigin::Live);
+        let response = st.handle_event(
+            needs_input_event("workbuddy", "s-clear", "清卡验收目标"),
+            EventOrigin::Live,
+        );
+        let target_id = response["reminder_id"].as_str().unwrap().to_string();
+        assert_eq!(st.pending(), 3);
+        *st.mask_shown.lock().unwrap() = Some(target_id.clone());
+
+        st.clear_for_session("s-clear");
+
+        assert_eq!(st.pending(), 2, "只清目标会话");
+        assert!(
+            st.pending_items().iter().all(|r| r.session_id != "s-clear"),
+            "目标会话的待处理清空"
+        );
+        assert!(st.mask_shown.lock().unwrap().is_none(), "遮着的对应条收起遮罩");
+        assert!(st.current_summary().is_null(), "正在展示的对应卡片收起");
+        // 历史留底一条不删（三条入账记录都还在）。
+        assert_eq!(st.history_entries().len(), 3, "清卡不动历史留底");
+    }
+
+    /// 清卡后卡片仍在（current 属别的会话）时不动展示视图；
+    /// 轮询只在会话的指令时刻更新后才触发清卡，首轮扫描只记基线。
+    #[test]
+    fn back_to_chat_poll_baselines_first_then_clears_on_new_prompt() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().back_to_chat_clear = true;
+        let dir = std::env::temp_dir().join(format!(
+            "agentbell-backtochat-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let t1 = iso_secs_ago(0);
+        write_session_hint_in(&dir, "poll-s1", &t1);
+        st.handle_event(
+            needs_input_event("workbuddy", "poll-s1", "轮询清卡验收"),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.pending(), 1);
+
+        // 第一轮：首次见到这个会话，只记基线，不清卡。
+        st.poll_back_to_chat_from(&dir);
+        assert_eq!(st.pending(), 1, "首轮扫描只记基线");
+
+        // 用户在会话里发了新指令（线索时间变新）：清卡。
+        write_session_hint_in(&dir, "poll-s1", &iso_secs_ago(-1));
+        st.poll_back_to_chat_from(&dir);
+        assert_eq!(st.pending(), 0, "新指令到达后清掉该会话的待处理");
+        assert_eq!(st.history_entries().len(), 1, "历史留底保留");
+
+        // 别的会话发新指令，不影响已清空的会话，也不误清其它会话的卡。
+        st.handle_event(
+            needs_input_event("zcode", "poll-s2", "轮询清卡验收二"),
+            EventOrigin::Live,
+        );
+        write_session_hint_in(&dir, "poll-s1", &iso_secs_ago(-2));
+        st.poll_back_to_chat_from(&dir);
+        assert_eq!(st.pending(), 1, "同一会话连续新指令不重复清、别会话不受影响");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 构造一条待确认事件的负载（多条测试共用）。
+    fn needs_input_event(agent: &str, session: &str, title: &str) -> Value {
+        json!({
+            "kind": "event", "agent": agent, "event": "needs_input",
+            "session_id": session, "title_hint": title
+        })
+    }
+
+    /// 当前时间往前 `ago_secs` 秒的 RFC3339 时间串（`ago_secs` 为负即未来）。
+    fn iso_secs_ago(ago_secs: i64) -> String {
+        (chrono::Local::now() - chrono::Duration::seconds(ago_secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+    }
+
+    /// 往真实会话线索目录写一份「N 秒前发过指令」的线索文件（忙碌阈值集成
+    /// 测试的开始信号），返回文件路径供测完清理。会话标识含 uuid，不与真实
+    /// 会话撞名。
+    fn write_session_hint_ago(session: &str, ago_secs: i64) -> PathBuf {
+        let dir = agentbell_core::paths::sessions_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{session}.json"));
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "session_id": session,
+                "title": "阈值验收",
+                "cwd": "E:/work/demo",
+                "updated_at": iso_secs_ago(ago_secs)
+            })
+            .to_string(),
+        )
+        .unwrap();
+        path
+    }
+
+    /// 往指定目录写一份线索文件（回到对话清卡的轮询测试用临时目录）。
+    fn write_session_hint_in(dir: &std::path::Path, session: &str, updated_at: &str) {
+        std::fs::write(
+            dir.join(format!("{session}.json")),
+            serde_json::json!({
+                "session_id": session,
+                "title": "轮询验收",
+                "cwd": "E:/work/demo",
+                "updated_at": updated_at
+            })
+            .to_string(),
+        )
+        .unwrap();
     }
 }

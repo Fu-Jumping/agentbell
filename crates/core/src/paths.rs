@@ -87,8 +87,22 @@ pub fn install_dir() -> PathBuf {
     data_dir().join("bin")
 }
 
+/// 接入备份目录（1.3 第 12 条「接入安全网」）：install 改动任何助手配置文件
+/// 之前，先把原文件按助手分目录备份到这里（backups/<助手>/<原文件名>），
+/// uninstall 时一键还原。同一文件重复安装只覆盖保留最近一次。
+pub fn backups_dir() -> PathBuf {
+    data_dir().join("backups")
+}
+
 pub fn ensure_dirs() -> std::io::Result<()> {
-    for dir in [data_dir(), spool_dir(), sessions_dir(), logs_dir(), history_dir()] {
+    for dir in [
+        data_dir(),
+        spool_dir(),
+        sessions_dir(),
+        logs_dir(),
+        history_dir(),
+        backups_dir(),
+    ] {
         std::fs::create_dir_all(dir)?;
     }
     Ok(())

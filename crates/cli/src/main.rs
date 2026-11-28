@@ -523,6 +523,24 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         .entry("timeoutMs")
         .or_insert_with(|| json!(5000));
 
+    // 链式转发检测（1.3 第 12 条）：用户已有的通知 hook 原样保留，
+    // AgentBell 条目追加在其后，不覆盖。在改动之前先数一遍。
+    let user_hooks = hooks_obj
+        .get("events")
+        .map(|events| {
+            integrations::count_user_hook_entries(
+                events,
+                &["UserPromptSubmit", "Stop", "PermissionRequest", "PostToolUseFailure"],
+                is_managed_entry,
+            )
+        })
+        .unwrap_or(0);
+    if user_hooks > 0 {
+        changes.push(format!(
+            "检测到 {user_hooks} 条用户已有的通知 hook：原样保留，AgentBell 条目追加在其后（链式转发，两边都会触发）"
+        ));
+    }
+
     let events = hooks_obj.entry("events").or_insert_with(|| json!({}));
     let events_obj = events
         .as_object_mut()
@@ -586,18 +604,12 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         }));
     }
 
+    let mut backed_up: Option<PathBuf> = None;
     let mut skill_installed = false;
     if rendered != raw {
-        let backup = config_path
-            .parent()
-            .map(|p| {
-                p.join(format!(
-                    "config.json.agentbell-backup-{}",
-                    chrono::Local::now().format("%Y%m%d-%H%M%S")
-                ))
-            })
-            .ok_or_else(|| "无法确定备份目录".to_string())?;
-        std::fs::copy(&config_path, &backup).map_err(|e| format!("备份失败：{e}"))?;
+        // 接入安全网（1.3 第 12 条）：改动前先把原配置备份进 AgentBell 数据目录，
+        // 同一文件重复安装只覆盖保留最近一次；卸载时用它一键还原。
+        backed_up = integrations::backup_to_data_dir("zcode", &config_path)?;
 
         let tmp = config_path.with_extension("json.agentbell-tmp");
         std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
@@ -621,6 +633,9 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         "changes": changes,
         "action": "请新建一个 ZCode 会话，hooks 才会生效"
     });
+    if let Some(backup) = backed_up {
+        out["backups"] = json!([backup.to_string_lossy()]);
+    }
     if dump_stdin {
         out["dump_stdin"] = json!(true);
         out["dump_hint"] = json!("真实 payload 落盘在 %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json，采集完请重跑 install 去掉该开关");
@@ -657,39 +672,70 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
         return Err(format!("暂不支持的智能体：{agent}"));
     }
     let config_path = zcode_config_path()?;
-    let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
-    let mut cfg: Value = serde_json::from_str(&raw).map_err(|e| format!("配置不是合法 JSON：{e}"))?;
 
-    let mut removed = 0usize;
-    if let Some(events) = cfg
-        .get_mut("hooks")
-        .and_then(|h| h.get_mut("events"))
-        .and_then(|e| e.as_object_mut())
-    {
-        for (_, value) in events.iter_mut() {
-            if let Some(arr) = value.as_array_mut() {
-                let before = arr.len();
-                arr.retain(|entry| !is_managed_entry(entry));
-                removed += before - arr.len();
+    // 接入安全网（1.3 第 12 条）：优先一键还原最近一次安装前备份（有备份才恢复）；
+    // 没有备份或还原中断时，退回下面的精确移除。卸载不生成新备份，
+    // 否则会覆盖安装前那份，下次还原就错位了。
+    let mut restored: Vec<PathBuf> = Vec::new();
+    let mut restore_note = String::new();
+    match integrations::restore_from_backup("zcode", false) {
+        Ok(report) => {
+            restored = report.restored.into_iter().map(|(p, _)| p).collect();
+            for original in &report.skipped {
+                restore_note
+                    .push_str(&format!("备份已过期（原文件不存在）：{}；", original.display()));
             }
         }
+        Err(e) => {
+            restore_note = format!("备份还原中断（备份已保留，可修复后重跑卸载）：{e}；");
+        }
     }
+    let config_reverted = !restored.is_empty();
 
-    // MCP：只移除指向 agentbell-mcp 的登记，不动用户其他服务。
+    let mut removed = 0usize;
     let mut mcp_removed = false;
-    if let Some(servers) = cfg
-        .get_mut("mcp")
-        .and_then(|m| m.get_mut("servers"))
-        .and_then(|s| s.as_object_mut())
-    {
-        let is_ours = servers
-            .get("agentbell")
-            .and_then(|s| s.get("command"))
-            .and_then(|c| c.as_str())
-            .map(|c| c.contains("agentbell-mcp"))
-            .unwrap_or(false);
-        if is_ours && servers.remove("agentbell").is_some() {
-            mcp_removed = true;
+    if !config_reverted {
+        // 无备份可还原：精确移除 hooks 与 MCP 里 AgentBell 自己登记的条目。
+        let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
+        let mut cfg: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("配置不是合法 JSON：{e}"))?;
+
+        if let Some(events) = cfg
+            .get_mut("hooks")
+            .and_then(|h| h.get_mut("events"))
+            .and_then(|e| e.as_object_mut())
+        {
+            for (_, value) in events.iter_mut() {
+                if let Some(arr) = value.as_array_mut() {
+                    let before = arr.len();
+                    arr.retain(|entry| !is_managed_entry(entry));
+                    removed += before - arr.len();
+                }
+            }
+        }
+
+        // MCP：只移除指向 agentbell-mcp 的登记，不动用户其他服务。
+        if let Some(servers) = cfg
+            .get_mut("mcp")
+            .and_then(|m| m.get_mut("servers"))
+            .and_then(|s| s.as_object_mut())
+        {
+            let is_ours = servers
+                .get("agentbell")
+                .and_then(|s| s.get("command"))
+                .and_then(|c| c.as_str())
+                .map(|c| c.contains("agentbell-mcp"))
+                .unwrap_or(false);
+            if is_ours && servers.remove("agentbell").is_some() {
+                mcp_removed = true;
+            }
+        }
+
+        if removed > 0 || mcp_removed {
+            let rendered = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+            let tmp = config_path.with_extension("json.agentbell-tmp");
+            std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
+            std::fs::rename(&tmp, &config_path).map_err(|e| format!("替换失败：{e}"))?;
         }
     }
 
@@ -702,35 +748,33 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
         }
     }
 
-    if removed == 0 && !mcp_removed && !skill_removed {
+    if !config_reverted && removed == 0 && !mcp_removed && !skill_removed && restore_note.is_empty()
+    {
         return Ok(json!({"ok": true, "agent": "zcode", "removed": 0, "note": "没有找到 AgentBell 托管条目"}));
     }
 
-    let backup = config_path
-        .parent()
-        .map(|p| {
-            p.join(format!(
-                "config.json.agentbell-backup-{}",
-                chrono::Local::now().format("%Y%m%d-%H%M%S")
-            ))
-        })
-        .ok_or_else(|| "无法确定备份目录".to_string())?;
-    std::fs::copy(&config_path, &backup).map_err(|e| format!("备份失败：{e}"))?;
-    let rendered = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    let tmp = config_path.with_extension("json.agentbell-tmp");
-    std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
-    std::fs::rename(&tmp, &config_path).map_err(|e| format!("替换失败：{e}"))?;
-
-    Ok(json!({
+    let mut out = json!({
         "ok": true,
         "agent": "zcode",
         "path": config_path.to_string_lossy(),
-        "backup": backup.to_string_lossy(),
         "removed": removed,
         "mcp_removed": mcp_removed,
         "skill_removed": skill_removed,
         "action": "请新建一个 ZCode 会话使变更生效"
-    }))
+    });
+    if config_reverted {
+        out["restored"] = json!(
+            restored
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+        );
+        out["note"] = json!("已用安装前备份整体还原配置文件（安装后手工改动也回到安装前状态）");
+    }
+    if !restore_note.is_empty() {
+        out["restore_note"] = json!(restore_note);
+    }
+    Ok(out)
 }
 
 /// WorkBuddy 接入的多维自检：注册表、启用状态、市场、hooks、CLI、MCP、Skill。
@@ -1018,6 +1062,9 @@ fn doctor() -> Value {
     });
 
     items.push(integrations::dsh_health());
+
+    // 接入安全网（1.3 第 12 条）：接入备份是否存在、能否一键还原。
+    items.push(integrations::backup_health());
 
     let writable = paths::ensure_dirs()
         .and_then(|_| std::fs::write(paths::data_dir().join("doctor.tmp"), b"ok"))

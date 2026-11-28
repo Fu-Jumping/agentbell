@@ -89,6 +89,30 @@ agentbell-cli install --agent <名字>
 - 想先看看会改动哪些文件、不动手落盘，加 `--dry-run` 预览：`agentbell-cli install --agent workbuddy --dry-run`。
 - 卸载某个智能体的接入：`agentbell-cli uninstall --agent <名字>`。
 
+### 接入安全网（备份、还原与链式转发）
+
+**AgentBell 的转发程序永远静默，绝不影响智能体决策。**这是接入的明确承诺：hook 触发点里的 AgentBell 转发程序只读取事件、弹出提醒——不修改、不拦截、不代替你批准或拒绝任何操作，也不改写助手的任何回复内容；它就算运行失败，也不影响智能体本身干活。
+
+- **安装前自动备份**：`install` 改动任何助手配置文件之前，先把原文件完整复制到 AgentBell 数据目录（Windows 为 `%LOCALAPPDATA%\AgentBell\backups\<助手名>\`，文件名与原配置相同）。同一个文件重复安装只覆盖保留最近一次备份，不会越积越多；`--dry-run` 预览不产生备份。
+- **卸载一键还原**：`uninstall` 时若存在安装前备份，会把配置文件整体还原回安装前的样子，并在输出里说明还原了哪些文件。注意：你在安装之后自己对配置做的手工修改也会一并回到安装前状态。没有备份（或备份对应的目录已被删除）时退回精确移除——只删除 AgentBell 自己登记的条目，不动其他配置。还原成功后备份随之清掉；`doctor` 自检里有「接入安全网（备份还原）」一项，随时可查备份是否存在、能否还原。
+- **链式转发，不覆盖你原有的通知**：接入只增删 AgentBell 自己带托管标记的条目。配置里已有你自己的通知 hook / 通知程序时原样保留，AgentBell 的调用追加在后面，两边都会触发。Claude Code、Trae、ZCode 的 hooks 是数组，天然支持追加；Qoder、WorkBuddy、Codex、DSH 走插件接入，插件之间本来就并存，不存在覆盖。唯一的结构限制在 Codex 的 `notify` 字段——它只能放一个通知程序、放不下第二个；AgentBell 不占用这个字段，改走插件 hooks 转发，你的 `notify` 照常工作，`doctor` 自检里也会注明这一点。
+
+### WSL（Windows 内置的 Linux 子系统）场景
+
+AgentBell 的后台跑在 Windows 侧；WSL 里的助手想收到提醒，有两条现成路子：
+
+1. **互操作调用 Windows 侧的 `agentbell-cli.exe`（推荐，已在本机 WSL 实测）**。WSL 默认可以直接运行 Windows 程序：路径写成 `/mnt/<盘符>/...` 形式，参数原样传递；程序内部解析的是 Windows 侧的环境（用户名、数据目录、通信通道），所以能直接连上 Windows 后台。实测两种用法都通——管道喂数据的 hook 模式，与查询后台状态的 `status`：
+
+   ```bash
+   # 在 WSL 终端里（路径按实际安装位置调整）
+   echo '{"session_id":"wsl-demo"}' | /mnt/c/Users/<用户名>/AppData/Local/Programs/AgentBell/agentbell-cli.exe hook --agent claudecode --event stop
+   /mnt/c/Users/<用户名>/AppData/Local/Programs/AgentBell/agentbell-cli.exe status
+   ```
+
+   常用参数都不涉及路径，直接可用；要用 `--cwd` 这类带路径的参数时，先用 `wslpath -w <WSL 路径>` 把它转成 Windows 形式再传。注意：`install` 子命令只处理 Windows 侧的助手配置，WSL 里的助手要靠手工把上面的 hook 命令写进它的配置；另外若从 Windows 的 Git Bash 里调 `wsl.exe`，它会把 `/mnt/...` 形式的参数改写成本机路径，路径参数请加引号包住或改在 WSL 终端里执行。若你的 WSL 关闭了互操作（无法直接运行 Windows 程序），用路子 2。
+
+2. **把事件文件直接写进积压目录（后台下次启动时补发）**。Windows 的积压目录 `%LOCALAPPDATA%\AgentBell\spool` 从 WSL 里就是 `/mnt/c/Users/<用户名>/AppData/Local/AgentBell/spool`（目录可达、可写已实测）。把一条事件 JSON 写进该目录即可，格式与命令行工具落盘的积压事件一致：`v`（固定 1）、`kind`（固定 "event"）、`id`（任意唯一串）、`source`、`agent`、`event`（completed / needs_input / error / notify）、`occurred_at`（ISO 时间），可选 `session_id`、`title_hint`、`message`、`transient`。与路子 1 的差别：后台只在启动时读取积压目录，写入时如果后台正在运行，要等它下次启动才会弹卡；且太久之前的普通完成类事件会被按过期丢弃、待确认类保留。「写文件 → 重启后台 → 补发弹卡」的端到端连通待真机验证。
+
 ### Codex 接入与验证边界
 
 - 安装和卸载优先读取 `CODEX_HOME/config.toml`，未设置或为空时读取 `~/.codex/config.toml`；保留现有 `notify` 和其他非受管配置，不自动批准 Hooks 信任。
@@ -238,7 +262,7 @@ profile 的选择顺序：命令行显式指定 > 桌面端记住的当前 profi
 agentbell-cli doctor --json    # 「WorkBuddy 接入」项的 checks 应 7/7 全为 true
 ```
 
-卸载 `agentbell-cli uninstall --agent workbuddy` 会同步移除插件、市场登记、MCP 登记与技能包，不触碰其他 MCP 服务。所有被改写的配置文件都会先生成 `.agentbell-backup-<时间戳>` 备份。
+卸载 `agentbell-cli uninstall --agent workbuddy` 会同步移除插件、市场登记、MCP 登记与技能包，不触碰其他 MCP 服务。所有被改写的配置文件都会先备份到 AgentBell 数据目录（见「接入安全网」），卸载时一键还原。
 
 ## 自检与运维
 
@@ -285,6 +309,7 @@ WorkBuddy 首次启用需在连接器面板对 `agentbell` 点「信任」；其
 - `sessions/`：会话标题缓存。为了把提醒显示得更友好，会把各个助手的对话标题记下来。
 - `spool/`：积压提醒。后台没运行时收到的提醒先存在这里，启动后补发、发完即清。
 - `logs/`：程序运行的流水账记录，用于排查问题。
+- `backups/`：接入安全网的备份。`install` 改动助手配置前，原文件按助手分目录备份在这里，卸载时用它一键还原。
 
 这些文件包含对话标题和部分对话内容，如果你介意，随时可以删除整个数据目录（或其中的任意文件），程序下次运行会自动重建，不影响其他功能。
 

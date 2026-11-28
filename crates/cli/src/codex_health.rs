@@ -85,6 +85,22 @@ fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
             &format!("features.{feature} 不得显式关闭；缺省值由宿主决定"),
         )?;
     }
+    // 接入安全网（1.3 第 12 条）：用户自己的 notify 通知程序是单槽位字段、
+    // 结构上放不下第二个；AgentBell 不占用它，经插件 hooks 并存转发。
+    if let Some(notify) = settings.get("notify") {
+        let configured = match notify {
+            toml::Value::Array(list) => !list.is_empty(),
+            toml::Value::String(text) => !text.is_empty(),
+            _ => false,
+        };
+        if configured {
+            checks.push(json!({
+                "item": "用户 notify",
+                "ok": true,
+                "detail": "已检测到用户自己的 notify 通知程序，保持不变；该字段只能放一个程序、无法在同一字段追加，AgentBell 经插件 hooks 转发，两者并存",
+            }));
+        }
+    }
     let market_config = settings
         .get("marketplaces")
         .and_then(|markets| markets.get("agentbell-local"))

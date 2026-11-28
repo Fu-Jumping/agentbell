@@ -1,5 +1,6 @@
 use agentbell_core::{paths, VERSION};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const BEGIN: &str = "# agentbell:managed:begin";
@@ -24,6 +25,9 @@ const DSH_PKG: &str = "agentbell-dsh-plugin";
 struct Journal {
     dry_run: bool,
     agent: &'static str,
+    /// 接入为 true：改动任何助手配置文件前先备份原文件到数据目录；
+    /// 卸载为 false：卸载只做还原与清理，再生成备份会覆盖安装前那份，一键还原就失效了。
+    record_backups: bool,
     paths: Vec<String>,
     changes: Vec<String>,
     backups: Vec<String>,
@@ -31,14 +35,24 @@ struct Journal {
 }
 
 impl Journal {
+    /// 接入用（改动前自动备份）。
     fn new(agent: &'static str, dry_run: bool) -> Self {
         Self {
             dry_run,
             agent,
+            record_backups: true,
             paths: Vec::new(),
             changes: Vec::new(),
             backups: Vec::new(),
             cli_source: None,
+        }
+    }
+
+    /// 卸载用（只还原、不生成新备份）。
+    fn new_without_backup(agent: &'static str, dry_run: bool) -> Self {
+        Self {
+            record_backups: false,
+            ..Journal::new(agent, dry_run)
         }
     }
 
@@ -59,8 +73,8 @@ impl Journal {
         if self.dry_run {
             return Ok(());
         }
-        if path.exists() {
-            if let Some(backup) = backup_file(path)? {
+        if path.exists() && self.record_backups && !agentbell_owned(path) {
+            if let Some(backup) = backup_to_data_dir(self.agent, path)? {
                 self.backups.push(backup.to_string_lossy().to_string());
             }
         }
@@ -160,21 +174,217 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-fn timestamp() -> String {
-    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+/* ---------------- 接入安全网：备份与一键还原（1.3 第 12 条） ---------------- */
+
+/// 判断路径是否位于 AgentBell 自己的数据目录里。数据目录里的插件包、市场文件
+/// 都是 install 生成的产物，丢了可以重新生成，不需要（也不应该）备份。
+fn owned_by(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
 }
 
-fn backup_file(path: &Path) -> Result<Option<PathBuf>, String> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let name = path
+fn agentbell_owned(path: &Path) -> bool {
+    owned_by(&paths::data_dir(), path)
+}
+
+/// 单个助手的备份目录：<数据目录>/backups/<助手>/。
+fn agent_backup_dir_in(root: &Path, agent: &str) -> PathBuf {
+    root.join(agent)
+}
+
+/// 备份文件名沿用原配置文件名，不带时间戳：同一文件重复安装时直接覆盖，
+/// 天然只保留最近一次备份，不会越积越多。
+fn backup_file_name(original: &Path) -> String {
+    original
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("config");
-    let backup = path.with_file_name(format!("{name}.agentbell-backup-{}", timestamp()));
-    std::fs::copy(path, &backup).map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+        .unwrap_or("config")
+        .to_string()
+}
+
+/// 备份清单：<备份根>/<助手>/manifest.json，内容是「备份文件名 → 原配置完整路径」。
+/// 还原时靠它找到每个备份该回到哪里。
+fn manifest_path_in(root: &Path, agent: &str) -> PathBuf {
+    agent_backup_dir_in(root, agent).join("manifest.json")
+}
+
+fn read_manifest_in(root: &Path, agent: &str) -> BTreeMap<String, String> {
+    std::fs::read_to_string(manifest_path_in(root, agent))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_manifest_in(
+    root: &Path,
+    agent: &str,
+    entries: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let data = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
+    std::fs::write(manifest_path_in(root, agent), data)
+        .map_err(|e| format!("写入备份清单失败：{e}"))
+}
+
+/// 把一个原配置文件备份到指定备份根；已有同名备份时覆盖（只留最近一次）。
+/// 返回备份文件路径；原文件不存在时返回 None（没有可备份的东西）。
+fn backup_into(root: &Path, agent: &str, original: &Path) -> Result<Option<PathBuf>, String> {
+    if !original.is_file() {
+        return Ok(None);
+    }
+    let dir = agent_backup_dir_in(root, agent);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("创建备份目录 {} 失败：{e}", dir.display()))?;
+    let name = backup_file_name(original);
+    let backup = dir.join(&name);
+    std::fs::copy(original, &backup)
+        .map_err(|e| format!("备份 {} 失败：{e}", original.display()))?;
+    let mut entries = read_manifest_in(root, agent);
+    entries.insert(name, original.to_string_lossy().to_string());
+    write_manifest_in(root, agent, &entries)?;
     Ok(Some(backup))
+}
+
+/// 接入用的备份入口：备份到 AgentBell 数据目录（paths::backups_dir()）。
+pub fn backup_to_data_dir(agent: &str, original: &Path) -> Result<Option<PathBuf>, String> {
+    backup_into(&paths::backups_dir(), agent, original)
+}
+
+/// 还原结果：成功复制回去的（原路径, 备份路径），以及因原文件已不存在而跳过的。
+pub struct RestoreReport {
+    pub restored: Vec<(PathBuf, PathBuf)>,
+    pub skipped: Vec<PathBuf>,
+}
+
+/// 单个备份能否还原：备份文件还在，且原配置所在的目录也还在
+/// （卸载不去重建用户已经删掉的目录，那种条目按「过期备份」跳过）。
+fn backup_restorable(backup: &Path, original: &Path) -> bool {
+    backup.is_file() && original.parent().map(|p| p.is_dir()).unwrap_or(false)
+}
+
+/// 一键还原：把该助手记录的每个备份复制回原路径。dry-run 只核对、不落盘。
+/// 全部成功后删除该助手的备份目录（已还原，留着只会让自检误报「还有备份可还原」）；
+/// 有条目还原失败时不删目录，备份保留，修好路径后重跑卸载仍可还原。
+fn restore_from(root: &Path, agent: &str, dry_run: bool) -> Result<RestoreReport, String> {
+    let entries = read_manifest_in(root, agent);
+    let mut report = RestoreReport {
+        restored: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for (name, original) in &entries {
+        let backup = agent_backup_dir_in(root, agent).join(name);
+        if !backup.is_file() {
+            return Err(format!("备份文件缺失：{}", backup.display()));
+        }
+        let target = PathBuf::from(original);
+        if !backup_restorable(&backup, &target) {
+            report.skipped.push(target);
+            continue;
+        }
+        report.restored.push((target, backup));
+    }
+    if dry_run || report.restored.is_empty() {
+        return Ok(report);
+    }
+    for (target, backup) in &report.restored {
+        std::fs::copy(backup, target)
+            .map_err(|e| format!("还原 {} 失败：{e}", target.display()))?;
+    }
+    let dir = agent_backup_dir_in(root, agent);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(report)
+}
+
+/// 卸载用的一键还原入口：还原到 AgentBell 数据目录里的最近一次安装前备份。
+pub fn restore_from_backup(agent: &str, dry_run: bool) -> Result<RestoreReport, String> {
+    restore_from(&paths::backups_dir(), agent, dry_run)
+}
+
+/// 卸载开头的一键还原：有备份就还原并记录说明；失败不阻断卸载（退回精确移除）。
+fn restore_note(agent: &str, dry_run: bool, j: &mut Journal) {
+    match restore_from_backup(agent, dry_run) {
+        Ok(report) if report.restored.is_empty() && report.skipped.is_empty() => {}
+        Ok(report) => {
+            for (original, _) in &report.restored {
+                j.change(if dry_run {
+                    format!("将还原安装前备份 {}", original.display())
+                } else {
+                    format!("已从安装前备份整体还原 {}", original.display())
+                });
+            }
+            for original in &report.skipped {
+                j.change(format!(
+                    "备份 {} 已过期（原文件所在目录不存在），跳过还原",
+                    original.display()
+                ));
+            }
+        }
+        Err(e) => j.change(format!(
+            "备份还原中断（备份已保留，可修复后重跑卸载）：{e}"
+        )),
+    }
+}
+
+/// 「接入安全网」自检：接入备份是否存在、能否一键还原。
+pub fn backup_health() -> Value {
+    let root = paths::backups_dir();
+    let mut restorable: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    let mut broken: Vec<String> = Vec::new();
+    for agent in ["zcode", "claudecode", "qodercn", "workbuddy", "codex", "trae", "dsh"] {
+        for (name, original) in read_manifest_in(&root, agent) {
+            let backup = agent_backup_dir_in(&root, agent).join(&name);
+            let target = PathBuf::from(&original);
+            if !backup.is_file() {
+                broken.push(format!("{agent}：清单登记了备份但文件缺失（{name}）"));
+            } else if backup_restorable(&backup, &target) {
+                restorable.push(format!("{agent} → {}", target.display()));
+            } else {
+                stale.push(format!("{agent}：原配置已不存在（{}）", target.display()));
+            }
+        }
+    }
+    let status = if broken.is_empty() { "pass" } else { "warn" };
+    let mut detail = if restorable.is_empty() {
+        "暂无备份；接入安装时会自动把原配置备份到数据目录，卸载时一键还原".to_string()
+    } else {
+        format!(
+            "{} 份安装前备份可还原：{}",
+            restorable.len(),
+            restorable.join("；")
+        )
+    };
+    if !stale.is_empty() {
+        detail.push_str(&format!("；过期备份（不影响使用）：{}", stale.join("；")));
+    }
+    if !broken.is_empty() {
+        detail.push_str(&format!("；异常：{}", broken.join("；")));
+    }
+    json!({
+        "item": "接入安全网（备份还原）",
+        "status": status,
+        "detail": detail,
+        "fix": if broken.is_empty() { "" } else { "备份清单与实际文件不一致，可删除数据目录 backups/ 下对应助手的目录后重新接入" },
+    })
+}
+
+/// 统计 hooks 事件映射里用户自己（非 AgentBell 托管）的条目数，只看 watch 列出的
+/// 事件。AgentBell 安装只替换自己带托管标记的条目，用户条目原样保留、AgentBell
+/// 条目追加在其后——即「链式转发」：宿主按数组顺序依次执行，两边通知都会触发。
+pub(crate) fn count_user_hook_entries(
+    events: &Value,
+    watch: &[&str],
+    is_managed: fn(&Value) -> bool,
+) -> usize {
+    events
+        .as_object()
+        .map(|map| {
+            watch
+                .iter()
+                .filter_map(|event| map.get(*event))
+                .filter_map(|v| v.as_array())
+                .map(|arr| arr.iter().filter(|entry| !is_managed(entry)).count())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -327,6 +537,23 @@ pub fn install_claudecode(dry_run: bool) -> Result<Value, String> {
     } else {
         json!({})
     };
+    // 链式转发检测（1.3 第 12 条）：用户已有的通知 hook 原样保留，
+    // AgentBell 条目追加在其后，不覆盖。
+    let user_hooks = cfg
+        .get("hooks")
+        .map(|events| {
+            count_user_hook_entries(
+                events,
+                &["UserPromptSubmit", "Stop", "Notification"],
+                is_cc_managed,
+            )
+        })
+        .unwrap_or(0);
+    if user_hooks > 0 {
+        j.change(format!(
+            "检测到 {user_hooks} 条用户已有的通知 hook：原样保留，AgentBell 条目追加在其后（链式转发，两边都会触发）"
+        ));
+    }
     let root = cfg
         .as_object_mut()
         .ok_or_else(|| format!("{} 顶层不是对象", settings.display()))?;
@@ -366,7 +593,8 @@ pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
     let settings = home.join("settings.json");
     let skill_dir = home.join("skills").join("agentbell-notify");
 
-    let mut j = Journal::new("claudecode", dry_run);
+    let mut j = Journal::new_without_backup("claudecode", dry_run);
+    restore_note("claudecode", dry_run, &mut j);
 
     if settings.exists() {
         let mut cfg = read_json(&settings)?;
@@ -471,6 +699,23 @@ pub fn install_trae(dry_run: bool) -> Result<Value, String> {
     } else {
         json!({ "version": 1, "hooks": {} })
     };
+    // 链式转发检测（1.3 第 12 条）：用户已有的通知 hook 原样保留，
+    // AgentBell 条目追加在其后，不覆盖。
+    let user_hooks = cfg
+        .get("hooks")
+        .map(|events| {
+            count_user_hook_entries(
+                events,
+                &["UserPromptSubmit", "Stop", "Notification"],
+                is_trae_managed,
+            )
+        })
+        .unwrap_or(0);
+    if user_hooks > 0 {
+        j.change(format!(
+            "检测到 {user_hooks} 条用户已有的通知 hook：原样保留，AgentBell 条目追加在其后（链式转发，两边都会触发）"
+        ));
+    }
     let root = cfg
         .as_object_mut()
         .ok_or_else(|| format!("{} 顶层不是对象", hooks_path.display()))?;
@@ -513,7 +758,8 @@ pub fn uninstall_trae(dry_run: bool) -> Result<Value, String> {
     let hooks_path = home.join("hooks.json");
     let skill_dir = home.join("skills").join("agentbell-notify");
 
-    let mut j = Journal::new("trae", dry_run);
+    let mut j = Journal::new_without_backup("trae", dry_run);
+    restore_note("trae", dry_run, &mut j);
 
     if hooks_path.exists() {
         let mut cfg = read_json(&hooks_path)?;
@@ -641,7 +887,8 @@ pub fn uninstall_qoder(dry_run: bool) -> Result<Value, String> {
         .join(QODER_NAME)
         .join(VERSION);
 
-    let mut j = Journal::new("qodercn", dry_run);
+    let mut j = Journal::new_without_backup("qodercn", dry_run);
+    restore_note("qodercn", dry_run, &mut j);
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
     let removed = prune_plugins(plugins, QODER_KEY, "local:plugin:agentbell");
@@ -901,7 +1148,8 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     let settings = home_dir()?.join(".workbuddy").join("settings.json");
     let market = wb_market_root()?;
 
-    let mut j = Journal::new("workbuddy", dry_run);
+    let mut j = Journal::new_without_backup("workbuddy", dry_run);
+    restore_note("workbuddy", dry_run, &mut j);
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
     if remove_plugin_key(plugins, WB_KEY) {
@@ -1006,6 +1254,22 @@ fn toml_string(path: &Path) -> String {
     format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// 检测 config.toml 里用户是否已配置 notify 通知程序。notify 是单槽位字段
+/// （只能放一个程序，放不下第二个），AgentBell 不占用它：改走插件 hooks
+/// 转发，与用户 notify 并存——等效于链式转发，原通知照常触发。
+fn detect_codex_notify(raw: &str) -> bool {
+    raw.parse::<toml::Value>()
+        .ok()
+        .and_then(|cfg| {
+            cfg.get("notify").map(|n| match n {
+                toml::Value::Array(a) => !a.is_empty(),
+                toml::Value::String(s) => !s.is_empty(),
+                _ => false,
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn codex_block(market: &Path) -> String {
     format!(
         "{BEGIN}\n[marketplaces.{CODEX_MARKET}]\nsource_type = \"local\"\nsource = {source}\n\n[plugins.\"{CODEX_KEY}\"]\nenabled = true\n{END}\n",
@@ -1066,6 +1330,9 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
     ));
 
     let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
+    if detect_codex_notify(&raw) {
+        j.change("检测到用户已配置 notify 通知程序：保持不变；Codex 的 notify 字段只能放一个程序、无法在同一字段追加，AgentBell 改走插件 hooks 转发，两者并存（原通知照常触发）");
+    }
     let (stripped, replaced) = strip_codex_block(&raw);
     let mut next = stripped
         .trim_end_matches(|c| c == '\r' || c == '\n')
@@ -1089,7 +1356,8 @@ pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
     let config = codex_config_path()?;
     let market = codex_market_root();
 
-    let mut j = Journal::new("codex", dry_run);
+    let mut j = Journal::new_without_backup("codex", dry_run);
+    restore_note("codex", dry_run, &mut j);
     let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
     let (stripped, removed) = strip_codex_block(&raw);
     if removed {
@@ -1506,7 +1774,8 @@ pub fn uninstall_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, Stri
         .and_then(|home| dsh_pick_profile(&home, profile).ok());
     let root = paths::data_dir().join("plugins").join("dsh");
 
-    let mut j = Journal::new("dsh", dry_run);
+    let mut j = Journal::new_without_backup("dsh", dry_run);
+    restore_note("dsh", dry_run, &mut j);
 
     let Some(profile_name) = profile_name else {
         j.remove_dir(&root)?;
@@ -1698,5 +1967,194 @@ mod dsh_tests {
         std::fs::write(&store, r#"{"setting":{"active_profile":null}}"#).unwrap();
         assert_eq!(dsh_store_profile(&store), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod safety_net_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "agentbell-safety-{}-{}",
+            tag,
+            uuid::Uuid::new_v4()
+        ))
+    }
+
+    #[test]
+    fn backup_path_has_no_timestamp_so_repeat_installs_keep_only_latest() {
+        let root = temp_root("path");
+        let original = root.join("home").join("settings.json");
+        // 不带时间戳：两次计算的备份路径相同，重复安装直接覆盖、不堆积。
+        let first = agent_backup_dir_in(&root, "claudecode").join(backup_file_name(&original));
+        let second = agent_backup_dir_in(&root, "claudecode").join(backup_file_name(&original));
+        assert_eq!(first, second);
+        // 不同助手的备份互不干扰。
+        assert_ne!(
+            agent_backup_dir_in(&root, "claudecode"),
+            agent_backup_dir_in(&root, "trae")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repeat_backup_overwrites_previous_one() {
+        let root = temp_root("overwrite");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let original = home.join("config.json");
+        std::fs::write(&original, "v1").unwrap();
+        backup_into(&root, "zcode", &original).unwrap();
+        std::fs::write(&original, "v2").unwrap();
+        backup_into(&root, "zcode", &original).unwrap();
+
+        let dir = agent_backup_dir_in(&root, "zcode");
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy() != "manifest.json")
+            .collect();
+        assert_eq!(files.len(), 1, "重复备份只保留最近一份");
+        assert_eq!(std::fs::read(dir.join("config.json")).unwrap(), b"v2");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backup_then_restore_roundtrip_recovers_original_content() {
+        let root = temp_root("roundtrip");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let original = home.join("settings.json");
+        std::fs::write(&original, r#"{"hooks":{"Stop":[]},"mine":true}"#).unwrap();
+
+        backup_into(&root, "claudecode", &original).unwrap().unwrap();
+        // 模拟安装改动：托管条目进来了。
+        std::fs::write(&original, r#"{"hooks":{"Stop":[{"agentbell":true}]}}"#).unwrap();
+
+        let report = restore_from(&root, "claudecode", false).unwrap();
+        assert_eq!(report.restored.len(), 1);
+        assert!(report.skipped.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            r#"{"hooks":{"Stop":[]},"mine":true}"#,
+            "还原后应回到安装前内容"
+        );
+        assert!(
+            !agent_backup_dir_in(&root, "claudecode").exists(),
+            "还原成功后备份目录应清理，避免自检误报「还有备份可还原」"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_without_backup_reports_empty() {
+        let root = temp_root("empty");
+        let report = restore_from(&root, "zcode", false).unwrap();
+        assert!(report.restored.is_empty());
+        assert!(report.skipped.is_empty());
+    }
+
+    #[test]
+    fn restore_dry_run_only_reports_and_keeps_files() {
+        let root = temp_root("dryrun");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let original = home.join("hooks.json");
+        std::fs::write(&original, "original").unwrap();
+        backup_into(&root, "trae", &original).unwrap();
+        std::fs::write(&original, "modified").unwrap();
+
+        let report = restore_from(&root, "trae", true).unwrap();
+        assert_eq!(report.restored.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&original).unwrap(),
+            "modified",
+            "dry-run 不得改动原文件"
+        );
+        assert!(
+            agent_backup_dir_in(&root, "trae").join("hooks.json").is_file(),
+            "dry-run 不得删除备份"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_skips_entry_whose_original_directory_is_gone() {
+        let root = temp_root("gone");
+        let home = root.join("gone-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let original = home.join("settings.json");
+        std::fs::write(&original, "v1").unwrap();
+        backup_into(&root, "workbuddy", &original).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+
+        let report = restore_from(&root, "workbuddy", false).unwrap();
+        assert!(report.restored.is_empty());
+        assert_eq!(report.skipped, vec![original.clone()]);
+        // 备份保留：用户恢复目录后重跑卸载仍可还原。
+        assert!(agent_backup_dir_in(&root, "workbuddy").join("settings.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_backup_file_is_a_hard_error_not_silent_skip() {
+        let root = temp_root("missing");
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "settings.json".to_string(),
+            root.join("home").join("settings.json").to_string_lossy().to_string(),
+        );
+        std::fs::create_dir_all(agent_backup_dir_in(&root, "codex")).unwrap();
+        write_manifest_in(&root, "codex", &entries).unwrap();
+        assert!(restore_from(&root, "codex", false).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agentbell_generated_artifacts_are_not_backed_up() {
+        let root = temp_root("owned");
+        let generated = root.join("plugins").join("dsh").join("package.json");
+        std::fs::create_dir_all(generated.parent().unwrap()).unwrap();
+        std::fs::write(&generated, "{}").unwrap();
+        assert!(owned_by(&root, &generated), "数据目录里的产物不需要备份");
+        // 用户自己的助手配置在数据目录之外（这里用另一个临时目录代替）。
+        let user_config = temp_root("userhome").join("settings.json");
+        assert!(!owned_by(&root, &user_config));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn fake_managed(entry: &Value) -> bool {
+        entry.get("managed").and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
+    #[test]
+    fn count_user_hook_entries_ignores_managed_and_other_events() {
+        let events = json!({
+            "Stop": [
+                { "managed": true },
+                { "command": "my-own-notifier" },
+                { "command": "another-user-hook" }
+            ],
+            "Notification": [{ "managed": true }],
+            // 不在 watch 列表里的事件（用户自己的工具 hook）不计入。
+            "PreToolUse": [{ "command": "untouched-user-hook" }]
+        });
+        assert_eq!(
+            count_user_hook_entries(&events, &["Stop", "Notification"], fake_managed),
+            2
+        );
+        assert_eq!(count_user_hook_entries(&events, &["Stop"], fake_managed), 2);
+        assert_eq!(count_user_hook_entries(&events, &["Missing"], fake_managed), 0);
+        assert_eq!(count_user_hook_entries(&json!(null), &["Stop"], fake_managed), 0);
+    }
+
+    #[test]
+    fn detect_codex_notify_finds_user_notifier() {
+        assert!(detect_codex_notify("notify = [\"my-notifier\"]\n"));
+        assert!(detect_codex_notify("notify = \"old-style\"\n"));
+        assert!(!detect_codex_notify("notify = []\n"));
+        assert!(!detect_codex_notify("model = \"gpt\"\n"));
+        assert!(!detect_codex_notify("这不是合法 TOML"));
     }
 }

@@ -370,6 +370,11 @@ pub struct Settings {
     /// 配额用量的检查间隔档（1.3 第 5 条）：固定档 5/15/30 分钟，界外的值在
     /// 保存时回到默认 5。快照只在 Codex 工作时更新，检查得再密也不会更准。
     pub usage_poll_mins: u32,
+    /// 自动识别终端窗口（1.3 组 1 第 4 条）：点击卡片时自动在本机找出
+    /// 「发起会话的终端窗口」（按标题里的项目路径/文件夹名与已知终端进程
+    /// 排候选）切到前台，找不到候选再退到打开项目目录。关掉则回到
+    /// 「目录档直达、窗口档只认各家专属配置」的现状行为。默认开。
+    pub auto_detect_terminal: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -445,6 +450,9 @@ impl Default for Settings {
             // 配额用量告警默认关（用户显式打开）；检查档取报告口径的默认 5 分钟。
             usage_alert: false,
             usage_poll_mins: 5,
+            // 自动识别终端窗口默认开：识别是「打开窗口」档的默认增强，
+            // 认不准时会按现有规则退到目录，不会比现状更糟。
+            auto_detect_terminal: true,
         }
     }
 }
@@ -1371,5 +1379,26 @@ mod tests {
         assert_eq!(clamp_usage_poll_mins(0), 5, "界外的值回到默认 5 分钟");
         assert_eq!(clamp_usage_poll_mins(1), 5);
         assert_eq!(clamp_usage_poll_mins(60), 5);
+    }
+
+    // ---------------- 自动识别终端窗口（1.3 组 1 第 4 条） ----------------
+
+    #[test]
+    fn auto_detect_terminal_defaults_on_and_roundtrips() {
+        // 默认开：识别是「打开窗口」档的默认增强，认不准会按现有规则退到目录。
+        assert!(Settings::default().auto_detect_terminal);
+
+        let mut settings = Settings::default();
+        settings.auto_detect_terminal = false;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(!parsed.auto_detect_terminal);
+        assert!(raw.contains("auto_detect_terminal"));
+
+        // 旧版设置文件没有这一项时取默认（开）。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(settings.auto_detect_terminal);
     }
 }

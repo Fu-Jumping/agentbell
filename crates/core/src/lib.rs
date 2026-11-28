@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod mapping;
 pub mod paths;
 pub mod session;
+pub mod termwin;
 pub mod usage;
 pub mod util;
 

@@ -845,7 +845,7 @@ fn open_session_inner(state: &AppState, id: Option<String>) {
     let Some(reminder) = reminder else {
         return;
     };
-    if launch_handoff(&reminder) {
+    if launch_handoff(state, &reminder) {
         state.dismiss(&reminder.id, "ui:open_session");
     }
 }
@@ -892,7 +892,7 @@ pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
         crate::pipe::log(&format!("history open miss id={id}"));
         return;
     };
-    if launch_handoff(&reminder) {
+    if launch_handoff(state.inner().as_ref(), &reminder) {
         crate::pipe::log(&format!("history open ok id={id} agent={}", reminder.agent));
         hide_card(state.inner().as_ref());
     }
@@ -906,7 +906,11 @@ pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
 /// 失败再落回深链，最后才是目录兜底。
 /// Trae 同理：深链只能聚焦应用，优先直接启动本体并传项目目录
 /// （见 `trae_program_launch`），深链作后备。
-fn launch_handoff(reminder: &Reminder) -> bool {
+///
+/// 自动识别终端窗口（1.3 组 1 第 4 条）是「打开窗口」档的默认增强：在终端里
+/// 跑的助手（落点只能到目录档，或更深一档没打开时）先自动找终端窗口切过去，
+/// 设置里关掉或找不到候选再按现有规则往下走（见 `focus_terminal_window`）。
+fn launch_handoff(state: &AppState, reminder: &Reminder) -> bool {
     let Some(target) =
         agentbell_core::handoff::resolve(&reminder.agent, &reminder.session_id, &reminder.cwd)
     else {
@@ -954,9 +958,30 @@ fn launch_handoff(reminder: &Reminder) -> bool {
         crate::pipe::log("handoff agent=dsh mode=focus miss, falling back to deep link");
     }
 
+    // 自动识别只对「会话可能跑在终端里」的助手生效；设置关掉即整体不参与，
+    // 回到窗口档只认各家专属配置的现状。
+    let auto_terminal = state.settings.lock().unwrap().auto_detect_terminal
+        && agentbell_core::termwin::agent_runs_in_terminal(&reminder.agent)
+        && !reminder.cwd.trim().is_empty();
+
+    // 落点只有目录档（在终端里跑的助手）：先自动找终端窗口切过去，找不到再开目录。
+    if target.tier() == "directory" && auto_terminal && focus_terminal_window(state, reminder) {
+        return true;
+    }
+
     if open_external(target.target()) {
         crate::pipe::log(&format!(
             "handoff agent={} tier={} ok",
+            reminder.agent,
+            target.tier()
+        ));
+        return true;
+    }
+
+    // 更高一级的落点没打开（深链未注册、版本不认等）：往下一档之前先试终端窗口。
+    if target.tier() != "directory" && auto_terminal && focus_terminal_window(state, reminder) {
+        crate::pipe::log(&format!(
+            "handoff agent={} tier={} fell_back=window",
             reminder.agent,
             target.tier()
         ));
@@ -1021,12 +1046,13 @@ fn zcode_program_launch(cwd: &str) -> Option<(String, String)> {
         .then_some((program, args))
 }
 
-/// 在可见窗口里按「可执行文件名后缀」找宿主窗口，返回句柄与标题。
-///
-/// 各家的主窗口标题规则不同：IDE 系（Trae）标题里带项目目录名，桌面壳（DSH）
-/// 就是产品名，所以匹配策略留给调用方。
+/// 枚举本机所有「可见且带标题」的顶层窗口，返回（句柄, 标题, 进程可执行文件
+/// 路径小写）三元组。终端窗口自动识别（1.3 组 1 第 4 条）的候选来源；本进程
+/// 自己的窗口（卡片、设置页等）跳过——它们永远不该成为「发起会话的终端」。
+/// 枚举次序即屏幕叠放次序（最近动过的靠前），并列候选优先取靠前的一扇。
 #[cfg(windows)]
-fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::HWND, String)> {
+fn enumerate_visible_windows()
+-> Vec<(windows::Win32::Foundation::HWND, String, String)> {
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
     use windows::Win32::System::Threading::{
@@ -1038,9 +1064,8 @@ fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::H
         IsWindowVisible,
     };
 
-    struct Ctx<'a> {
-        suffixes: &'a [&'a str],
-        found: Vec<(HWND, String)>,
+    struct Ctx {
+        found: Vec<(HWND, String, String)>,
     }
 
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -1054,10 +1079,10 @@ fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::H
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
+        if pid == 0 || pid == std::process::id() {
             return TRUE;
         }
-        let matched = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+        let exe = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
             Ok(handle) => {
                 let mut path = [0u16; 1024];
                 let mut size = path.len() as u32;
@@ -1069,30 +1094,38 @@ fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::H
                 )
                 .is_ok();
                 let _ = CloseHandle(handle);
-                ok && {
-                    let exe = String::from_utf16_lossy(&path[..size as usize]).to_lowercase();
-                    ctx.suffixes.iter().any(|suffix| exe.ends_with(suffix))
-                }
+                ok.then(|| String::from_utf16_lossy(&path[..size as usize]).to_lowercase())
             }
-            Err(_) => false,
+            Err(_) => None,
         };
-        if matched {
-            let mut buf = vec![0u16; len as usize + 1];
-            let copied = GetWindowTextW(hwnd, &mut buf);
-            let title = String::from_utf16_lossy(&buf[..copied.max(0) as usize]);
-            ctx.found.push((hwnd, title));
-        }
+        let Some(exe) = exe else {
+            return TRUE;
+        };
+        let mut buf = vec![0u16; len as usize + 1];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        let title = String::from_utf16_lossy(&buf[..copied.max(0) as usize]);
+        ctx.found.push((hwnd, title, exe));
         TRUE
     }
 
-    let mut ctx = Ctx {
-        suffixes: exe_suffixes,
-        found: Vec::new(),
-    };
+    let mut ctx = Ctx { found: Vec::new() };
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     ctx.found
+}
+
+/// 在可见窗口里按「可执行文件名后缀」找宿主窗口，返回句柄与标题。
+///
+/// 各家的主窗口标题规则不同：IDE 系（Trae）标题里带项目目录名，桌面壳（DSH）
+/// 就是产品名，所以匹配策略留给调用方。
+#[cfg(windows)]
+fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::HWND, String)> {
+    enumerate_visible_windows()
+        .into_iter()
+        .filter(|(_, _, exe)| exe_suffixes.iter().any(|suffix| exe.ends_with(suffix)))
+        .map(|(hwnd, title, _)| (hwnd, title))
+        .collect()
 }
 /// 把窗口还原并抬到前台；返回它是否真的成了前台窗口。
 ///
@@ -1170,6 +1203,136 @@ fn focus_dsh_window() -> bool {
         return false;
     };
     raise_window(*hwnd)
+}
+
+/// 自动识别终端窗口（1.3 组 1 第 4 条）：把「发起这条会话的终端窗口」带到
+/// 前台，返回是否成功切过去。
+///
+/// 识别链（匹配规则在 core::termwin 的纯函数里）：
+/// 1) 该会话上次自动切过的窗口还在、进程也没换 → 直接切，重复点击不再重猜；
+/// 2) 枚举可见顶层窗口，取标题与进程线索排候选：标题含完整项目路径 >
+///    含项目文件夹名 > 进程是已知终端（仅一扇才切，多扇不猜）；
+/// 3) 都没有 → false，调用方按「打不开往下掉档」退到打开项目目录。
+///
+/// Windows 的前台锁定可能拒绝切窗口（个别窗口抬不动），同样按失败处理并
+/// 在运行流水账记一笔。
+#[cfg(windows)]
+fn focus_terminal_window(state: &AppState, reminder: &Reminder) -> bool {
+    let key = format!("{}|{}", reminder.agent, reminder.session_id);
+    // 记忆优先：这个会话上次切过的窗口还活着就再来一次。
+    let remembered = state.terminal_windows.lock().unwrap().get(&key).cloned();
+    if let Some(memory) = remembered {
+        let alive = hwnd_from_isize(memory.hwnd)
+            .filter(|hwnd| window_process_is(*hwnd, &memory.process))
+            .map(raise_window)
+            .unwrap_or(false);
+        if alive {
+            crate::pipe::log(&format!(
+                "handoff agent={} tier=window mode=auto_detect reuse ok",
+                reminder.agent
+            ));
+            return true;
+        }
+        // 记忆失效（窗口关了、进程换了）：清掉重猜。
+        state.terminal_windows.lock().unwrap().remove(&key);
+    }
+
+    let candidates = enumerate_visible_windows();
+    let probes: Vec<agentbell_core::termwin::WindowProbe> = candidates
+        .iter()
+        .map(|(_, title, process)| agentbell_core::termwin::WindowProbe {
+            title: title.clone(),
+            process: process.clone(),
+        })
+        .collect();
+    let Some((index, tier)) = agentbell_core::termwin::pick_best_window(&probes, &reminder.cwd)
+    else {
+        crate::pipe::log(&format!(
+            "handoff agent={} tier=window mode=auto_detect miss reason=no_candidate",
+            reminder.agent
+        ));
+        return false;
+    };
+    let (hwnd, title, process) = &candidates[index];
+    if !raise_window(*hwnd) {
+        crate::pipe::log(&format!(
+            "handoff agent={} tier=window mode=auto_detect raise_failed title={title}",
+            reminder.agent
+        ));
+        return false;
+    }
+    // 真切成功了才记，且只记有标题依据的匹配（完整路径 / 文件夹名）：
+    // 「唯一一扇终端」的猜测没有标题证据，万一切错了，记住它会把错误
+    // 锁死整个会话——不记，下次点击重新识别（之后真终端开了就能认出来）。
+    let confident = matches!(
+        tier,
+        agentbell_core::termwin::MatchTier::ExactPath
+            | agentbell_core::termwin::MatchTier::FolderName
+    );
+    if confident {
+        state.terminal_windows.lock().unwrap().insert(
+            key,
+            crate::state::TerminalWindowMemory {
+                hwnd: hwnd.0 as isize,
+                process: process.clone(),
+            },
+        );
+    }
+    crate::pipe::log(&format!(
+        "handoff agent={} tier=window mode=auto_detect ok match={tier:?} title={title}",
+        reminder.agent
+    ));
+    true
+}
+
+#[cfg(not(windows))]
+fn focus_terminal_window(_state: &AppState, _reminder: &Reminder) -> bool {
+    false
+}
+
+/// 从存下来的窗口编号还原句柄；编号为 0 视为没有（还原失败走重新识别）。
+#[cfg(windows)]
+fn hwnd_from_isize(value: isize) -> Option<windows::Win32::Foundation::HWND> {
+    (value != 0)
+        .then_some(windows::Win32::Foundation::HWND(value as *mut core::ffi::c_void))
+}
+
+/// 核对一扇窗口的所属进程是否还是当初那个（可执行文件路径精确相等，小写）。
+/// 窗口句柄被系统回收复用后指向的可能完全是别的程序，靠这一步防止张冠李戴。
+#[cfg(windows)]
+fn window_process_is(hwnd: windows::Win32::Foundation::HWND, process: &str) -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
+
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut path = [0u16; 1024];
+    let mut size = path.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut size,
+        )
+    };
+    let _ = unsafe { CloseHandle(handle) };
+    ok.is_ok()
+        && String::from_utf16_lossy(&path[..size as usize]).to_lowercase() == process.to_lowercase()
 }
 
 #[cfg(not(windows))]

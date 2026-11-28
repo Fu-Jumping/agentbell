@@ -101,6 +101,16 @@ pub enum CardKind {
     Bar,
 }
 
+/// 记住的「这个会话上次自动切过去的那扇终端窗口」：
+/// hwnd 是系统给窗口编的号（切窗口要用它），process 是所属进程的可执行文件
+/// 路径（小写）。重用前会核对窗口还在且进程没换，防止窗口关掉后编号被系统
+/// 回收、拿旧编号指到别的新窗口上张冠李戴。仅存进程内存，不落盘。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalWindowMemory {
+    pub hwnd: isize,
+    pub process: String,
+}
+
 pub struct AppState {
     pub app: OnceLock<AppHandle>,
     pub tray: OnceLock<tauri::tray::TrayIcon>,
@@ -158,6 +168,10 @@ pub struct AppState {
     /// 被用户点遮罩空白退回过的提醒 id：这些条目不再自动重试遮罩（同一条
     /// 退回过就退回过了，反复盖屏只会招人烦）。
     pub mask_backed_out: Mutex<HashSet<String>>,
+    /// 自动识别终端窗口（1.3 组 1 第 4 条）：各会话上次自动切过去的窗口
+    /// （键 `{agent}|{session_id}`）。重复点击同一会话时优先用它，不再重新猜；
+    /// 窗口已关（核对不通过）时重新识别并覆盖。表不主动清理，重启即空。
+    pub terminal_windows: Mutex<HashMap<String, TerminalWindowMemory>>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -190,6 +204,7 @@ impl AppState {
             capsule_epoch: Mutex::new(0),
             mask_shown: Mutex::new(None),
             mask_backed_out: Mutex::new(HashSet::new()),
+            terminal_windows: Mutex::new(HashMap::new()),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
@@ -1121,6 +1136,23 @@ impl AppState {
             .map(|s| s.to_string())
             .unwrap_or_else(util::now_iso);
 
+        // 自动识别终端窗口（1.3 组 1 第 4 条）：落点只剩「打开目录」的会话
+        // （在终端里跑的助手），点击时会先自动找终端窗口切过去、找不到候选
+        // 再退到打开目录，按钮文案按可达的最高档「打开窗口」表述。设置关掉、
+        // 或会话跑在自家图形窗口里的助手（DSH、Trae 等，识别必然张冠李戴）
+        // 不参与，维持目录档的现状文案。
+        let resolved_tier = agentbell_core::handoff::resolve(&agent, &session_id, &cwd)
+            .map(|target| target.tier().to_string());
+        let handoff = match resolved_tier.as_deref() {
+            Some("directory")
+                if self.settings.lock().unwrap().auto_detect_terminal
+                    && agentbell_core::termwin::agent_runs_in_terminal(&agent) =>
+            {
+                "app".to_string()
+            }
+            other => other.unwrap_or_default().to_string(),
+        };
+
         let reminder = Reminder {
             id: id.clone(),
             agent: agent.clone(),
@@ -1133,9 +1165,7 @@ impl AppState {
             session_short: util::session_short(&session_id),
             session_id: session_id.clone(),
             cwd: cwd.clone(),
-            handoff: agentbell_core::handoff::resolve(&agent, &session_id, &cwd)
-                .map(|target| target.tier().to_string())
-                .unwrap_or_default(),
+            handoff,
             message,
             occurred_at,
             duplicates: 1,
@@ -3706,5 +3736,81 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+    }
+
+    // ---------------- 自动识别终端窗口（1.3 组 1 第 4 条） ----------------
+
+    /// 落点只剩目录档的助手（终端里跑的），开着识别时按钮文案按可达的最高档
+    /// 「打开窗口」表述；设置关掉后维持目录档的现状文案。
+    #[test]
+    fn directory_tier_becomes_window_tier_when_terminal_detection_on() {
+        let (st, _rx) = state();
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "claudecode", "event": "needs_input",
+                "session_id": "term-s1", "title_hint": "终端里的会话",
+                "cwd": "E:/work/demo"
+            }),
+            EventOrigin::Live,
+        );
+        let reminder = st.pending.lock().unwrap().last().unwrap().clone();
+        assert_eq!(reminder.handoff, "app", "识别开着：目录档升级为窗口档");
+
+        st.settings.lock().unwrap().auto_detect_terminal = false;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "claudecode", "event": "needs_input",
+                "session_id": "term-s2", "title_hint": "终端里的会话二",
+                "cwd": "E:/work/demo"
+            }),
+            EventOrigin::Live,
+        );
+        let reminder = st.pending.lock().unwrap().last().unwrap().clone();
+        assert_eq!(reminder.handoff, "directory", "识别关掉：维持目录档现状");
+
+        // 会话跑在自家图形窗口里的助手不做终端识别，目录档文案不变。
+        st.settings.lock().unwrap().auto_detect_terminal = true;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "qodercn", "event": "needs_input",
+                "session_id": "adhoc-qodercn-1", "title_hint": "图形窗口的会话",
+                "cwd": "E:/work/demo"
+            }),
+            EventOrigin::Live,
+        );
+        let reminder = st.pending.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            reminder.handoff, "directory",
+            "图形宿主的助手不参与终端识别"
+        );
+    }
+
+    /// 会话→窗口的记忆表：存取、按键区分会话，跟着 AppState 建好即空。
+    #[test]
+    fn terminal_window_memory_stores_per_session() {
+        let (st, _rx) = state();
+        assert!(st.terminal_windows.lock().unwrap().is_empty());
+        st.terminal_windows.lock().unwrap().insert(
+            "claudecode|term-s1".into(),
+            TerminalWindowMemory {
+                hwnd: 12345,
+                process: r"c:\windows\system32\cmd.exe".into(),
+            },
+        );
+        let memory = st
+            .terminal_windows
+            .lock()
+            .unwrap()
+            .get("claudecode|term-s1")
+            .cloned()
+            .expect("应取回记忆");
+        assert_eq!(memory.hwnd, 12345);
+        // 别的会话不受影响。
+        assert!(st
+            .terminal_windows
+            .lock()
+            .unwrap()
+            .get("claudecode|term-s2")
+            .is_none());
     }
 }

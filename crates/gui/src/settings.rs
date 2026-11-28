@@ -152,6 +152,17 @@ pub enum VoiceScope {
     ImportantOnly,
 }
 
+/// 普通级别提醒（已完成/普通通报）的提示形式（4.4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalStyle {
+    /// 完整提醒卡片（默认）。
+    Card,
+    /// 屏幕底边的轻量提示条：一行「助手名 + 事件 + 标题」，几秒后自动滑走。
+    /// 待确认与出错永远走完整卡片，不受本项影响。
+    Bar,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -201,6 +212,16 @@ pub struct Settings {
     /// 无人回应时再喊一声：重要提醒弹卡后 30 秒重放原音、2 分钟换最重警告音，
     /// 满 3 轮（约 6 分钟）停止；用户点「知道了」或该会话有新动态即停。
     pub realert: bool,
+    /// 普通提醒（已完成/普通通报）与临时卡片自动收起的秒数（2.1）。
+    /// 可选 5/8/15/30 秒；0 表示不自动收起，点掉才走。默认 8 秒。
+    pub auto_hide_secs: u32,
+    /// 待确认卡片是否也按停留时长自动收起（2.2）。默认关（保持常驻不动）；
+    /// 打开后卡片到点收起，但提醒仍留在待处理清单里，托盘角标照常显示数量，
+    /// 托盘列表随时找得回。
+    pub needs_input_auto_hide: bool,
+    /// 普通级别（已完成/普通通报）的提示形式（4.4）：完整卡片，或屏幕底边的
+    /// 轻量提示条。待确认与出错不受影响，仍走完整卡片。
+    pub normal_style: NormalStyle,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -237,6 +258,10 @@ impl Default for Settings {
             dnd_hide_cards: false,
             // 重呼是「强提醒」的核心承诺：第一次没听到，重要确认不该永远干等。
             realert: true,
+            // 停留时长沿用此前写死的 8 秒；待确认卡片默认常驻；普通级别默认弹完整卡片。
+            auto_hide_secs: 8,
+            needs_input_auto_hide: false,
+            normal_style: NormalStyle::Card,
         }
     }
 }
@@ -302,6 +327,15 @@ pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> Settings {
     state.settings.lock().unwrap().clone()
 }
 
+/// 「普通提醒停留时长」只认这几档（2.1）：5/8/15/30 秒，0 表示不自动收起。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 8 秒。
+fn clamp_auto_hide_secs(secs: u32) -> u32 {
+    match secs {
+        0 | 5 | 8 | 15 | 30 => secs,
+        _ => 8,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
@@ -317,6 +351,7 @@ pub fn save_settings(
     let mut next = settings;
     next.voice_volume = next.voice_volume.clamp(0, 100);
     next.voice_rate = next.voice_rate.clamp(-10, 10);
+    next.auto_hide_secs = clamp_auto_hide_secs(next.auto_hide_secs);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -592,6 +627,35 @@ mod tests {
         assert_eq!(settings.voice_rate, -1);
         assert!(!settings.quiet_enabled && !settings.dnd_enabled);
         assert!(settings.realert);
+        assert_eq!(settings.auto_hide_secs, 8, "停留时长默认 8 秒");
+        assert!(!settings.needs_input_auto_hide, "待确认卡片默认常驻");
+        assert_eq!(settings.normal_style, NormalStyle::Card, "普通级别默认弹完整卡片");
+    }
+
+    // ---------------- 停留时长 / 待确认收起 / 提示形式（2.1 / 2.2 / 4.4） ----------------
+
+    #[test]
+    fn auto_hide_secs_accepts_only_known_steps() {
+        assert_eq!(clamp_auto_hide_secs(0), 0, "0 表示不自动收起，合法");
+        for secs in [5, 8, 15, 30] {
+            assert_eq!(clamp_auto_hide_secs(secs), secs);
+        }
+        assert_eq!(clamp_auto_hide_secs(3), 8, "界外的值回到默认 8 秒");
+        assert_eq!(clamp_auto_hide_secs(60), 8);
+    }
+
+    #[test]
+    fn display_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.auto_hide_secs = 30;
+        settings.needs_input_auto_hide = true;
+        settings.normal_style = NormalStyle::Bar;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.auto_hide_secs, 30);
+        assert!(parsed.needs_input_auto_hide);
+        assert_eq!(parsed.normal_style, NormalStyle::Bar);
+        assert!(raw.contains("normal_style") && raw.contains("auto_hide_secs"));
     }
 
     /// Default 里不能有 I/O：serde 每次反序列化都会先构造一次默认值。

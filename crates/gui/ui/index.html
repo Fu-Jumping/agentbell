@@ -171,6 +171,48 @@
   }
   @keyframes drain { to { width: 0; } }
 
+  /* ---------------- 轻量提示条（4.4）：普通通报的「路过瞥一眼」形态 ---------------- */
+  .bar {
+    box-sizing: border-box;
+    width: 100%; height: 100%;
+    display: none;
+    align-items: center;
+    gap: 9px;
+    padding: 0 14px 0 16px;
+    border-radius: 22px;
+    cursor: pointer;
+    opacity: 0;
+  }
+  .bar.enter { animation: bar-in 220ms cubic-bezier(0.2, 0.9, 0.25, 1) forwards; }
+  .bar.leave { animation: bar-out 240ms ease-in forwards; }
+  @keyframes bar-in {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes bar-out {
+    from { opacity: 1; transform: translateY(0); }
+    to   { opacity: 0; transform: translateY(12px); }
+  }
+  .bar-icon { width: 15px; height: 15px; color: var(--accent); flex: none; display: inline-flex; }
+  .bar-icon svg { width: 15px; height: 15px; }
+  .bar-agent { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; flex: none; }
+  .bar-event {
+    font-size: 10.5px; font-weight: 600; color: var(--accent);
+    background: var(--accent-soft); border: 1px solid var(--border-soft);
+    padding: 1px 8px; border-radius: 999px; white-space: nowrap; flex: none;
+  }
+  .bar-title {
+    font-size: 12.5px; color: var(--text-dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 0; flex: 1;
+  }
+  .bar-dup {
+    font-size: 11px; font-weight: 700; color: var(--accent-ink);
+    background: var(--accent); padding: 1px 7px; border-radius: 999px;
+    white-space: nowrap; flex: none; letter-spacing: 0.2px;
+  }
+  .bar-dup:empty { display: none; }
+
   /* ---------------- 待处理列表 ---------------- */
   .listcard {
     box-sizing: border-box;
@@ -291,10 +333,19 @@
     </div>
   </div>
 
+  <div id="bar" class="bar surface level-1" title="点击收起">
+    <span id="bar-icon" class="bar-icon"></span>
+    <span id="bar-agent" class="bar-agent">AgentBell</span>
+    <span id="bar-event" class="bar-event">提醒</span>
+    <span id="bar-title" class="bar-title"></span>
+    <span id="bar-dup" class="bar-dup"></span>
+  </div>
+
   <script>
     const cardEl = document.getElementById("card");
     const listEl = document.getElementById("list");
-    let mode = "card"; // card | list
+    const barEl = document.getElementById("bar");
+    let mode = "card"; // card | list | bar
     // 当前卡片展示的是哪一条。列表里点开某行时宿主侧的 current 并不跟着变，
     // 跳转必须带上这个 id，否则会把用户送到上一条提醒的会话去。
     let shownId = "";
@@ -330,11 +381,13 @@
     );
     document.getElementById("lclose").addEventListener("click", () => invoke("dismiss_view"));
     document.getElementById("lackall").addEventListener("click", () => invoke("ack"));
+    // 轻量条没有按钮：点一下任意处即收起。
+    barEl.addEventListener("click", () => invoke("dismiss_view"));
 
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
-        // 列表模式只收起视图；单卡模式确认提醒。
-        invoke(mode === "list" ? "dismiss_view" : "ack");
+        // 列表与轻量条模式只收起视图；单卡模式确认提醒。
+        invoke(mode === "card" ? "ack" : "dismiss_view");
       } else if (event.key === "Enter" && mode === "card") {
         invoke("ack");
       }
@@ -363,11 +416,13 @@
       mode = "card";
       listEl.classList.add("hidden");
       listEl.style.display = "none";
+      barEl.style.display = "none";
+      barEl.classList.remove("enter", "leave");
       cardEl.style.display = "";
       invoke("resize_card", { height: 178 });
     }
 
-    window.agentbellShow = function (reminder) {
+    window.agentbellShow = function (reminder, opts) {
       if (!reminder) return;
       showCardMode();
       shownId = reminder.id || "";
@@ -391,16 +446,57 @@
 
       cardEl.title = "会话 " + (reminder.session_id || "-");
 
+      // autoHideSecs 是宿主侧真实的收起秒数（0 = 不收起）：
+      // 倒计时细条据它对齐，不再写死 8 秒。
+      const auto = opts && opts.autoHideSecs > 0 ? opts.autoHideSecs : 0;
       cardEl.className =
         "card surface level-" + level +
         (level >= 2 ? " pulse" : "") +
-        (level === 1 || reminder.transient ? " auto" : "");
+        (auto > 0 ? " auto" : "");
       void cardEl.offsetWidth;
       cardEl.classList.add("enter");
       const drain = document.getElementById("drain");
       drain.style.animation = "none";
       void drain.offsetWidth;
-      drain.style.animation = "";
+      drain.style.animation = auto > 0 ? "drain " + auto + "s linear forwards" : "none";
+    };
+
+    // ---------------- 轻量提示条（4.4） ----------------
+
+    window.agentbellShowBar = function (reminder) {
+      if (!reminder) return;
+      mode = "bar";
+      cardEl.style.display = "none";
+      listEl.classList.add("hidden");
+      listEl.style.display = "none";
+      barEl.style.display = "flex";
+      shownId = reminder.id || "";
+      document.getElementById("bar-icon").innerHTML = ICONS[1];
+      document.getElementById("bar-agent").textContent = reminder.agent_name || "智能体";
+      document.getElementById("bar-event").textContent = reminder.event_label || "提醒";
+      const barTitle = document.getElementById("bar-title");
+      barTitle.textContent = reminder.title || "";
+      barTitle.title = reminder.title || "";
+      document.getElementById("bar-dup").textContent =
+        reminder.duplicates > 1 ? "×" + reminder.duplicates : "";
+      barEl.className = "bar surface level-1";
+      void barEl.offsetWidth;
+      barEl.classList.add("enter");
+    };
+
+    // 宿主侧的到点收起（待确认自动收起 / 轻量条滑走）：
+    // 只在当前正以单卡或细条形式展示这一条时才收；用户开着待处理列表时不打扰。
+    window.agentbellCollapse = function (id) {
+      if (mode === "card" && shownId === id) {
+        invoke("dismiss_view");
+      } else if (mode === "bar" && shownId === id) {
+        barEl.classList.remove("enter");
+        barEl.classList.add("leave");
+        setTimeout(() => {
+          // 滑出动画期间若来了新的展示（shownId 已变），不能把新内容一并收走。
+          if (mode === "bar" && shownId === id) invoke("dismiss_view");
+        }, 240);
+      }
     };
 
     window.agentbellShowList = function (items) {
@@ -410,6 +506,8 @@
       }
       mode = "list";
       cardEl.style.display = "none";
+      barEl.style.display = "none";
+      barEl.classList.remove("enter", "leave");
       listEl.style.display = "flex";
 
       const box = document.getElementById("litems");

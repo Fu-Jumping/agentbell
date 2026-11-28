@@ -1,9 +1,13 @@
 use crate::settings::Position;
-use crate::state::{AppState, Reminder};
+use crate::state::{AppState, CardKind, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+/// 轻量提示条（4.4）的逻辑尺寸：与卡片同宽，高约 44 像素的一行横条。
+const BAR_WIDTH: f64 = 380.0;
+const BAR_HEIGHT: f64 = 44.0;
 
 // ---------------- 单实例 ----------------
 
@@ -178,6 +182,16 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
 }
 
 pub fn show_reminder(state: &AppState, reminder: &Reminder) {
+    show_reminder_in(state, reminder, false);
+}
+
+/// 显式查看（托盘/命令行「显示最后一条」）：无论设置选了哪种提示形式都用
+/// 完整卡片——用户点了就是要看全，几秒的细条不够细读，也不带倒计时。
+pub fn show_reminder_full(state: &AppState, reminder: &Reminder) {
+    show_reminder_in(state, reminder, true);
+}
+
+fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
     let Some(app) = state.app.get() else {
         crate::pipe::log("show_reminder: no app handle");
         return;
@@ -188,17 +202,49 @@ pub fn show_reminder(state: &AppState, reminder: &Reminder) {
     };
 
     let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
+
+    // 普通级别（已完成/普通通报）可配置成屏幕底边的轻量提示条（4.4）：
+    // 一行「助手名 + 事件 + 标题」，几秒后自动滑走；待确认与出错仍走完整卡片。
+    if !force_card && state.uses_light_bar(reminder) {
+        let _ = window.eval(&format!(
+            "window.agentbellShowBar && window.agentbellShowBar({payload});"
+        ));
+        anchor_card(state, &window, BAR_WIDTH, BAR_HEIGHT, CardKind::Bar);
+        state.arm_bar_autohide(&reminder.id);
+        return;
+    }
+
+    // 完整卡片。展示时把「多少秒后自动收起」一并带给界面（0 = 不收起），
+    // 卡片底部的倒计时细条据此对齐真实的收起时刻；显式查看时不收起也不倒计时。
+    let auto = if force_card {
+        0
+    } else {
+        state.auto_hide_secs_for(reminder)
+    };
+    let opts = serde_json::json!({ "autoHideSecs": auto }).to_string();
     let _ = window.eval(&format!(
-        "window.agentbellShow && window.agentbellShow({payload});"
+        "window.agentbellShow && window.agentbellShow({payload}, {opts});"
     ));
 
-    anchor_card(state, &window, 380.0, 178.0);
+    anchor_card(state, &window, 380.0, 178.0, CardKind::Card);
 }
 
-/// 按当前设置位置摆放卡片，并记住这次用的尺寸（换位置时按它重新摆放）。
-fn anchor_card(state: &AppState, window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+/// 按展示形态摆放卡片窗口，并记住这次用的尺寸与形态（换位置时按它重新安放）：
+/// 完整卡片按用户设置的位置；轻量提示条固定贴屏幕底边居中——细条的设计就是
+/// 底边的一行通报，不随九宫格位置设置跑。
+fn anchor_card(
+    state: &AppState,
+    window: &WebviewWindow,
+    logical_w: f64,
+    logical_h: f64,
+    kind: CardKind,
+) {
     *state.card_size.lock().unwrap() = (logical_w, logical_h);
-    let pos = state.settings.lock().unwrap().position;
+    *state.card_kind.lock().unwrap() = kind;
+    let pos = match kind {
+        CardKind::Card => state.settings.lock().unwrap().position,
+        CardKind::Bar => Position::BottomCenter,
+    };
     anchor_and_show(window, logical_w, logical_h, pos);
 }
 
@@ -215,7 +261,8 @@ pub fn reanchor_card(state: &AppState) {
         return;
     }
     let (w, h) = *state.card_size.lock().unwrap();
-    anchor_card(state, &window, w, h);
+    let kind = *state.card_kind.lock().unwrap();
+    anchor_card(state, &window, w, h, kind);
 }
 
 /// 卡片此刻是否真的显示在屏幕上。卡片既可能被 Tauri 的 hide() 藏起来，
@@ -459,7 +506,7 @@ pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
     };
     if let Some(window) = app.get_webview_window("card") {
         let h = height.clamp(120.0, 460.0);
-        anchor_card(state.inner().as_ref(), &window, 380.0, h);
+        anchor_card(state.inner().as_ref(), &window, 380.0, h, CardKind::Card);
     }
 }
 

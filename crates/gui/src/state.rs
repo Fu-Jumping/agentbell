@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
-use crate::settings::{Settings, VoiceScope};
+use crate::settings::{NormalStyle, Settings, VoiceScope};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Reminder {
@@ -56,6 +56,9 @@ const REALERT_MAX_ROUNDS: u32 = 3;
 const SESSION_SEQ_TTL: Duration = Duration::from_secs(60 * 60);
 /// 会议模式时长：托盘一键开启，本次 1 小时，到点自动恢复。
 const MEETING_MODE_DURATION: Duration = Duration::from_secs(60 * 60);
+/// 轻量提示条（4.4）的停留时长：弹出一行通报后自动滑走，报告口径 4–6 秒，取中 5 秒。
+/// 与「停留时长」设置无关——细条是「路过瞥一眼」的形态，不提供常驻档。
+const BAR_LINGER: Duration = Duration::from_secs(5);
 
 /// 解析事件的发生时间，返回距今的秒数；解析不了按刚发生处理（返回 0）。
 pub fn occurred_age_secs(occurred_at: &str) -> i64 {
@@ -87,6 +90,14 @@ pub enum EventOrigin {
     StartupReplay,
 }
 
+/// 卡片窗口当前的展示形态（4.4）：完整卡片按用户设置的位置摆放；
+/// 轻量提示条固定贴屏幕底边居中。设置里换了位置时按形态重新安放。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardKind {
+    Card,
+    Bar,
+}
+
 pub struct AppState {
     pub app: OnceLock<AppHandle>,
     pub tray: OnceLock<tauri::tray::TrayIcon>,
@@ -113,6 +124,11 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     /// 卡片最近一次锚定用的逻辑尺寸（宽, 高）：设置里换位置时按它重新摆放。
     pub card_size: Mutex<(f64, f64)>,
+    /// 卡片窗口当前的展示形态（完整卡片 / 轻量提示条）：换位置时按形态重新安放。
+    pub card_kind: Mutex<CardKind>,
+    /// 轻量条滑走定时的代数：每次展示（含连发更新计数）都重挂一次，
+    /// 旧定时到点发现代数已变就自动作废，避免把刚重新展示过的细条提前收走。
+    pub bar_epoch: Mutex<u64>,
     /// 会话动态序号：`agent|session` → (序号, 最近一次动态时间)。
     /// 无人回应重呼用它判断「该会话有新动态」：序号一变就停。
     pub session_seq: Mutex<HashMap<String, (u64, Instant)>>,
@@ -136,6 +152,8 @@ impl AppState {
             tray_base_icon: OnceLock::new(),
             settings: Mutex::new(crate::settings::load()),
             card_size: Mutex::new((380.0, 178.0)),
+            card_kind: Mutex::new(CardKind::Card),
+            bar_epoch: Mutex::new(0),
             session_seq: Mutex::new(HashMap::new()),
             self_ref: OnceLock::new(),
         });
@@ -493,6 +511,83 @@ impl AppState {
         speech
     }
 
+    // ---------------- 自动收起与轻量提示条（2.1 / 2.2 / 4.4） ----------------
+
+    /// 这条提醒以轻量提示条形式展示吗（4.4）：仅普通级别（已完成/普通通报），
+    /// 且设置选了「轻量条」；待确认、出错与临时提醒永远走完整卡片。
+    pub fn uses_light_bar(&self, reminder: &Reminder) -> bool {
+        self.settings.lock().unwrap().normal_style == NormalStyle::Bar
+            && reminder.level == 1
+            && !reminder.transient
+    }
+
+    /// 这条提醒弹出后多少秒自动收起（0 = 不自动收起）：
+    /// 普通提醒与临时卡片按「停留时长」设置；待确认卡片在「待确认也自动收起」
+    /// 打开时同样按时长收起；常驻出错卡保持常驻。展示层用它与倒计时细条对齐。
+    pub fn auto_hide_secs_for(&self, reminder: &Reminder) -> u32 {
+        let s = self.settings.lock().unwrap();
+        if reminder.level == 1 || reminder.transient {
+            return s.auto_hide_secs;
+        }
+        if reminder.event == "needs_input" {
+            return if s.needs_input_auto_hide {
+                s.auto_hide_secs
+            } else {
+                0
+            };
+        }
+        0
+    }
+
+    /// 只收起当前展示的视图，不动待处理清单：
+    /// - 待确认卡片开了自动收起时用它收起卡片——提醒仍留在清单里，
+    ///   托盘角标照常计数，托盘列表随时找得回；
+    /// - 轻量提示条到点滑走也用它（通报类本就不进清单）。
+    /// 收不收由界面侧判断：当前正以单卡/细条形式展示这一条才收，
+    /// 用户正开着待处理列表时不打扰。
+    pub fn collapse(&self, id: &str, reason: &str) {
+        let is_current = self
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.id == id)
+            .unwrap_or(false);
+        if !is_current {
+            return;
+        }
+        crate::pipe::log(&format!("collapse reason={reason} id={id}"));
+        *self.current.lock().unwrap() = None;
+        if let Some(app) = self.app.get() {
+            if let Some(window) = app.get_webview_window("card") {
+                let quoted = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
+                let _ = window.eval(&format!(
+                    "window.agentbellCollapse && window.agentbellCollapse({quoted});"
+                ));
+            }
+        }
+    }
+
+    /// 轻量提示条到点自动滑走：每次展示（含连发更新计数）都重挂一次，
+    /// 滑走时刻从最后一次展示算起；期间有更新的展示（代数变化）旧定时报废。
+    pub fn arm_bar_autohide(&self, reminder_id: &str) {
+        let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let id = reminder_id.to_string();
+        let epoch = {
+            let mut epoch = self.bar_epoch.lock().unwrap();
+            *epoch += 1;
+            *epoch
+        };
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(BAR_LINGER).await;
+            if *this.bar_epoch.lock().unwrap() == epoch {
+                this.collapse(&id, "bar:slide-away");
+            }
+        });
+    }
+
     // ---------------- 托盘角标与悬停文字（4.1） ----------------
 
     /// 重画托盘：悬停文字（待处理数量、静音/暂停/会议模式的剩余时间）与角标图标
@@ -807,13 +902,23 @@ impl AppState {
             }
         }
 
-        // 普通提醒与临时提醒（工具执行失败）到期自动收起：只撤销这一条，不动其他待处理。
-        if level == 1 || reminder.transient {
+        // 到期自动收起（2.1 / 2.2）：普通提醒与临时提醒（工具执行失败）按设置的
+        // 停留时长收起（0 = 不自动收起，点掉才走）；待确认卡片在「待确认也自动收起」
+        // 打开时到点只收起卡片——提醒仍留在待处理清单里，托盘角标照常计数。
+        // 轻量条形态由展示层自己的 5 秒滑走定时负责，这里不重复挂；
+        // 免打扰「连卡片也不弹」时没展示就无所谓收起，也不挂。
+        let auto_secs = self.auto_hide_secs_for(&reminder);
+        if auto_secs > 0 && !hide_card && !self.uses_light_bar(&reminder) {
+            let collapse_only = reminder.event == "needs_input" && !reminder.transient;
             if let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) {
                 let reminder_id = reminder.id.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(8)).await;
-                    this.dismiss(&reminder_id, "auto-hide:transient");
+                    tokio::time::sleep(Duration::from_secs(auto_secs as u64)).await;
+                    if collapse_only {
+                        this.collapse(&reminder_id, "auto-hide:needs_input");
+                    } else {
+                        this.dismiss(&reminder_id, "auto-hide");
+                    }
                 });
             }
         }
@@ -936,7 +1041,8 @@ impl AppState {
     pub fn show_last(&self) {
         if let Some(reminder) = self.last.lock().unwrap().clone() {
             *self.current.lock().unwrap() = Some(reminder.clone());
-            crate::win::show_reminder(self, &reminder);
+            // 显式查看用完整卡片：用户点了就是要看全，不按「轻量条」形态展示。
+            crate::win::show_reminder_full(self, &reminder);
         }
     }
 
@@ -1918,5 +2024,143 @@ mod tests {
         let drawn99 = draw_tray_badge(&base, w, h, TrayBadge::Error, 100);
         assert_eq!(px(&drawn99, 20, 20), [255, 255, 255, 255]);
         assert_eq!(px(&drawn99, 22, 16), [239, 68, 68, 255]);
+    }
+
+    // ---------------- 停留时长与待确认自动收起（2.1 / 2.2） ----------------
+
+    /// 造一条用于展示形态判断的提醒。
+    fn make_reminder(event: &str) -> Reminder {
+        Reminder {
+            id: format!("t-{event}"),
+            agent: "workbuddy".into(),
+            agent_name: "WorkBuddy".into(),
+            event: event.into(),
+            event_label: event_label(event).to_string(),
+            level: level_for(event),
+            title: "测试标题".into(),
+            project: "测试项目".into(),
+            session_id: "t-session".into(),
+            session_short: "t-sess".into(),
+            cwd: String::new(),
+            handoff: String::new(),
+            message: String::new(),
+            occurred_at: util::now_iso(),
+            duplicates: 1,
+            transient: false,
+        }
+    }
+
+    #[test]
+    fn auto_hide_secs_follows_setting_and_reminder_kind() {
+        let (st, _audio_rx) = state();
+        let completed = make_reminder("completed");
+        let notify = make_reminder("notify");
+        let needs = make_reminder("needs_input");
+        let error = make_reminder("error");
+        let mut transient = make_reminder("notify");
+        transient.transient = true;
+
+        // 默认：普通提醒 8 秒收起；待确认与常驻出错不收起。
+        assert_eq!(st.auto_hide_secs_for(&completed), 8);
+        assert_eq!(st.auto_hide_secs_for(&notify), 8);
+        assert_eq!(st.auto_hide_secs_for(&needs), 0, "待确认默认常驻");
+        assert_eq!(st.auto_hide_secs_for(&error), 0, "常驻出错卡不自动收起");
+
+        // 换档：普通提醒跟随设置；0 表示不自动收起；临时提醒同按停留时长。
+        st.settings.lock().unwrap().auto_hide_secs = 30;
+        assert_eq!(st.auto_hide_secs_for(&completed), 30);
+        st.settings.lock().unwrap().auto_hide_secs = 0;
+        assert_eq!(st.auto_hide_secs_for(&completed), 0);
+        st.settings.lock().unwrap().auto_hide_secs = 15;
+        assert_eq!(st.auto_hide_secs_for(&transient), 15);
+
+        // 「待确认也自动收起」打开后按停留时长；出错卡仍不收起。
+        let mut s = Settings::default();
+        s.needs_input_auto_hide = true;
+        s.auto_hide_secs = 15;
+        *st.settings.lock().unwrap() = s;
+        assert_eq!(st.auto_hide_secs_for(&needs), 15);
+        assert_eq!(st.auto_hide_secs_for(&error), 0);
+    }
+
+    #[test]
+    fn collapse_hides_card_but_keeps_pending_and_tray_count() {
+        let (st, _audio_rx) = state();
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-collapse", "title_hint": "收起验收"
+            }),
+            EventOrigin::Live,
+        );
+        let rid = response["reminder_id"].as_str().unwrap().to_string();
+        assert_eq!(st.pending(), 1);
+        assert!(st.current_summary().is_object());
+
+        // 收起：卡片视图没了，但提醒仍在待处理清单里，托盘文字照常报数。
+        st.collapse(&rid, "test:collapse");
+        assert_eq!(st.pending(), 1, "收起不该清掉待处理清单");
+        assert!(st.current_summary().is_null(), "当前卡片应已收起");
+        assert!(st.tray_status_text().contains("1 条待处理"));
+
+        // 再收一次（定时器重复触发的情况）没有副作用。
+        st.collapse(&rid, "test:collapse-again");
+        assert_eq!(st.pending(), 1);
+        assert!(st.current_summary().is_null());
+    }
+
+    #[test]
+    fn collapse_ignores_other_reminders() {
+        let (st, _audio_rx) = state();
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-coll-a", "title_hint": "收起验收甲"
+            }),
+            EventOrigin::Live,
+        );
+        // 收起一个不存在的 id：当前卡片与待处理清单都不动。
+        st.collapse("no-such-id", "test:miss");
+        assert!(st.current_summary().is_object());
+        assert_eq!(st.pending(), 1);
+    }
+
+    // ---------------- 轻量提示条（4.4） ----------------
+
+    #[test]
+    fn light_bar_only_for_normal_level_with_setting_on() {
+        let (st, _audio_rx) = state();
+        let completed = make_reminder("completed");
+        let notify = make_reminder("notify");
+        let needs = make_reminder("needs_input");
+        let error = make_reminder("error");
+        let mut transient = make_reminder("notify");
+        transient.transient = true;
+
+        // 默认全部走完整卡片。
+        for r in [&completed, &notify, &needs, &error, &transient] {
+            assert!(!st.uses_light_bar(r), "默认弹完整卡片");
+        }
+
+        // 选了轻量条：普通级别走细条；待确认、出错与临时提醒仍走完整卡片。
+        st.settings.lock().unwrap().normal_style = NormalStyle::Bar;
+        assert!(st.uses_light_bar(&completed));
+        assert!(st.uses_light_bar(&notify));
+        assert!(!st.uses_light_bar(&needs), "待确认仍走完整卡片");
+        assert!(!st.uses_light_bar(&error), "出错仍走完整卡片");
+        assert!(!st.uses_light_bar(&transient), "临时提醒仍走完整卡片");
+    }
+
+    #[test]
+    fn bar_rearm_bumps_epoch_to_invalidate_old_timer() {
+        let (st, _audio_rx) = state();
+        st.arm_bar_autohide("r1");
+        let epoch_after_first = *st.bar_epoch.lock().unwrap();
+        st.arm_bar_autohide("r2");
+        assert_eq!(
+            *st.bar_epoch.lock().unwrap(),
+            epoch_after_first + 1,
+            "重新展示应使旧滑走定时报废"
+        );
     }
 }

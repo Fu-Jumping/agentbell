@@ -535,6 +535,9 @@
       barEl.style.display = "none";
       barEl.classList.remove("enter", "leave");
       histEl.style.display = "none";
+      // 摘掉弹卡/细条时留下的强制隐藏标记（.hidden 带最高优先级，
+      // 只靠下面的内联显示压不过它），否则列表永远显示不出来。
+      listEl.classList.remove("hidden");
       listEl.style.display = "flex";
 
       const box = document.getElementById("litems");

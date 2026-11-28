@@ -67,6 +67,8 @@ pub fn level_for(event: &str) -> u8 {
     match event {
         "needs_input" => 2,
         "error" => 3,
+        // 配额用量告警（1.3 第 5 条）：普通通报级别，弹卡留底、不进待处理清单。
+        "usage" => 1,
         _ => 1,
     }
 }
@@ -76,6 +78,7 @@ pub fn event_label(event: &str) -> &'static str {
         "completed" => "已完成",
         "needs_input" => "待处理",
         "error" => "异常",
+        "usage" => "用量告警",
         _ => "提醒",
     }
 }
@@ -85,6 +88,7 @@ pub fn event_speech(event: &str) -> &'static str {
         "completed" => "已完成",
         "needs_input" => "需要你确认",
         "error" => "执行出错",
+        "usage" => "配额快用完了",
         _ => "发来一条提醒",
     }
 }
@@ -140,5 +144,17 @@ mod tests {
         }
         // 没登记的标识才会落到兜底值。
         assert_eq!(agent_display_name("mybot"), "智能体");
+    }
+
+    /// 配额用量告警（1.3 第 5 条）是新提醒类型：普通级别、自己的标签与话术，
+    /// 不与「普通通报」混用。
+    #[test]
+    fn usage_event_has_own_label_and_light_level() {
+        assert_eq!(level_for("usage"), 1);
+        assert_eq!(event_label("usage"), "用量告警");
+        assert_eq!(event_speech("usage"), "配额快用完了");
+        // 既有四类不受影响。
+        assert_eq!(event_label("completed"), "已完成");
+        assert_eq!(event_label("notify"), "提醒");
     }
 }

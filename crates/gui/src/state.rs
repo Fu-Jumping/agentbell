@@ -140,6 +140,10 @@ pub struct AppState {
     /// 轮询对比用：值一变大说明用户刚回到那个对话，清掉它挂着的待处理提醒。
     /// 每轮扫描后整表重置为本次扫到的内容，不随历史无限增长。
     pub prompt_seen: Mutex<HashMap<String, String>>,
+    /// 配额用量告警（1.3 第 5 条）：各额度窗口的告警武装状态
+    /// （键见 core::usage::state_key，如 `codex|7d`）。启动时从落盘文件读回，
+    /// 保证「同一窗口期只各报一次」跨重启仍然成立；每轮评估后写回。
+    pub quota_alerts: Mutex<HashMap<String, agentbell_core::usage::WindowAlertState>>,
     /// 历史留底文件（4.6 第一步）：提醒入账时同步追加。
     /// 测试里指到临时文件，避免把测试提醒混进真实历史。
     pub history_file: Mutex<PathBuf>,
@@ -178,6 +182,9 @@ impl AppState {
             bar_epoch: Mutex::new(0),
             session_seq: Mutex::new(HashMap::new()),
             prompt_seen: Mutex::new(HashMap::new()),
+            quota_alerts: Mutex::new(
+                agentbell_core::usage::load_quota_states(&agentbell_core::usage::quota_state_path()),
+            ),
             history_file: Mutex::new(crate::history::history_file()),
             glow_epoch: Mutex::new(0),
             capsule_epoch: Mutex::new(0),
@@ -930,7 +937,7 @@ impl AppState {
         let mut event = str_field(&payload, "event").unwrap_or("notify").to_string();
         if !matches!(
             event.as_str(),
-            "completed" | "needs_input" | "error" | "notify"
+            "completed" | "needs_input" | "error" | "notify" | "usage"
         ) {
             event = "notify".into();
         }
@@ -1084,11 +1091,18 @@ impl AppState {
             .map(|s| s.to_string())
             .or_else(|| cached.as_ref().map(|h| h.cwd.clone()))
             .unwrap_or_default();
-        let project = if cwd.is_empty() {
-            "未命名项目".to_string()
-        } else {
-            util::project_name(&cwd)
-        };
+        // 项目名优先取载荷里直接给的（配额用量告警这类没有工作目录的内部提醒
+        // 自报「本机」）；没有再从工作目录取末级目录名。
+        let project = str_field(&payload, "project")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                if cwd.is_empty() {
+                    "未命名项目".to_string()
+                } else {
+                    util::project_name(&cwd)
+                }
+            });
         let title = hint
             .or_else(|| cached.as_ref().map(|h| util::title_hint(&h.title, 40)))
             .filter(|s| !s.is_empty())

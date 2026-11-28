@@ -362,6 +362,14 @@ pub struct Settings {
     /// 不出声也不再催，历史留底保留。清卡不是确认，不触发任何确认动作。
     /// 默认关。
     pub back_to_chat_clear: bool,
+    /// 配额用量告警（1.3 第 5 条）：开着时后台定时读本机 Codex 会话文件里的
+    /// 限额快照（服务端口径的真实数据，只读本机文件、不联网），额度首次跌破
+    /// 20% 与首次跌破 10% 时各弹一条「用量告警」通报卡，附重置倒计时。
+    /// 同一窗口期每档只报一次，窗口重置后重新武装。默认关。
+    pub usage_alert: bool,
+    /// 配额用量的检查间隔档（1.3 第 5 条）：固定档 5/15/30 分钟，界外的值在
+    /// 保存时回到默认 5。快照只在 Codex 工作时更新，检查得再密也不会更准。
+    pub usage_poll_mins: u32,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -434,6 +442,9 @@ impl Default for Settings {
             small_task_skip: false,
             small_task_threshold_secs: 20,
             back_to_chat_clear: false,
+            // 配额用量告警默认关（用户显式打开）；检查档取报告口径的默认 5 分钟。
+            usage_alert: false,
+            usage_poll_mins: 5,
         }
     }
 }
@@ -591,6 +602,15 @@ fn clamp_small_task_threshold_secs(secs: u32) -> u32 {
     }
 }
 
+/// 「配额用量告警」的检查间隔档只认这几档（1.3 第 5 条）：5/15/30 分钟。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 5 分钟。
+fn clamp_usage_poll_mins(mins: u32) -> u32 {
+    match mins {
+        5 | 15 | 30 => mins,
+        _ => 5,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
@@ -611,6 +631,7 @@ pub fn save_settings(
     next.presence_idle_mins = clamp_presence_idle_mins(next.presence_idle_mins);
     next.mask_timeout_mins = clamp_mask_timeout_mins(next.mask_timeout_mins);
     next.small_task_threshold_secs = clamp_small_task_threshold_secs(next.small_task_threshold_secs);
+    next.usage_poll_mins = clamp_usage_poll_mins(next.usage_poll_mins);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -1312,5 +1333,43 @@ mod tests {
             serde_json::from_str(r#"{ "position": "bottom_left", "sound": true }"#)
                 .expect("旧版设置文件应能解析");
         assert_eq!(settings.repeat_cooldown, RepeatCooldown::Off);
+    }
+
+    // ---------------- 配额用量告警（1.3 第 5 条） ----------------
+
+    #[test]
+    fn usage_alert_defaults_off_with_5_minute_poll() {
+        let settings = Settings::default();
+        assert!(!settings.usage_alert, "配额用量告警默认关");
+        assert_eq!(settings.usage_poll_mins, 5, "检查间隔默认 5 分钟");
+
+        // 旧版设置文件缺这两个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_center", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(!settings.usage_alert);
+        assert_eq!(settings.usage_poll_mins, 5);
+    }
+
+    #[test]
+    fn usage_alert_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.usage_alert = true;
+        settings.usage_poll_mins = 30;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.usage_alert);
+        assert_eq!(parsed.usage_poll_mins, 30);
+        assert!(raw.contains("usage_alert") && raw.contains("usage_poll_mins"));
+    }
+
+    #[test]
+    fn usage_poll_mins_accepts_only_known_steps() {
+        for mins in [5, 15, 30] {
+            assert_eq!(clamp_usage_poll_mins(mins), mins);
+        }
+        assert_eq!(clamp_usage_poll_mins(0), 5, "界外的值回到默认 5 分钟");
+        assert_eq!(clamp_usage_poll_mins(1), 5);
+        assert_eq!(clamp_usage_poll_mins(60), 5);
     }
 }

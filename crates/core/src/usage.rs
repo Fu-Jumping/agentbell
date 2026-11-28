@@ -1,0 +1,731 @@
+//! 配额用量告警（1.3 第 5 条）的数据源与判定逻辑。
+//!
+//! 数据源探查结论（2026-11-29，本机核实）：
+//! - Codex CLI 每轮工作结束后，会把服务端返回的限额快照原样写进本机会话文件
+//!   （`~/.codex/sessions/年/月/日/rollout-*.jsonl`）：`rate_limits.primary`
+//!   （5 小时窗）与 `rate_limits.secondary`（每周窗）各带 `used_percent`
+//!   （已用百分比）与 `resets_at`（窗口重置时刻，Unix 秒）。这是服务端口径的
+//!   真实数据，只读本机文件、全程不联网。
+//! - Claude Code 的本机会话记录只有逐条消息的 token 统计，没有配额百分比、
+//!   窗口与重置时间，本机拿不到可靠数据，本模块不做 Claude。
+//! - 竞品 mylee04/code-notify 走的是「本地 OAuth 凭证 + 官方用量接口」（需联网）；
+//!   本机凭证缺失（~/.codex/auth.json 只有 API Key、~/.claude/.credentials.json
+//!   不存在），且联网与 AgentBell「全本机不联网」的定位冲突，故不采用。
+//!
+//! 快照只在 Codex 会话活动时更新：窗口过期（resets_at 已过去）时按「已重置、
+//! 剩余满额」处理，等 Codex 下次工作写入新快照再评估，绝不拿过期数字报低额度。
+
+use chrono::TimeZone;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+
+/// 提醒事件里的新类型名：配额用量告警（普通级别通报）。
+pub const EVENT_USAGE: &str = "usage";
+
+/// 告警档位：额度剩余首次跌破 20%，或首次跌破 10%。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaTier {
+    Twenty,
+    Ten,
+}
+
+impl QuotaTier {
+    /// 卡片标题里的档位描述。
+    pub fn threshold_label(self) -> &'static str {
+        match self {
+            Self::Twenty => "不足 20%",
+            Self::Ten => "不足 10%",
+        }
+    }
+}
+
+/// 一个配额窗口的最新快照（来自 Codex 会话文件里服务端返回的数字）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuotaWindow {
+    /// 窗口短名："5h"（主窗）/"7d"（每周窗）。
+    pub label: &'static str,
+    /// 窗口长度（分钟）：300 = 5 小时，10080 = 7 天。
+    pub window_minutes: u32,
+    /// 服务端报的已用百分比（0–100，可为小数）。
+    pub used_percent: f64,
+    /// 窗口重置时刻（Unix 秒）。
+    pub resets_at: i64,
+}
+
+/// 一次扫描得到的完整额度快照。
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuotaSnapshot {
+    /// 助手标识（当前只有 "codex" 有可靠本机数据源）。
+    pub agent: &'static str,
+    /// 有效的窗口列表（主窗与每周窗，缺失的窗口不在内）。
+    pub windows: Vec<QuotaWindow>,
+    /// 快照事件的时间戳（ISO 8601，取自已读到的最新一条）。
+    pub observed_at: String,
+}
+
+/// 一个窗口的告警武装状态：本窗口期内 20%/10% 两档是否已经报过。
+/// 窗口重置（resets_at 变化）后自动重新武装。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowAlertState {
+    /// 上次评估时看到的窗口重置时刻；与最新快照不同即视为新窗口。
+    pub last_resets_at: i64,
+    /// 剩余跌破 20% 的提醒已发过。
+    pub fired_20: bool,
+    /// 剩余跌破 10% 的提醒已发过。
+    pub fired_10: bool,
+}
+
+/// 窗口剩余额度百分比（0–100）：100 减去已用并收边；
+/// 窗口已过期（重置时刻已过去）按已重置处理，返回满额 100，
+/// 由下一次真实快照给出新窗口的实际用量。
+pub fn remaining_percent(window: &QuotaWindow, now_unix: i64) -> u32 {
+    if window.resets_at <= now_unix {
+        return 100;
+    }
+    (100.0 - window.used_percent).round().clamp(0.0, 100.0) as u32
+}
+
+/// 评估一个窗口的告警触发。同一窗口期内每档只报一次：
+/// - 剩余 ≥ 20%：不触发；
+/// - 20% > 剩余 ≥ 10%：首次报「不足 20%」档；
+/// - 剩余 < 10%：首次报「不足 10%」档（若此前 20% 档还没报过就一并视为已报，
+///   避免一次大跌先报 20% 再紧跟着报 10% 连弹两条）；
+/// - 快照的重置时刻与上次不同（窗口已轮换）→ 两档全部重新武装。
+pub fn evaluate_window(
+    state: &mut WindowAlertState,
+    remaining: u32,
+    resets_at: i64,
+) -> Option<QuotaTier> {
+    if state.last_resets_at != resets_at {
+        state.last_resets_at = resets_at;
+        state.fired_20 = false;
+        state.fired_10 = false;
+    }
+    if remaining >= 20 {
+        return None;
+    }
+    if remaining >= 10 {
+        if !state.fired_20 {
+            state.fired_20 = true;
+            return Some(QuotaTier::Twenty);
+        }
+        return None;
+    }
+    if !state.fired_10 {
+        state.fired_10 = true;
+        state.fired_20 = true;
+        return Some(QuotaTier::Ten);
+    }
+    None
+}
+
+/// 报告注 1 口径的重置倒计时档位：每周窗口六档（48/24/12/6/2/0.5 小时），
+/// 更短的窗口（5 小时/每日）两档（2/0.5 小时）。取「不大于剩余时长的最大档」，
+/// 只少报不多报；低于最小档如实说「不足 30 分钟」；剩余时长已为零或负数
+/// （重置时刻已过去）返回「已过重置时刻」，调用方按窗口已重置处理。
+pub fn reset_countdown_label(window_minutes: u32, remaining_secs: i64) -> String {
+    const WEEKLY_TIERS: [f64; 6] = [48.0, 24.0, 12.0, 6.0, 2.0, 0.5];
+    const SHORT_TIERS: [f64; 2] = [2.0, 0.5];
+    if remaining_secs <= 0 {
+        return "已过重置时刻".into();
+    }
+    let hours = remaining_secs as f64 / 3600.0;
+    if hours < 0.5 {
+        return "不足 30 分钟".into();
+    }
+    let tiers: &[f64] = if window_minutes >= 7 * 24 * 60 {
+        &WEEKLY_TIERS
+    } else {
+        &SHORT_TIERS
+    };
+    for tier in tiers {
+        if hours >= *tier {
+            return if *tier < 1.0 {
+                "约 30 分钟".into()
+            } else {
+                format!("约 {} 小时", format_tier_hours(*tier))
+            };
+        }
+    }
+    "不足 30 分钟".into()
+}
+
+/// 档位小时数的展示（去掉多余的小数点：2.0 → 2）。
+fn format_tier_hours(tier: f64) -> String {
+    if tier.fract() == 0.0 {
+        format!("{}", tier as i64)
+    } else {
+        format!("{tier}")
+    }
+}
+
+/// 窗口的人类称呼：7 天窗叫「每周额度」，1 天窗叫「每日额度」，
+/// 其余按小时数称呼（Codex 的 5 小时主窗即「5 小时额度」）。
+pub fn window_display_name(window_minutes: u32) -> String {
+    if window_minutes >= 7 * 24 * 60 {
+        "每周额度".into()
+    } else if window_minutes >= 24 * 60 {
+        "每日额度".into()
+    } else {
+        let hours = (window_minutes as f64 / 60.0).round() as i64;
+        format!("{hours} 小时额度")
+    }
+}
+
+/// 组装一条用量告警的标题与正文。
+/// 正文按注 1 档位口径给出倒计时（如「约 48 小时后重置」），并在括号里带上
+/// 精确的重置时刻（本机快照里有真实时间，如实展示）；末尾注明数据出处。
+/// 窗口已过重置时刻时不拼倒计时（这种情况不会触发告警，兜住只为文案自洽）。
+pub fn quota_alert_text(
+    agent_display: &str,
+    window: &QuotaWindow,
+    tier: QuotaTier,
+    remaining: u32,
+    now_unix: i64,
+) -> (String, String) {
+    let title = format!("{agent_display} {}", window_display_name(window.window_minutes));
+    let title = format!("{title}{}", tier.threshold_label());
+    let mut message = format!(
+        "{}剩余约 {}%",
+        window_display_name(window.window_minutes),
+        remaining
+    );
+    if window.resets_at > now_unix {
+        let countdown = reset_countdown_label(window.window_minutes, window.resets_at - now_unix);
+        message.push_str(&format!("，{countdown}后重置"));
+        if let Some(t) = chrono::Local.timestamp_opt(window.resets_at, 0).single() {
+            message.push_str(&format!("（{}）", t.format("%m-%d %H:%M")));
+        }
+    } else {
+        message.push_str("（窗口已重置，等待新数据）");
+    }
+    message.push_str(&format!(
+        "。数据取自 {agent_display} 写在本机的会话记录，仅供参考。"
+    ));
+    (title, message)
+}
+
+/// 组装一条可直接交给后台入账的提醒事件数据（与 CLI/MCP 同一份载荷形态）。
+pub fn quota_event_payload(
+    agent: &str,
+    window: &QuotaWindow,
+    tier: QuotaTier,
+    remaining: u32,
+    now_unix: i64,
+) -> Value {
+    let (title, message) = quota_alert_text(crate::event::agent_display_name(agent), window, tier, remaining, now_unix);
+    serde_json::json!({
+        "v": crate::event::PROTOCOL_VERSION,
+        "kind": "event",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "source": "agentbell",
+        "agent": agent,
+        "event": EVENT_USAGE,
+        // adhoc- 前缀让落点解析明确知道这是自造会话、不做深链跳转。
+        "session_id": format!("adhoc-quota-{agent}-{}", window.label),
+        "title_hint": title,
+        "project": "本机",
+        "message": message,
+        "occurred_at": crate::util::now_iso(),
+    })
+}
+
+// ---------------- 告警状态的落盘 ----------------
+
+/// 告警武装状态的落盘位置：数据目录下的 quota-state.json。
+/// 落盘是为了「同一窗口期只各报一次」跨重启仍然成立——不落盘的话，
+/// 每次重启后首轮扫描都会把还在低额度的窗口再报一遍。
+pub fn quota_state_path() -> PathBuf {
+    crate::paths::data_dir().join("quota-state.json")
+}
+
+/// 读取落盘的武装状态；文件不存在或损坏时返回空表，绝不影响启动。
+pub fn load_quota_states(path: &Path) -> HashMap<String, WindowAlertState> {
+    let Ok(raw) = std::fs::read(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_slice(&raw).unwrap_or_default()
+}
+
+/// 落盘武装状态；写失败静默（最坏情况是重启后多报一次，不影响功能）。
+pub fn save_quota_states(path: &Path, states: &HashMap<String, WindowAlertState>) {
+    if let Ok(json) = serde_json::to_vec_pretty(states) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// 武装状态表里的键：`{助手}|{窗口短名}`，如 `codex|7d`。
+pub fn state_key(agent: &str, label: &str) -> String {
+    format!("{agent}|{label}")
+}
+
+// ---------------- Codex 会话目录与本机扫描 ----------------
+
+/// Codex 的会话文件目录：优先 CODEX_HOME 环境变量，其次用户主目录下的 .codex/sessions。
+/// 目录不存在返回 None（没装 Codex 就没有用量告警）。
+pub fn codex_sessions_dir() -> Option<PathBuf> {
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::paths::home_dir().map(|home| home.join(".codex")))?;
+    let dir = codex_home.join("sessions");
+    dir.is_dir().then_some(dir)
+}
+
+/// 只回看最近几天的会话文件：5 小时窗一天至少轮换几轮，每周窗的过期快照
+/// 本来就会按「已重置」处理，更早的文件扫了也不会改变结论，还拖慢扫描。
+const RECENT_DAY_DIRS: usize = 3;
+
+/// 扫描 Codex 会话文件，取「最近一条有效限额快照」。
+/// 会话文件是逐行追加的 JSON（每行一个事件），只在含 `"rate_limits"` 的行上
+/// 尝试解析；窗口字段为空（会话刚开、还没拿到限额）的行跳过。
+/// 多文件并行会话时取事件时间戳最新的那份（时间戳解析不了退回文件修改时间）。
+/// 快照里可能带有已过期的窗口（Codex 久未使用），是否过期由调用方拿当前时刻
+/// 用 [`remaining_percent`] 判断，本函数不代劳。
+pub fn scan_codex_quota(sessions_dir: &Path) -> Option<QuotaSnapshot> {
+    let mut best: Option<(i64, QuotaSnapshot)> = None;
+    for file in recent_rollout_files(sessions_dir) {
+        let mtime_fallback = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Some((ts, windows, observed_at)) = latest_snapshot_in_file(&file, mtime_fallback) {
+            if best.as_ref().map(|(best_ts, _)| ts > *best_ts).unwrap_or(true) {
+                best = Some((
+                    ts,
+                    QuotaSnapshot {
+                        agent: "codex",
+                        windows,
+                        observed_at,
+                    },
+                ));
+            }
+        }
+    }
+    best.map(|(_, snapshot)| snapshot)
+}
+
+/// 列出最近几天的会话文件：sessions/年/月/日/rollout-*.jsonl，
+/// 年月日目录按名字倒序取最近的几天，目录内的文件全收（同一目录可能有多个并行会话）。
+fn recent_rollout_files(sessions_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(years) = std::fs::read_dir(sessions_dir) else {
+        return out;
+    };
+    let mut year_names: Vec<String> = years
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .filter(|name| name.len() == 4 && name.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    year_names.sort_unstable_by(|a, b| b.cmp(a));
+    for year in year_names.into_iter().take(RECENT_DAY_DIRS) {
+        let Ok(months) = std::fs::read_dir(sessions_dir.join(&year)) else {
+            continue;
+        };
+        let mut month_names: Vec<String> = months
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()))
+            .collect();
+        month_names.sort_unstable_by(|a, b| b.cmp(a));
+        for month in month_names {
+            let Ok(days) = std::fs::read_dir(sessions_dir.join(&year).join(&month)) else {
+                continue;
+            };
+            let mut day_names: Vec<String> = days
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().to_str().map(String::from))
+                .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()))
+                .collect();
+            day_names.sort_unstable_by(|a, b| b.cmp(a));
+            for day in day_names.into_iter().take(RECENT_DAY_DIRS) {
+                let Ok(files) = std::fs::read_dir(sessions_dir.join(&year).join(&month).join(&day))
+                else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let path = file.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 从单个会话文件里取「最后一条含有效窗口的限额快照」。
+/// 返回 (事件时间戳的 Unix 秒, 窗口列表, ISO 时间戳)；没有有效快照返回 None。
+fn latest_snapshot_in_file(
+    path: &Path,
+    mtime_fallback: i64,
+) -> Option<(i64, Vec<QuotaWindow>, String)> {
+    let file = std::fs::File::open(path).ok()?;
+    let reader = std::io::BufReader::new(file);
+    let mut best: Option<(i64, Vec<QuotaWindow>, String)> = None;
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        // 先做廉价的子串过滤再解析：会话文件里绝大多数行与限额无关。
+        if !line.contains("\"rate_limits\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(windows) = parse_rate_limits(&value) else {
+            continue;
+        };
+        let (ts, iso) = event_timestamp(&value, mtime_fallback);
+        best = Some((ts, windows, iso));
+    }
+    best
+}
+
+/// 解析一行事件里的限额窗口：rate_limits.primary（5 小时窗）与
+/// .secondary（每周窗）。两个字段都是 null 或缺数字时返回 None。
+fn parse_rate_limits(value: &Value) -> Option<Vec<QuotaWindow>> {
+    let limits = value.get("payload")?.get("rate_limits")?;
+    let mut out = Vec::new();
+    for (label, key, minutes) in [("5h", "primary", 300u32), ("7d", "secondary", 7 * 24 * 60)] {
+        let Some(item) = limits.get(key) else {
+            continue;
+        };
+        let used = item.get("used_percent").and_then(Value::as_f64);
+        let resets = item.get("resets_at").and_then(Value::as_i64);
+        if let (Some(used), Some(resets)) = (used, resets) {
+            // 服务端偶发超 100 或负数，收边到 0–100。
+            let used = used.clamp(0.0, 100.0);
+            // 窗口长度以服务端字段为准，缺省按档位惯例补上。
+            let minutes = item
+                .get("window_minutes")
+                .and_then(Value::as_u64)
+                .map(|m| u32::try_from(m).unwrap_or(minutes))
+                .unwrap_or(minutes);
+            out.push(QuotaWindow {
+                label,
+                window_minutes: minutes,
+                used_percent: used,
+                resets_at: resets,
+            });
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 事件的发生时间：ISO 时间戳解析成 Unix 秒；解析不了退回文件修改时间。
+fn event_timestamp(value: &Value, fallback_unix: i64) -> (i64, String) {
+    let raw = value
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(at) => (at.timestamp(), raw.to_string()),
+        Err(_) => (fallback_unix, String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    const NOW: i64 = 1_800_000_000; // 2027-01-15 前后的固定「当前时刻」
+
+    /// 在临时目录写一份会话文件（每行一个 JSON 事件）。
+    fn write_rollout(dir: &Path, name: &str, lines: &[String]) -> PathBuf {
+        let day = dir.join("2026").join("11").join("28");
+        std::fs::create_dir_all(&day).unwrap();
+        let path = day.join(name);
+        let mut file = std::fs::File::create(&path).unwrap();
+        for line in lines {
+            writeln!(file, "{line}").unwrap();
+        }
+        path
+    }
+
+    fn rate_limit_line(ts: &str, primary_used: f64, secondary_used: f64, resets: i64) -> String {
+        format!(
+            r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"limit_id":"codex","primary":{{"used_percent":{primary_used},"window_minutes":300,"resets_at":{resets}}},"secondary":{{"used_percent":{secondary_used},"window_minutes":10080,"resets_at":{}}}}}}}}}"#,
+            resets + 1000
+        )
+    }
+
+    fn null_rate_limit_line(ts: &str) -> String {
+        format!(
+            r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":null,"secondary":null}}}}}}"#
+        )
+    }
+
+    fn noise_line() -> String {
+        r#"{"timestamp":"2026-11-28T10:00:00.000Z","type":"event_msg","payload":{"type":"user_message"}}"#.into()
+    }
+
+    #[test]
+    fn scan_picks_latest_snapshot_and_skips_null_and_noise_lines() {
+        let dir = std::env::temp_dir().join(format!("agentbell-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let resets = NOW + 3600;
+        write_rollout(
+            &dir,
+            "rollout-a.jsonl",
+            &[
+                noise_line(),
+                rate_limit_line("2026-11-28T10:00:00.000Z", 40.0, 10.0, resets),
+                null_rate_limit_line("2026-11-28T10:05:00.000Z"),
+                rate_limit_line("2026-11-28T10:10:00.000Z", 62.0, 12.5, resets),
+                null_rate_limit_line("2026-11-28T10:15:00.000Z"),
+            ],
+        );
+
+        let snapshot = scan_codex_quota(&dir).expect("应能扫到有效快照");
+        assert_eq!(snapshot.agent, "codex");
+        assert_eq!(snapshot.observed_at, "2026-11-28T10:10:00.000Z");
+        assert_eq!(snapshot.windows.len(), 2);
+        let primary = snapshot.windows.iter().find(|w| w.label == "5h").unwrap();
+        assert_eq!(primary.used_percent, 62.0);
+        assert_eq!(primary.window_minutes, 300);
+        assert_eq!(primary.resets_at, resets);
+        let weekly = snapshot.windows.iter().find(|w| w.label == "7d").unwrap();
+        assert_eq!(weekly.window_minutes, 7 * 24 * 60);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_prefers_newest_file_by_event_timestamp() {
+        let dir = std::env::temp_dir().join(format!("agentbell-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let resets = NOW + 3600;
+        // 旧文件：更早的快照。
+        write_rollout(
+            &dir,
+            "rollout-old.jsonl",
+            &[rate_limit_line("2026-11-26T09:00:00.000Z", 42.0, 7.0, resets)],
+        );
+        // 新文件：只有 null 窗口的行为主，末尾一条有效快照时间更晚。
+        write_rollout(
+            &dir,
+            "rollout-new.jsonl",
+            &[
+                null_rate_limit_line("2026-11-28T12:00:00.000Z"),
+                rate_limit_line("2026-11-28T12:30:00.000Z", 5.0, 90.0, resets),
+            ],
+        );
+
+        let snapshot = scan_codex_quota(&dir).expect("应取时间戳最新的文件");
+        assert_eq!(snapshot.windows[0].used_percent, 5.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_returns_none_without_valid_snapshots() {
+        let dir = std::env::temp_dir().join(format!("agentbell-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_rollout(&dir, "rollout-empty.jsonl", &[noise_line(), null_rate_limit_line("2026-11-28T10:00:00.000Z")]);
+        assert!(scan_codex_quota(&dir).is_none());
+        assert!(scan_codex_quota(&dir.join("不存在")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remaining_percent_subtracts_used_and_expires_old_windows() {
+        let window = QuotaWindow {
+            label: "7d",
+            window_minutes: 7 * 24 * 60,
+            used_percent: 93.4,
+            resets_at: NOW + 100,
+        };
+        assert_eq!(remaining_percent(&window, NOW), 7, "100-93.4 四舍五入到 7");
+        // 窗口已过期：按已重置处理，视为满额。
+        assert_eq!(remaining_percent(&window, NOW + 200), 100);
+        // 超额与负数都收边。
+        let mut over = window.clone();
+        over.used_percent = 120.0;
+        assert_eq!(remaining_percent(&over, NOW), 0);
+        over.used_percent = -5.0;
+        assert_eq!(remaining_percent(&over, NOW), 100);
+    }
+
+    // ---------------- 阈值触发与重新武装 ----------------
+
+    fn fresh_state() -> WindowAlertState {
+        WindowAlertState {
+            last_resets_at: 0,
+            fired_20: false,
+            fired_10: false,
+        }
+    }
+
+    #[test]
+    fn thresholds_fire_once_per_window_in_order() {
+        let resets = NOW + 3600;
+        let mut state = fresh_state();
+        // 满额不触发。
+        assert_eq!(evaluate_window(&mut state, 95, resets), None);
+        // 首次跌破 20% 报 20 档；同窗口再报不了第二次。
+        assert_eq!(evaluate_window(&mut state, 19, resets), Some(QuotaTier::Twenty));
+        assert_eq!(evaluate_window(&mut state, 18, resets), None);
+        // 继续跌破 10% 报 10 档，同样只报一次。
+        assert_eq!(evaluate_window(&mut state, 9, resets), Some(QuotaTier::Ten));
+        assert_eq!(evaluate_window(&mut state, 3, resets), None);
+    }
+
+    #[test]
+    fn one_shot_drop_fires_only_lower_tier() {
+        let resets = NOW + 3600;
+        let mut state = fresh_state();
+        // 一次从 30% 掉到 5%：直接报更低的 10% 档，20% 档一并视为已报，不连弹两条。
+        assert_eq!(evaluate_window(&mut state, 5, resets), Some(QuotaTier::Ten));
+        assert!(state.fired_20 && state.fired_10);
+        assert_eq!(evaluate_window(&mut state, 4, resets), None);
+    }
+
+    #[test]
+    fn window_reset_rearms_both_tiers() {
+        let old_resets = NOW + 3600;
+        let new_resets = NOW + 7 * 24 * 3600;
+        let mut state = fresh_state();
+        assert_eq!(evaluate_window(&mut state, 15, old_resets), Some(QuotaTier::Twenty));
+        assert_eq!(evaluate_window(&mut state, 15, old_resets), None, "同窗口不重复报");
+        // 窗口重置（重置时刻变了）→ 重新武装；新窗口额度再次跌破 20% 照常报。
+        assert_eq!(evaluate_window(&mut state, 12, new_resets), Some(QuotaTier::Twenty));
+        assert_eq!(evaluate_window(&mut state, 12, new_resets), None);
+        // 过期窗口按满额处理：不触发。
+        assert_eq!(evaluate_window(&mut state, remaining_percent(&QuotaWindow {
+            label: "5h",
+            window_minutes: 300,
+            used_percent: 99.0,
+            resets_at: new_resets,
+        }, NOW + 8 * 24 * 3600), new_resets), None);
+    }
+
+    #[test]
+    fn rebound_above_threshold_does_not_refire() {
+        let resets = NOW + 3600;
+        let mut state = fresh_state();
+        assert_eq!(evaluate_window(&mut state, 15, resets), Some(QuotaTier::Twenty));
+        // 剩余回升越过阈值（理论情形）后再次跌破：同窗口期内不再报。
+        assert_eq!(evaluate_window(&mut state, 60, resets), None);
+        assert_eq!(evaluate_window(&mut state, 15, resets), None);
+    }
+
+    // ---------------- 重置倒计时档位（报告注 1 口径） ----------------
+
+    #[test]
+    fn weekly_window_uses_six_tiers() {
+        let weekly = 7 * 24 * 60;
+        let cases: [(i64, &str); 7] = [
+            (100 * 3600, "约 48 小时"),
+            (47 * 3600, "约 24 小时"),
+            (23 * 3600, "约 12 小时"),
+            (11 * 3600, "约 6 小时"),
+            (5 * 3600, "约 2 小时"),
+            (90 * 60, "约 30 分钟"),
+            (20 * 60, "不足 30 分钟"),
+        ];
+        for (remaining, want) in cases {
+            assert_eq!(reset_countdown_label(weekly, remaining), want, "剩余 {remaining} 秒");
+        }
+    }
+
+    #[test]
+    fn short_window_uses_two_tiers() {
+        let short = 300;
+        assert_eq!(reset_countdown_label(short, 3 * 3600), "约 2 小时");
+        assert_eq!(reset_countdown_label(short, 2 * 3600), "约 2 小时");
+        assert_eq!(reset_countdown_label(short, 60 * 60), "约 30 分钟", "1 小时不足 2 小时档，落到 30 分钟档");
+        assert_eq!(reset_countdown_label(short, 10 * 60), "不足 30 分钟");
+        // 过期（剩余归零或为负）如实说已过重置时刻。
+        assert_eq!(reset_countdown_label(short, 0), "已过重置时刻");
+        assert_eq!(reset_countdown_label(short, -60), "已过重置时刻");
+    }
+
+    #[test]
+    fn window_display_name_matches_report_wording() {
+        assert_eq!(window_display_name(10080), "每周额度");
+        assert_eq!(window_display_name(1440), "每日额度");
+        assert_eq!(window_display_name(300), "5 小时额度");
+    }
+
+    // ---------------- 告警文案与事件载荷 ----------------
+
+    #[test]
+    fn quota_alert_text_carries_tier_countdown_and_source() {
+        let window = QuotaWindow {
+            label: "7d",
+            window_minutes: 10080,
+            used_percent: 93.0,
+            resets_at: NOW + 48 * 3600,
+        };
+        let (title, message) = quota_alert_text("Codex", &window, QuotaTier::Twenty, 7, NOW);
+        assert_eq!(title, "Codex 每周额度不足 20%");
+        assert!(message.contains("剩余约 7%"), "{message}");
+        assert!(message.contains("约 48 小时后重置"), "{message}");
+        assert!(message.contains("数据取自 Codex"), "{message}");
+        let (title, _) = quota_alert_text("Codex", &window, QuotaTier::Ten, 7, NOW);
+        assert_eq!(title, "Codex 每周额度不足 10%");
+    }
+
+    #[test]
+    fn quota_event_payload_is_a_standard_event() {
+        let window = QuotaWindow {
+            label: "5h",
+            window_minutes: 300,
+            used_percent: 85.0,
+            resets_at: NOW + 3600,
+        };
+        let payload = quota_event_payload("codex", &window, QuotaTier::Twenty, 15, NOW);
+        assert_eq!(payload["event"], "usage");
+        assert_eq!(payload["agent"], "codex");
+        assert_eq!(payload["source"], "agentbell");
+        assert_eq!(payload["project"], "本机");
+        let session = payload["session_id"].as_str().unwrap();
+        assert!(session.starts_with("adhoc-quota-codex-5h"), "{session}");
+        assert_eq!(agentbell_level_for_usage(), 1);
+    }
+
+    fn agentbell_level_for_usage() -> u8 {
+        crate::event::level_for(crate::usage::EVENT_USAGE)
+    }
+
+    // ---------------- 武装状态的落盘 ----------------
+
+    #[test]
+    fn quota_states_roundtrip_through_disk() {
+        let dir = std::env::temp_dir().join(format!("agentbell-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("quota-state.json");
+        let mut states: HashMap<String, WindowAlertState> = HashMap::new();
+        states.insert(
+            state_key("codex", "7d"),
+            WindowAlertState {
+                last_resets_at: 123,
+                fired_20: true,
+                fired_10: false,
+            },
+        );
+        save_quota_states(&path, &states);
+        let loaded = load_quota_states(&path);
+        assert_eq!(loaded.get("codex|7d"), states.get("codex|7d"));
+        // 文件缺失 / 损坏 → 空表。
+        assert!(load_quota_states(&dir.join("没有.json")).is_empty());
+        std::fs::write(&path, "不是 JSON").unwrap();
+        assert!(load_quota_states(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

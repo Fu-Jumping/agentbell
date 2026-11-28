@@ -1,5 +1,6 @@
 use agentbell_core::event::{agent_display_name, Event};
-use agentbell_core::{ipc, mapping, paths, session, util};
+use agentbell_core::{ipc, mapping, paths, session, usage, util};
+use chrono::TimeZone;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::Read;
@@ -80,6 +81,12 @@ enum Cmd {
     },
     /// 查询后台状态
     Status,
+    /// 查询本机 Codex 额度快照（配额用量告警的数据源，只读不联网）
+    Usage {
+        /// 以 JSON 输出完整快照
+        #[arg(long)]
+        json: bool,
+    },
     /// 确认全部提醒并收起卡片
     Ack,
     /// 打开待处理提醒列表视图
@@ -213,6 +220,42 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        Cmd::Usage { json: as_json } => {
+            let Some(dir) = agentbell_core::usage::codex_sessions_dir() else {
+                eprintln!("未找到 Codex 会话目录（未安装 Codex 或目录被移走）");
+                std::process::exit(1);
+            };
+            let now = chrono::Utc::now().timestamp();
+            match agentbell_core::usage::scan_codex_quota(&dir) {
+                Some(snapshot) if !as_json => print_usage_summary(&snapshot, now),
+                Some(snapshot) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "agent": snapshot.agent,
+                            "observed_at": snapshot.observed_at,
+                            "windows": snapshot.windows.iter().map(|w| serde_json::json!({
+                                "label": w.label,
+                                "window_minutes": w.window_minutes,
+                                "used_percent": w.used_percent,
+                                "remaining_percent": agentbell_core::usage::remaining_percent(w, now),
+                                "resets_at": w.resets_at,
+                                "resets_at_iso": chrono::Local
+                                    .timestamp_opt(w.resets_at, 0)
+                                    .single()
+                                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+                                    .unwrap_or_default(),
+                            })).collect::<Vec<_>>(),
+                        }))
+                        .unwrap_or_default()
+                    );
+                }
+                None => {
+                    eprintln!("最近的 Codex 会话文件里没有可用的额度快照（可能久未使用或由 API Key 登录）");
+                    std::process::exit(1);
+                }
+            }
+        }
     }
 }
 
@@ -221,6 +264,43 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .expect("tokio runtime")
+}
+
+/// 「usage」子命令的人类可读输出：每个窗口一行已用/剩余/倒计时/重置时刻。
+fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
+    // 快照时间转成本地时间展示（会话文件里存的是带时区的 UTC 时刻）。
+    let observed = chrono::DateTime::parse_from_rfc3339(&snapshot.observed_at)
+        .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+        .unwrap_or_else(|_| snapshot.observed_at.clone());
+    let observed = if observed.is_empty() {
+        "快照时间未知".to_string()
+    } else {
+        format!("快照时间 {observed}")
+    };
+    println!("Codex 额度快照（取自本机会话记录，{observed}）");
+    for window in &snapshot.windows {
+        let remaining = usage::remaining_percent(window, now_unix);
+        let exact = chrono::Local
+            .timestamp_opt(window.resets_at, 0)
+            .single()
+            .map(|t| t.format("%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        // 窗口已过重置时刻的快照只反映上一轮窗口，如实标注已重置。
+        let reset_text = if window.resets_at > now_unix {
+            let countdown =
+                usage::reset_countdown_label(window.window_minutes, window.resets_at - now_unix);
+            format!("{countdown}后重置（{exact}）")
+        } else {
+            format!("窗口已重置（{exact}），等待新数据")
+        };
+        println!(
+            "  {}：已用 {:.0}%（剩 {}%）· {}",
+            usage::window_display_name(window.window_minutes),
+            window.used_percent,
+            remaining,
+            reset_text
+        );
+    }
 }
 
 fn run_hook(agent: &str, event: &str, dump_stdin: bool) {

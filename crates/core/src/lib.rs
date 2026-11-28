@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod mapping;
 pub mod paths;
 pub mod session;
+pub mod usage;
 pub mod util;
 
 pub const VERSION: &str = "0.1.0";

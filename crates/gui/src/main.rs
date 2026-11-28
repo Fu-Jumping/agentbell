@@ -4,6 +4,7 @@ mod audio;
 mod history;
 mod indicators;
 mod pipe;
+mod quota;
 mod settings;
 mod sound;
 mod state;
@@ -71,6 +72,9 @@ fn main() {
             // 回到对话自动清卡（1.3 第 3 条）：开着时轮询会话线索目录，
             // 用户在某个对话发出新指令后几秒内清掉它的待处理卡片。
             AppState::spawn_back_to_chat_watcher(&state);
+            // 配额用量告警（1.3 第 5 条）：开着时定时读本机 Codex 会话文件里的
+            // 限额快照，额度跌破两成、一成时各发一条用量告警。
+            quota::spawn_usage_watcher(&state);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -119,7 +123,7 @@ fn replay_level(payload: &serde_json::Value) -> u8 {
         .unwrap_or("notify");
     let event = if matches!(
         raw_event,
-        "completed" | "needs_input" | "error" | "notify"
+        "completed" | "needs_input" | "error" | "notify" | "usage"
     ) {
         raw_event
     } else {

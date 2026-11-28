@@ -462,6 +462,24 @@ pub fn preview_sound(state: tauri::State<'_, Arc<AppState>>, path: Option<String
     state.preview_sound(path);
 }
 
+/// 设置页「试念一句」：按界面当前选的嗓音、语速与音量念一句示例（3.9）。
+/// 参数由界面直接带上，不等保存落盘，点了立刻能听到效果。
+#[tauri::command]
+pub fn preview_voice(
+    state: tauri::State<'_, Arc<AppState>>,
+    voice: Option<String>,
+    rate: i32,
+    volume: u8,
+) {
+    state.preview_voice(voice, rate, volume);
+}
+
+/// 设置页「打开历史记录」：与托盘菜单的「历史提醒」走同一入口（4.6 第一步）。
+#[tauri::command]
+pub fn open_history_view(state: tauri::State<'_, Arc<AppState>>) {
+    state.open_history();
+}
+
 /// 设置页「嗓音」下拉的数据：本机已装的中文朗读人声。
 /// 朗读接口在本机枚举，全程不联网；枚举失败返回空列表，界面据此隐藏该选项。
 #[tauri::command]

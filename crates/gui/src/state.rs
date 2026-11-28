@@ -488,6 +488,18 @@ impl AppState {
         });
     }
 
+    /// 设置页「试念一句」：按界面传来的嗓音、语速与音量念一句示例（3.9）。
+    /// 参数由设置页直接带上，不等保存落盘就能听到效果；走与提醒语音相同的
+    /// 播放通道，也不看语音播报开关——点了就是要听。
+    pub fn preview_voice(&self, voice: Option<String>, rate: i32, volume: u8) {
+        let _ = self.audio.send(AudioJob::Speak {
+            text: "AgentBell 语音试念，这是一句示例。".into(),
+            volume: volume.clamp(0, 100),
+            voice,
+            rate: rate.clamp(-10, 10),
+        });
+    }
+
     /// 组装语音文案：助手名 + 事件话术 + 对话标题。
     /// 待确认与出错在「语音念详细内容」开着时，末尾追加详情的前 30 字——
     /// 人不在屏幕前时语音是唯一信息通道，只念「需要你确认」决定不了要不要起身。

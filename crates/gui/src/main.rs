@@ -34,6 +34,8 @@ fn main() {
             settings::save_settings,
             settings::pick_sound_file,
             settings::preview_sound,
+            settings::preview_voice,
+            settings::open_history_view,
             settings::list_voices,
             settings::resize_settings,
             settings::send_test,

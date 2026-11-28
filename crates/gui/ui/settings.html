@@ -95,6 +95,25 @@
   #saveHint.error { color: #dc2626; font-weight: 600; }
   footer .hint { margin: 0; }
 
+  /* ---- 行控件：标签在左、控件在右；.sub 是挂在开关下面的子项（缩进对齐开关文字） ---- */
+  .row { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
+  .sub { margin-left: 44px; }
+  .off { opacity: 0.4; pointer-events: none; }
+
+  select {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    padding: 3px 8px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel);
+    max-width: 190px;
+  }
+  input[type="time"] {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    padding: 3px 6px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel);
+  }
+  .times { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+  .times span { color: var(--text-dim); }
+
   /* ---- 开关 ---- */
   .toggle {
     display: flex; align-items: center; gap: 10px;
@@ -132,7 +151,7 @@
     flex: 1;
     accent-color: var(--accent);
   }
-  #volumeVal {
+  .vol-val {
     min-width: 34px; text-align: right;
     font-variant-numeric: tabular-nums;
     color: var(--text-dim);
@@ -144,6 +163,11 @@
     display: flex; align-items: center; gap: 8px;
     margin: 1px 0 0 44px;
   }
+  .sound-tier {
+    display: flex; align-items: center; gap: 8px;
+    margin: 6px 0 0 44px;
+  }
+  .tier-label { flex: none; }
   .seg {
     display: inline-flex; gap: 2px; padding: 2px;
     border-radius: 8px;
@@ -190,19 +214,37 @@
 <body>
 <main>
   <section>
-    <h2>弹窗位置</h2>
+    <h2>弹窗</h2>
     <div class="grid" id="grid" role="group" aria-label="选择提醒卡片出现的位置"></div>
     <p class="hint" id="posLabel"></p>
+    <div class="row">
+      <span>停留时长</span>
+      <div class="seg" id="hideSeg" role="radiogroup" aria-label="普通提醒停留时长">
+        <button type="button" role="radio" data-v="5">5 秒</button>
+        <button type="button" role="radio" data-v="8">8 秒</button>
+        <button type="button" role="radio" data-v="15">15 秒</button>
+        <button type="button" role="radio" data-v="30">30 秒</button>
+        <button type="button" role="radio" data-v="0">不收起</button>
+      </div>
+    </div>
+    <label class="toggle" id="needsInputHideToggle">
+      <input type="checkbox" id="needsInputAutoHide" />
+      <span class="switch"></span>
+      <span>待确认卡片也自动收起</span>
+    </label>
+    <p class="hint">按上面的停留时长收起；收起后提醒仍留在托盘待处理里。</p>
+    <div class="row">
+      <span>普通级别</span>
+      <div class="seg" id="styleSeg" role="radiogroup" aria-label="普通级别提示形式">
+        <button type="button" role="radio" data-v="card">弹卡片</button>
+        <button type="button" role="radio" data-v="bar">细横条</button>
+      </div>
+    </div>
+    <p class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</p>
   </section>
 
   <section>
-    <h2>提醒</h2>
-    <label class="toggle">
-      <input type="checkbox" id="notifyErrors" />
-      <span class="switch"></span>
-      <span>运行出错时弹卡片</span>
-    </label>
-    <p class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</p>
+    <h2>声音</h2>
     <label class="toggle">
       <input type="checkbox" id="sound" />
       <span class="switch"></span>
@@ -218,6 +260,7 @@
       <button type="button" class="ghost mini" id="previewSound">试听</button>
     </div>
     <p class="hint" id="soundLabel"></p>
+    <div id="tierBox"></div>
     <label class="toggle">
       <input type="checkbox" id="voice" />
       <span class="switch"></span>
@@ -226,8 +269,88 @@
     <div class="volume" id="volumeRow">
       <span>语音音量</span>
       <input type="range" id="volume" min="1" max="100" aria-label="语音音量" />
-      <span id="volumeVal"></span>
+      <span class="vol-val" id="volumeVal"></span>
     </div>
+    <div class="volume sub" id="voiceRow">
+      <span>嗓音</span>
+      <select id="voiceSel" aria-label="朗读嗓音"></select>
+      <span class="spacer"></span>
+      <button type="button" class="ghost mini" id="previewVoiceBtn">试念</button>
+    </div>
+    <div class="volume sub" id="rateRow">
+      <span>朗读速度</span>
+      <input type="range" id="rate" min="-10" max="10" step="1" aria-label="朗读速度" />
+      <span class="vol-val" id="rateVal"></span>
+    </div>
+    <label class="toggle" id="voiceDetailsToggle">
+      <input type="checkbox" id="voiceDetails" />
+      <span class="switch"></span>
+      <span>念出要确认的内容与出错原因</span>
+    </label>
+    <label class="toggle">
+      <input type="checkbox" id="realert" />
+      <span class="switch"></span>
+      <span>无人回应时再喊一声</span>
+    </label>
+    <p class="hint">重要提醒 30 秒没人理就重放提示音，2 分钟后换更重的警告音，约 6 分钟后停止。</p>
+  </section>
+
+  <section>
+    <h2>免打扰</h2>
+    <label class="toggle">
+      <input type="checkbox" id="dndEnabled" />
+      <span class="switch"></span>
+      <span>免打扰时段</span>
+    </label>
+    <div class="times sub" id="dndTimes">
+      <span>起</span>
+      <input type="time" id="dndStart" aria-label="免打扰开始时间" />
+      <span>到</span>
+      <input type="time" id="dndEnd" aria-label="免打扰结束时间" />
+    </div>
+    <label class="toggle" id="dndHideToggle">
+      <input type="checkbox" id="dndHideCards" />
+      <span class="switch"></span>
+      <span>时段内连卡片也不弹</span>
+    </label>
+    <label class="toggle">
+      <input type="checkbox" id="quietEnabled" />
+      <span class="switch"></span>
+      <span>安静时段（夜间轻声）</span>
+    </label>
+    <div class="times sub" id="quietTimes">
+      <span>起</span>
+      <input type="time" id="quietStart" aria-label="安静时段开始时间" />
+      <span>到</span>
+      <input type="time" id="quietEnd" aria-label="安静时段结束时间" />
+    </div>
+    <p class="hint">免打扰时段不出声也不念话，卡片照弹、照常计数；安静时段提示音换最轻一档、语音音量减半。起止可以跨零点；托盘里的临时静音随时可用。</p>
+  </section>
+
+  <section>
+    <h2>提醒范围</h2>
+    <label class="toggle">
+      <input type="checkbox" id="notifyErrors" />
+      <span class="switch"></span>
+      <span>运行出错时弹卡片</span>
+    </label>
+    <p class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</p>
+    <div class="row">
+      <span>语音播报</span>
+      <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
+        <button type="button" role="radio" data-v="all">全部</button>
+        <button type="button" role="radio" data-v="important_only">仅重要</button>
+      </div>
+    </div>
+    <p class="hint">仅重要＝只有待确认与出错才念出来，完成与普通通报不念。</p>
+  </section>
+
+  <section>
+    <h2>历史</h2>
+    <div class="row">
+      <button type="button" class="ghost mini" id="openHistory">打开历史记录</button>
+    </div>
+    <p class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。</p>
   </section>
 
   <section>
@@ -237,6 +360,24 @@
       <span class="switch"></span>
       <span>开机自动启动（登录 Windows 后在托盘待命）</span>
     </label>
+    <div class="row">
+      <span>启动补发</span>
+      <div class="seg" id="replaySeg" role="radiogroup" aria-label="启动后补发积压提醒">
+        <button type="button" role="radio" data-v="normal">默认补发</button>
+        <button type="button" role="radio" data-v="important_only">只补重要</button>
+        <button type="button" role="radio" data-v="none">全不补</button>
+      </div>
+    </div>
+    <div class="row" id="windowRow">
+      <span>通报保留</span>
+      <div class="seg" id="windowSeg" role="radiogroup" aria-label="普通通报补发保留档">
+        <button type="button" role="radio" data-v="one_hour">1 小时</button>
+        <button type="button" role="radio" data-v="twelve_hours">12 小时</button>
+        <button type="button" role="radio" data-v="twenty_four_hours">24 小时</button>
+        <button type="button" role="radio" data-v="off">不补</button>
+      </div>
+    </div>
+    <p class="hint">启动补发＝程序重新打开后把积压的提醒补弹出来。通报保留只对普通通报生效，待确认与出错积多久都补发。</p>
   </section>
 
   <footer>
@@ -253,6 +394,13 @@
     ["top_left", "左上角"], ["top_center", "顶边居中"], ["top_right", "右上角"],
     ["center_left", "左侧居中"], ["center", "屏幕中央"], ["center_right", "右侧居中"],
     ["bottom_left", "左下角"], ["bottom_center", "底边居中"], ["bottom_right", "右下角"]
+  ];
+
+  // 三档分事件提示音（已完成/待确认/出错）：某档没单独配就跟随上面的全局提示音。
+  const TIERS = [
+    { key: "completed", label: "完成时", field: "sound_file_completed" },
+    { key: "needs_input", label: "待确认", field: "sound_file_needs_input" },
+    { key: "error", label: "出错时", field: "sound_file_error" }
   ];
 
   let settings = null;
@@ -285,7 +433,27 @@
     return String(path || "").split(/[\\/]/).pop();
   }
 
-  // 提示音来源：只重画这一小块，避免整页重设。
+  // ---- 通用分段按钮：data-v 与设置值一一对应 ----
+  function paintSeg(el, value) {
+    for (const btn of el.querySelectorAll("button[data-v]")) {
+      const on = btn.dataset.v === String(value);
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    }
+  }
+  function bindSeg(el, apply) {
+    el.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-v]");
+      if (!btn || !settings) return;
+      if (String(apply.current()) === btn.dataset.v) return;
+      apply.set(btn.dataset.v);
+      paintSeg(el, apply.current());
+      if (apply.after) apply.after();
+      save();
+    });
+  }
+
+  // 提示音来源（全局）：只重画这一小块，避免整页重设。
   function paintSound() {
     const custom = Boolean(settings.sound_file);
     for (const btn of document.getElementById("soundSeg").children) {
@@ -297,7 +465,7 @@
 
     const label = document.getElementById("soundLabel");
     label.textContent = custom
-      ? "当前：" + fileLabel(settings.sound_file) + "（已复制到本机，原文件可删除）"
+      ? "当前：" + fileLabel(settings.sound_file) + "（已复制到本机，原文件可删除；没单独配置的档都用它）"
       : "系统默认提示音，跟随 Windows 声音方案";
 
     const dim = !settings.sound;
@@ -305,18 +473,111 @@
     label.classList.toggle("dim", dim);
   }
 
+  // 三档分事件提示音：跟随全局 / 自定义。
+  function paintTier(tier) {
+    const row = document.getElementById("tier-" + tier.key);
+    const custom = Boolean(settings[tier.field]);
+    for (const btn of row.querySelector(".seg").children) {
+      const on = (btn.dataset.kind === "custom") === custom;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    row.querySelector(".tier-change").hidden = !custom;
+    row.classList.toggle("dim", !settings.sound);
+  }
+  function paintTiers() {
+    for (const tier of TIERS) paintTier(tier);
+  }
+
+  function paintWindowDim() {
+    // 通报保留档只在「默认补发」下生效；选了只补重要/全不补就整行变灰。
+    document.getElementById("windowRow").classList.toggle("off", settings.replay_mode !== "normal");
+  }
+
+  function paintTimesOff() {
+    document.getElementById("dndTimes").classList.toggle("off", !settings.dnd_enabled);
+    document.getElementById("dndHideToggle").classList.toggle("off", !settings.dnd_enabled);
+    document.getElementById("quietTimes").classList.toggle("off", !settings.quiet_enabled);
+  }
+
+  function paintVoiceExtras() {
+    const off = !settings.voice;
+    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle"]) {
+      document.getElementById(id).classList.toggle("off", off);
+    }
+  }
+
+  // 语速显示成速度档的文字，不直接亮出 -10～10 的数字。
+  function rateName(rate) {
+    if (rate <= -6) return "很慢";
+    if (rate <= -2) return "较慢";
+    if (rate <= 1) return "正常";
+    if (rate <= 5) return "较快";
+    return "很快";
+  }
+
+  function minutesToTime(mins) {
+    return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0");
+  }
+  function timeToMinutes(value) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(value || ""));
+    if (!m) return null;
+    const h = Number(m[1]);
+    const mins = Number(m[2]);
+    if (h > 23 || mins > 59) return null;
+    return h * 60 + mins;
+  }
+  function setTime(id, mins) {
+    document.getElementById(id).value = minutesToTime(mins);
+  }
+
+  let voicesLoaded = false;
+  function paintVoiceSelection() {
+    if (!voicesLoaded) return;
+    document.getElementById("voiceSel").value = settings.voice_id || "";
+  }
+
   function render() {
     paintPosition();
     paintSound();
+    paintTiers();
+    paintWindowDim();
+    paintTimesOff();
+    paintVoiceExtras();
+
     document.getElementById("notifyErrors").checked = settings.notify_errors;
+    document.getElementById("needsInputAutoHide").checked = settings.needs_input_auto_hide;
     document.getElementById("sound").checked = settings.sound;
     document.getElementById("voice").checked = settings.voice;
+    document.getElementById("voiceDetails").checked = settings.voice_details;
+    document.getElementById("realert").checked = settings.realert;
+    document.getElementById("dndEnabled").checked = settings.dnd_enabled;
+    document.getElementById("dndHideCards").checked = settings.dnd_hide_cards;
+    document.getElementById("quietEnabled").checked = settings.quiet_enabled;
     document.getElementById("autostart").checked = settings.autostart;
+
+    paintSeg(document.getElementById("hideSeg"), settings.auto_hide_secs);
+    paintSeg(document.getElementById("styleSeg"), settings.normal_style);
+    paintSeg(document.getElementById("scopeSeg"), settings.voice_scope);
+    paintSeg(document.getElementById("replaySeg"), settings.replay_mode);
+    paintSeg(document.getElementById("windowSeg"), settings.notify_replay_window);
+
     const volume = document.getElementById("volume");
     volume.value = settings.voice_volume;
     volume.disabled = !settings.voice;
     document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
     document.getElementById("volumeRow").classList.toggle("off", !settings.voice);
+
+    const rate = document.getElementById("rate");
+    rate.value = settings.voice_rate;
+    document.getElementById("rateVal").textContent = rateName(settings.voice_rate);
+
+    setTime("dndStart", settings.dnd_start_min);
+    setTime("dndEnd", settings.dnd_end_min);
+    setTime("quietStart", settings.quiet_start_min);
+    setTime("quietEnd", settings.quiet_end_min);
+
+    paintVoiceSelection();
   }
 
   function setSaveHint(text, isError) {
@@ -367,9 +628,44 @@
         fitWindow();
         // 字体加载完后高度可能变一点，再对一次。
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitWindow);
+        loadVoices();
       })
       .catch((err) => setSaveHint("读取设置失败：" + err, true));
   }
+
+  // 嗓音下拉的数据：本机已装的中文朗读人声。一个都没有时整行隐藏。
+  function loadVoices() {
+    invoke("list_voices")
+      .then((voices) => {
+        const list = voices || [];
+        const sel = document.getElementById("voiceSel");
+        sel.innerHTML = "";
+        const fallback = document.createElement("option");
+        fallback.value = "";
+        fallback.textContent = "系统默认人声";
+        sel.appendChild(fallback);
+        for (const v of list) {
+          const opt = document.createElement("option");
+          opt.value = v.id;
+          opt.textContent = v.name;
+          sel.appendChild(opt);
+        }
+        // 保存过但本机已找不到的人声：仍显示一项，别让下拉悄悄变回默认。
+        if (settings.voice_id && !list.some((v) => v.id === settings.voice_id)) {
+          const opt = document.createElement("option");
+          opt.value = settings.voice_id;
+          opt.textContent = "当前设置的人声";
+          sel.appendChild(opt);
+        }
+        voicesLoaded = true;
+        paintVoiceSelection();
+        document.getElementById("voiceRow").hidden = list.length === 0;
+        fitWindow();
+      })
+      .catch(() => {});
+  }
+
+  // ---- 控件构建 ----
 
   for (const [key, name] of POSITIONS) {
     const cell = document.createElement("button");
@@ -390,13 +686,55 @@
     grid.appendChild(cell);
   }
 
+  for (const tier of TIERS) {
+    const row = document.createElement("div");
+    row.className = "sound-tier";
+    row.id = "tier-" + tier.key;
+    row.innerHTML =
+      '<span class="tier-label">' + tier.label + '</span>' +
+      '<div class="seg" role="radiogroup" aria-label="' + tier.label + '提示音来源">' +
+      '<button type="button" role="radio" data-kind="global">跟随全局</button>' +
+      '<button type="button" role="radio" data-kind="custom">自定义</button>' +
+      '</div>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="ghost mini tier-change" hidden>更换</button>' +
+      '<button type="button" class="ghost mini tier-preview">试听</button>';
+    document.getElementById("tierBox").appendChild(row);
+
+    row.querySelector(".seg").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-kind]");
+      if (!btn || !settings) return;
+      if (btn.dataset.kind === "global") {
+        if (!settings[tier.field]) return;
+        settings[tier.field] = null;
+        paintTier(tier);
+        save();
+      } else if (!settings[tier.field]) {
+        chooseSound(tier);           // 还没选过音频：直接弹选择框
+      }
+    });
+    row.querySelector(".tier-change").addEventListener("click", () => chooseSound(tier));
+    row.querySelector(".tier-preview").addEventListener("click", () => {
+      // 该档没单独配时放的就是全局音，试听跟着放全局音。
+      const path = settings ? (settings[tier.field] || settings.sound_file) : null;
+      invoke("preview_sound", { path }).catch((err) => setSaveHint("试听失败：" + err, true));
+    });
+  }
+
+  // ---- 开关 ----
+
   document.getElementById("notifyErrors").addEventListener("change", (e) => {
     settings.notify_errors = e.target.checked;
+    save();
+  });
+  document.getElementById("needsInputAutoHide").addEventListener("change", (e) => {
+    settings.needs_input_auto_hide = e.target.checked;
     save();
   });
   document.getElementById("sound").addEventListener("change", (e) => {
     settings.sound = e.target.checked;
     paintSound();
+    paintTiers();
     save();
   });
   document.getElementById("voice").addEventListener("change", (e) => {
@@ -404,21 +742,122 @@
     render();
     save();
   });
-  document.getElementById("volume").addEventListener("input", (e) => {
-    settings.voice_volume = Number(e.target.value);
-    document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
+  document.getElementById("voiceDetails").addEventListener("change", (e) => {
+    settings.voice_details = e.target.checked;
+    save();
   });
-  document.getElementById("volume").addEventListener("change", save);
+  document.getElementById("realert").addEventListener("change", (e) => {
+    settings.realert = e.target.checked;
+    save();
+  });
+  document.getElementById("dndEnabled").addEventListener("change", (e) => {
+    settings.dnd_enabled = e.target.checked;
+    paintTimesOff();
+    save();
+  });
+  document.getElementById("dndHideCards").addEventListener("change", (e) => {
+    settings.dnd_hide_cards = e.target.checked;
+    save();
+  });
+  document.getElementById("quietEnabled").addEventListener("change", (e) => {
+    settings.quiet_enabled = e.target.checked;
+    paintTimesOff();
+    save();
+  });
   document.getElementById("autostart").addEventListener("change", (e) => {
     settings.autostart = e.target.checked;
     save();
   });
 
+  // ---- 分段按钮 ----
+
+  bindSeg(document.getElementById("hideSeg"), {
+    current: () => settings.auto_hide_secs,
+    set: (v) => { settings.auto_hide_secs = Number(v); }
+  });
+  bindSeg(document.getElementById("styleSeg"), {
+    current: () => settings.normal_style,
+    set: (v) => { settings.normal_style = v; }
+  });
+  bindSeg(document.getElementById("scopeSeg"), {
+    current: () => settings.voice_scope,
+    set: (v) => { settings.voice_scope = v; }
+  });
+  bindSeg(document.getElementById("replaySeg"), {
+    current: () => settings.replay_mode,
+    set: (v) => { settings.replay_mode = v; },
+    after: paintWindowDim
+  });
+  bindSeg(document.getElementById("windowSeg"), {
+    current: () => settings.notify_replay_window,
+    set: (v) => { settings.notify_replay_window = v; }
+  });
+
+  // ---- 音量与语速 ----
+
+  document.getElementById("volume").addEventListener("input", (e) => {
+    settings.voice_volume = Number(e.target.value);
+    document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
+  });
+  document.getElementById("volume").addEventListener("change", save);
+
+  document.getElementById("rate").addEventListener("input", (e) => {
+    settings.voice_rate = Number(e.target.value);
+    document.getElementById("rateVal").textContent = rateName(settings.voice_rate);
+  });
+  document.getElementById("rate").addEventListener("change", save);
+
+  document.getElementById("voiceSel").addEventListener("change", (e) => {
+    settings.voice_id = e.target.value || null;
+    save();
+  });
+
+  // 试念：带上当前界面选的嗓音、语速与音量，不等保存落盘就能听到效果。
+  document.getElementById("previewVoiceBtn").addEventListener("click", () => {
+    if (!settings) return;
+    invoke("preview_voice", {
+      voice: settings.voice_id || null,
+      rate: settings.voice_rate,
+      volume: settings.voice_volume
+    }).catch(() => {});
+  });
+
+  // ---- 免打扰与安静时段的时间 ----
+
+  for (const [id, field] of [
+    ["dndStart", "dnd_start_min"],
+    ["dndEnd", "dnd_end_min"],
+    ["quietStart", "quiet_start_min"],
+    ["quietEnd", "quiet_end_min"]
+  ]) {
+    const el = document.getElementById(id);
+    el.addEventListener("change", () => {
+      if (!settings) return;
+      const mins = timeToMinutes(el.value);
+      if (mins === null) {
+        el.value = minutesToTime(settings[field]);   // 输入不完整：恢复原值
+        return;
+      }
+      settings[field] = mins;
+      save();
+    });
+  }
+
+  // ---- 历史入口 ----
+
+  document.getElementById("openHistory").addEventListener("click", () => {
+    invoke("open_history_view").catch(() => {});
+  });
+
+  // ---- 选文件 ----
+
   // 系统文件框是模态的：用 picking 挡住连点，避免弹出两个框。
   let picking = false;
-  function chooseSound() {
+  let pickTarget = null;   // null = 全局提示音；三档分事件行传对应的 tier
+  function chooseSound(tier) {
     if (picking || !settings) return;
     picking = true;
+    pickTarget = tier || null;
     setSaveHint("正在选择音频…");
     invoke("pick_sound_file")
       .then((path) => {
@@ -426,8 +865,13 @@
           setSaveHint("");
           return;
         }
-        settings.sound_file = path;
-        paintSound();
+        if (pickTarget) {
+          settings[pickTarget.field] = path;
+          paintTier(pickTarget);
+        } else {
+          settings.sound_file = path;
+          paintSound();
+        }
         save();
         // 选完立刻放一遍，省得还要再点试听；带上路径，不必等保存完成。
         invoke("preview_sound", { path }).catch(() => {});
@@ -450,7 +894,7 @@
       chooseSound();                       // 还没选过音频：直接弹选择框
     }
   });
-  document.getElementById("changeSound").addEventListener("click", chooseSound);
+  document.getElementById("changeSound").addEventListener("click", () => chooseSound());
   document.getElementById("previewSound").addEventListener("click", () => {
     const path = settings ? settings.sound_file : null;
     invoke("preview_sound", { path }).catch((err) => setSaveHint("试听失败：" + err, true));

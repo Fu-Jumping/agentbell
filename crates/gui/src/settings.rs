@@ -163,6 +163,34 @@ pub enum NormalStyle {
     Bar,
 }
 
+/// 启动后补发积压提醒的策略（2.9）：程序重新打开后（含开机自动启动）
+/// 把后台没运行期间积下的提醒补弹出来，弹哪些由这里决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayMode {
+    /// 默认：重要提醒（待确认/异常）积多久都补发，普通通报只补最近一段保留时长内的。
+    Normal,
+    /// 只补重要提醒，普通通报一律不补（界面里对应的「只补重要」）。
+    ImportantOnly,
+    /// 全不补：只提醒程序重新打开之后新发生的事件，积压一律丢弃。
+    None,
+}
+
+/// 普通通报补发的保留档（2.9）：只对默认策略生效，「只补重要」与「全不补」时普通
+/// 通报一律不补，本项不起作用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyReplayWindow {
+    /// 最近 1 小时（原有默认行为）。
+    OneHour,
+    /// 最近 12 小时。
+    TwelveHours,
+    /// 最近 24 小时。
+    TwentyFourHours,
+    /// 不补：普通通报一律不补发。
+    Off,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -222,6 +250,10 @@ pub struct Settings {
     /// 普通级别（已完成/普通通报）的提示形式（4.4）：完整卡片，或屏幕底边的
     /// 轻量提示条。待确认与出错不受影响，仍走完整卡片。
     pub normal_style: NormalStyle,
+    /// 启动后补发积压提醒的策略（2.9）：默认「重要全补、普通通报只补最近 1 小时」。
+    pub replay_mode: ReplayMode,
+    /// 普通通报补发的保留档（2.9）：最近 1 小时/12 小时/24 小时/不补。
+    pub notify_replay_window: NotifyReplayWindow,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -262,6 +294,9 @@ impl Default for Settings {
             auto_hide_secs: 8,
             needs_input_auto_hide: false,
             normal_style: NormalStyle::Card,
+            // 启动补发沿用原有写死的行为：重要全补、普通通报只补最近 1 小时。
+            replay_mode: ReplayMode::Normal,
+            notify_replay_window: NotifyReplayWindow::OneHour,
         }
     }
 }
@@ -630,6 +665,16 @@ mod tests {
         assert_eq!(settings.auto_hide_secs, 8, "停留时长默认 8 秒");
         assert!(!settings.needs_input_auto_hide, "待确认卡片默认常驻");
         assert_eq!(settings.normal_style, NormalStyle::Card, "普通级别默认弹完整卡片");
+        assert_eq!(
+            settings.replay_mode,
+            ReplayMode::Normal,
+            "旧文件缺项时补发策略回到「重要全补、普通补 1 小时」"
+        );
+        assert_eq!(
+            settings.notify_replay_window,
+            NotifyReplayWindow::OneHour,
+            "旧文件缺项时普通通报保留档回到最近 1 小时"
+        );
     }
 
     // ---------------- 停留时长 / 待确认收起 / 提示形式（2.1 / 2.2 / 4.4） ----------------
@@ -656,6 +701,47 @@ mod tests {
         assert!(parsed.needs_input_auto_hide);
         assert_eq!(parsed.normal_style, NormalStyle::Bar);
         assert!(raw.contains("normal_style") && raw.contains("auto_hide_secs"));
+    }
+
+    // ---------------- 启动后补发积压提醒（2.9） ----------------
+
+    #[test]
+    fn replay_settings_roundtrip() {
+        let settings = Settings::default();
+        assert_eq!(settings.replay_mode, ReplayMode::Normal, "默认：重要全补、普通补 1 小时");
+        assert_eq!(settings.notify_replay_window, NotifyReplayWindow::OneHour);
+
+        let mut settings = Settings::default();
+        settings.replay_mode = ReplayMode::ImportantOnly;
+        settings.notify_replay_window = NotifyReplayWindow::TwentyFourHours;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.replay_mode, ReplayMode::ImportantOnly);
+        assert_eq!(parsed.notify_replay_window, NotifyReplayWindow::TwentyFourHours);
+
+        let mut settings = Settings::default();
+        settings.replay_mode = ReplayMode::None;
+        settings.notify_replay_window = NotifyReplayWindow::Off;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.replay_mode, ReplayMode::None);
+        assert_eq!(parsed.notify_replay_window, NotifyReplayWindow::Off);
+    }
+
+    /// 手改设置文件写进不认识的档位值时：整份设置解析不出来，读取时会整体回到
+    /// 默认值启动（与位置等其他封闭选项的行为一致），程序不受影响。
+    #[test]
+    fn unknown_replay_value_falls_back_to_defaults() {
+        let raw = r#"{
+            "position": "top_left",
+            "replay_mode": "bogus_mode"
+        }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败，由 load() 回到默认值兜底"
+        );
+        assert_eq!(Settings::default().replay_mode, ReplayMode::Normal);
+        assert_eq!(Settings::default().notify_replay_window, NotifyReplayWindow::OneHour);
     }
 
     /// Default 里不能有 I/O：serde 每次反序列化都会先构造一次默认值。

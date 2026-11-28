@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod history;
 mod pipe;
 mod settings;
 mod sound;
@@ -9,6 +10,7 @@ mod win;
 
 use state::{occurred_age_secs, AppState, EventOrigin};
 use tauri::Manager;
+use crate::settings::Settings;
 
 fn main() {
     if !win::acquire_single_instance() {
@@ -26,6 +28,7 @@ fn main() {
             win::dismiss,
             win::dismiss_view,
             win::open_session,
+            win::open_history_entry,
             win::resize_card,
             settings::get_settings,
             settings::save_settings,
@@ -50,15 +53,42 @@ fn main() {
         .expect("AgentBell 启动失败");
 }
 
-/// 通报类积压（级别 1：任务完成之类）超过这个时长就丢弃，不补发：
+/// 通报类积压（级别 1：任务完成之类）的默认保留时长：超过就丢弃，不补发——
 /// 重启或久未打开后台后才看到的通知已是旧闻，逐条翻卡只会刷屏。
 /// 需要用户确认的重要提醒（级别 ≥2）不受此限，积了多久都补发。
+/// 保留档可改（2.9）：普通通报可放宽到最近 12/24 小时或收紧到不补。
 const REPLAY_NOTIFY_MAX_AGE_SECS: i64 = 60 * 60;
 
-/// 积压事件的补发策略：重要的不管多旧都补；纯通报只补最近一小时内的。
+/// 积压事件按设置的补发策略判断（2.9）：
+/// 「全不补」时一切积压都丢弃；「只补重要」时普通通报一律不补；
+/// 默认策略下重要提醒积多久都补，普通通报按保留档决定补到多久之前。
 /// 时间戳解析不了按刚发生处理，不误伤。
-fn should_replay(payload: &serde_json::Value) -> bool {
-    // 与 handle_event 同样的归类：未知的 event 类型按通报处理。
+fn should_replay(payload: &serde_json::Value, settings: &Settings) -> bool {
+    use crate::settings::{NotifyReplayWindow, ReplayMode};
+    match settings.replay_mode {
+        ReplayMode::None => return false,
+        ReplayMode::ImportantOnly => return replay_level(payload) >= 2,
+        ReplayMode::Normal => {}
+    }
+    if replay_level(payload) >= 2 {
+        return true;
+    }
+    let max_age_secs = match settings.notify_replay_window {
+        NotifyReplayWindow::Off => return false,
+        NotifyReplayWindow::OneHour => REPLAY_NOTIFY_MAX_AGE_SECS,
+        NotifyReplayWindow::TwelveHours => 12 * 60 * 60,
+        NotifyReplayWindow::TwentyFourHours => 24 * 60 * 60,
+    };
+    let occurred_at = payload
+        .get("occurred_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    occurred_age_secs(occurred_at) <= max_age_secs
+}
+
+/// 积压事件按提醒级别归类：与 handle_event 同样的归类规则，
+/// 未知的 event 类型按通报处理。
+fn replay_level(payload: &serde_json::Value) -> u8 {
     let raw_event = payload
         .get("event")
         .and_then(|v| v.as_str())
@@ -71,14 +101,7 @@ fn should_replay(payload: &serde_json::Value) -> bool {
     } else {
         "notify"
     };
-    if agentbell_core::event::level_for(event) >= 2 {
-        return true;
-    }
-    let occurred_at = payload
-        .get("occurred_at")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    occurred_age_secs(occurred_at) <= REPLAY_NOTIFY_MAX_AGE_SECS
+    agentbell_core::event::level_for(event)
 }
 
 /// 读取 spool 目录里 CLI 落盘的事件，逐条弹出后删除文件。
@@ -88,6 +111,8 @@ fn replay_spool(state: &AppState) {
 }
 
 fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
+    // 补发策略取启动那一刻的设置快照，整个补发过程按同一份标准执行。
+    let settings = state.settings.lock().unwrap().clone();
     let mut files: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
             .filter_map(|e| e.ok())
@@ -112,7 +137,7 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
         };
         match serde_json::from_str::<serde_json::Value>(&raw) {
             Ok(payload) => {
-                if should_replay(&payload) {
+                if should_replay(&payload, &settings) {
                     state.handle_event(payload, EventOrigin::StartupReplay);
                     replayed += 1;
                 } else {
@@ -186,7 +211,41 @@ mod tests {
         let (audio_tx, audio_rx) = mpsc::channel();
         let state = AppState::new(audio_tx);
         *state.settings.lock().unwrap() = Settings::default();
+        // 历史留底指进同一个临时目录：测试里的提醒不混进真实历史，收尾一并清理。
+        *state.history_file.lock().unwrap() = dir.join("reminders.jsonl");
         (dir, state, audio_rx)
+    }
+
+    /// 启动补发的积压提醒同样是入账：历史留底里应能找回补发的那几条。
+    #[test]
+    fn replayed_events_are_logged_to_history() {
+        let (dir, state, _audio_rx) = replay_fixture();
+        let now = chrono::Local::now();
+        write_spool(
+            &dir,
+            now - chrono::Duration::minutes(90),
+            "replay-hist-1",
+            "needs_input",
+            "补发留底验收重要",
+        );
+        write_spool(
+            &dir,
+            now - chrono::Duration::seconds(30),
+            "replay-hist-2",
+            "completed",
+            "补发留底验收通报",
+        );
+
+        replay_spool_from(&dir, &state);
+
+        let entries = state.history_entries();
+        assert_eq!(entries.len(), 2, "补发入账的提醒应各留底一条");
+        assert!(
+            entries.iter().all(|e| e.id.starts_with("replay-hist")),
+            "留底的是补发的那两条，实际 {entries:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -227,6 +286,81 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---------------- 补发策略档位（2.9） ----------------
+
+    /// 造一条积压事件的判断输入：指定事件类型与距今秒数。
+    fn spool_payload(event: &str, age_secs: i64) -> serde_json::Value {
+        let at = chrono::Local::now() - chrono::Duration::seconds(age_secs);
+        json!({
+            "event": event,
+            "occurred_at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+        })
+    }
+
+    #[test]
+    fn should_replay_follows_mode_and_window_steps() {
+        // 默认策略：重要提醒积多久都补，普通通报只补最近 1 小时内的。
+        let s = Settings::default();
+        assert!(should_replay(&spool_payload("needs_input", 2 * 3600), &s));
+        assert!(should_replay(&spool_payload("completed", 30), &s));
+        assert!(!should_replay(&spool_payload("completed", 61 * 60), &s));
+
+        // 只补重要：普通通报一律不补，重要照补。
+        let s = Settings {
+            replay_mode: crate::settings::ReplayMode::ImportantOnly,
+            ..Settings::default()
+        };
+        assert!(!should_replay(&spool_payload("completed", 30), &s));
+        assert!(should_replay(&spool_payload("needs_input", 2 * 3600), &s));
+
+        // 全不补：连重要提醒也不补，只要程序重新打开后的新事件。
+        let s = Settings {
+            replay_mode: crate::settings::ReplayMode::None,
+            ..Settings::default()
+        };
+        assert!(!should_replay(&spool_payload("needs_input", 30), &s));
+        assert!(!should_replay(&spool_payload("completed", 30), &s));
+
+        // 普通通报保留档：12/24 小时放宽、不补收紧；只影响普通通报，
+        // 重要提醒不受保留档限制。
+        let steps: [(crate::settings::NotifyReplayWindow, i64, bool); 4] = [
+            (crate::settings::NotifyReplayWindow::TwelveHours, 2 * 3600, true),
+            (crate::settings::NotifyReplayWindow::TwentyFourHours, 23 * 3600, true),
+            (crate::settings::NotifyReplayWindow::TwentyFourHours, 25 * 3600, false),
+            (crate::settings::NotifyReplayWindow::Off, 30, false),
+        ];
+        for (window, age_secs, want) in steps {
+            let s = Settings {
+                notify_replay_window: window,
+                ..Settings::default()
+            };
+            assert_eq!(
+                should_replay(&spool_payload("completed", age_secs), &s),
+                want,
+                "window={window:?} age={age_secs}s"
+            );
+        }
+        let s = Settings {
+            notify_replay_window: crate::settings::NotifyReplayWindow::Off,
+            ..Settings::default()
+        };
+        assert!(should_replay(&spool_payload("needs_input", 30 * 3600), &s));
+    }
+
+    /// 时间戳解析不了的积压事件按刚发生处理，不被任何保留档误伤。
+    #[test]
+    fn unparsable_timestamp_replays_like_fresh() {
+        let s = Settings::default();
+        assert!(should_replay(&json!({ "event": "completed", "occurred_at": "not-a-time" }), &s));
+        assert!(should_replay(&json!({ "event": "completed" }), &s));
+        // 但「全不补」策略下仍不补。
+        let s = Settings {
+            replay_mode: crate::settings::ReplayMode::None,
+            ..Settings::default()
+        };
+        assert!(!should_replay(&json!({ "event": "completed" }), &s));
     }
 
     #[test]

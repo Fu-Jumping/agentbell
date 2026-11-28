@@ -295,6 +295,15 @@
   }
   .lcount { font-size: 11.5px; color: var(--text-faint); }
   .lfoot .primary { padding: 6px 16px; }
+
+  /* ---------------- 历史提醒回看（4.6 第一步） ---------------- */
+  /* 复用待处理列表的行样式；历史行没有「确认」按钮，只保留点击回到对话。 */
+  .hempty {
+    padding: 26px 16px;
+    font-size: 12.5px;
+    color: var(--text-faint);
+    text-align: center;
+  }
 </style>
 </head>
 <body>
@@ -333,6 +342,17 @@
     </div>
   </div>
 
+  <div id="history" class="listcard surface level-1">
+    <div class="lhead">
+      <div class="ltitle"><span class="ldot"></span>历史提醒</div>
+      <button id="hclose" class="minibtn" type="button" title="收起">×</button>
+    </div>
+    <div id="hitems" class="litems"></div>
+    <div class="lfoot">
+      <span id="hcount" class="lcount"></span>
+    </div>
+  </div>
+
   <div id="bar" class="bar surface level-1" title="点击收起">
     <span id="bar-icon" class="bar-icon"></span>
     <span id="bar-agent" class="bar-agent">AgentBell</span>
@@ -345,7 +365,8 @@
     const cardEl = document.getElementById("card");
     const listEl = document.getElementById("list");
     const barEl = document.getElementById("bar");
-    let mode = "card"; // card | list | bar
+    const histEl = document.getElementById("history");
+    let mode = "card"; // card | list | bar | history
     // 当前卡片展示的是哪一条。列表里点开某行时宿主侧的 current 并不跟着变，
     // 跳转必须带上这个 id，否则会把用户送到上一条提醒的会话去。
     let shownId = "";
@@ -381,6 +402,7 @@
     );
     document.getElementById("lclose").addEventListener("click", () => invoke("dismiss_view"));
     document.getElementById("lackall").addEventListener("click", () => invoke("ack"));
+    document.getElementById("hclose").addEventListener("click", () => invoke("dismiss_view"));
     // 轻量条没有按钮：点一下任意处即收起。
     barEl.addEventListener("click", () => invoke("dismiss_view"));
 
@@ -399,7 +421,9 @@
       const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
       if (seconds < 60) return "刚刚";
       if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
-      return Math.floor(seconds / 3600) + " 小时前";
+      if (seconds < 86400) return Math.floor(seconds / 3600) + " 小时前";
+      // 历史条目可能是几天前的：超过一天按天计。
+      return Math.floor(seconds / 86400) + " 天前";
     }
 
     let lastShownAt = null;
@@ -418,6 +442,7 @@
       listEl.style.display = "none";
       barEl.style.display = "none";
       barEl.classList.remove("enter", "leave");
+      histEl.style.display = "none";
       cardEl.style.display = "";
       invoke("resize_card", { height: 178 });
     }
@@ -469,6 +494,7 @@
       cardEl.style.display = "none";
       listEl.classList.add("hidden");
       listEl.style.display = "none";
+      histEl.style.display = "none";
       barEl.style.display = "flex";
       shownId = reminder.id || "";
       document.getElementById("bar-icon").innerHTML = ICONS[1];
@@ -508,6 +534,7 @@
       cardEl.style.display = "none";
       barEl.style.display = "none";
       barEl.classList.remove("enter", "leave");
+      histEl.style.display = "none";
       listEl.style.display = "flex";
 
       const box = document.getElementById("litems");
@@ -551,6 +578,74 @@
       // 量好内容高度后让宿主调整窗口（钳制在 120–460）。
       requestAnimationFrame(() => {
         const h = Math.min(460, 62 + 46 * items.length + 54);
+        invoke("resize_card", { height: Math.max(150, h) });
+      });
+    };
+
+    // ---------------- 历史提醒回看（4.6 第一步） ----------------
+    // 托盘「历史提醒」打开：按时间倒序列出本机留底的过往提醒。
+    // 条目保留点击回到对应对话的跳转能力（与卡片按钮同一套落点档位）；
+    // 历史条目不在待处理清单里，没有「确认」按钮。
+    window.agentbellShowHistory = function (items) {
+      if (!Array.isArray(items)) items = [];
+      mode = "history";
+      cardEl.style.display = "none";
+      barEl.style.display = "none";
+      barEl.classList.remove("enter", "leave");
+      listEl.style.display = "none";
+      histEl.style.display = "flex";
+
+      const box = document.getElementById("hitems");
+      box.innerHTML = "";
+      if (items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "hempty";
+        empty.textContent = "还没有历史记录，之后弹出的提醒都会留在这里";
+        box.appendChild(empty);
+      }
+      for (const item of items) {
+        const level = Math.min(3, Math.max(1, item.level || 1));
+        const row = document.createElement("div");
+        row.className = "row level-" + level;
+        row.innerHTML =
+          '<span class="ricon">' + (ICONS[level] || ICONS[1]) + "</span>" +
+          '<div class="rbody">' +
+            '<div class="rline1">' +
+              '<span class="ragent"></span>' +
+              '<span class="rbadge"></span>' +
+              '<span class="rtime"></span>' +
+            "</div>" +
+            '<div class="rtitle"></div>' +
+            '<div class="rmsg"></div>' +
+          "</div>";
+        row.querySelector(".ragent").textContent = item.agent_name || "智能体";
+        row.querySelector(".rbadge").textContent = item.event_label || "提醒";
+        const t = row.querySelector(".rtime");
+        t.textContent = relativeTime(item.occurred_at);
+        t.dataset.at = item.occurred_at || "";
+        row.querySelector(".rtitle").textContent = item.title || "未命名对话";
+        row.querySelector(".rmsg").textContent = (item.message || "").trim();
+        // 点击条目回到对应对话：有落点目标（深链或项目目录）才可点，
+        // 与卡片按钮的显隐规则一致，点了没反应比不能点更难排查。
+        const openable = Boolean(item.handoff || (item.cwd || "").trim());
+        if (openable) {
+          row.addEventListener("click", () =>
+            invoke("open_history_entry", { id: item.id })
+          );
+        } else {
+          row.style.cursor = "default";
+        }
+        box.appendChild(row);
+      }
+
+      document.getElementById("hcount").textContent = items.length
+        ? items.length + " 条历史 · 最新在前 · 点击行回到对话"
+        : "";
+
+      // 量好内容高度后让宿主调整窗口（钳制同待处理列表）。
+      requestAnimationFrame(() => {
+        const rows = items.length || 1;
+        const h = Math.min(460, 62 + 46 * rows + 54);
         invoke("resize_card", { height: Math.max(150, h) });
       });
     };

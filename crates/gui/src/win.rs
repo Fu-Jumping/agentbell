@@ -90,6 +90,8 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let test = MenuItem::with_id(app, "test", "发送测试提醒", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "显示最后一条", true, None::<&str>)?;
     let list = MenuItem::with_id(app, "list", "待处理列表", true, None::<&str>)?;
+    // 历史提醒（4.6 第一步）：回看本机留底的过往提醒，条目可点击回到对应对话。
+    let history = MenuItem::with_id(app, "history", "历史提醒", true, None::<&str>)?;
     let unmute = MenuItem::with_id(app, "unmute", "取消静音", true, None::<&str>)?;
     let m30 = MenuItem::with_id(app, "mute30", "静音 30 分钟", true, None::<&str>)?;
     let m60 = MenuItem::with_id(app, "mute60", "静音 1 小时", true, None::<&str>)?;
@@ -112,6 +114,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             &test,
             &show,
             &list,
+            &history,
             &mute_menu,
             &meeting,
             &settings_item,
@@ -129,6 +132,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "test" => tray_state.emit_test(),
             "show" => tray_state.show_last(),
             "list" => tray_state.open_pending_list(),
+            "history" => tray_state.open_history(),
             "mute30" => {
                 tray_state.mute_for_minutes(30);
             }
@@ -322,6 +326,25 @@ pub fn show_pending_list(state: &AppState) {
         "window.agentbellShowList && window.agentbellShowList({payload});"
     ));
     // 列表高度由前端按内容量好后回调 resize_card 调整，这里只负责显示。
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+}
+
+/// 打开历史提醒回看视图（4.6 第一步）：复用卡片窗口展示留底的历史条目
+/// （最新的在前，没有留底时前端给一句空态说明）。每条保留点击回到对应对话
+/// 的落点跳转能力（handoff），跳转由 open_history_entry 命令执行。
+pub fn show_history(state: &AppState) {
+    let items = state.history_entries();
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("card") else {
+        return;
+    };
+    let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+    let _ = window.eval(&format!(
+        "window.agentbellShowHistory && window.agentbellShowHistory({payload});"
+    ));
     let _ = window.show();
     let _ = window.set_always_on_top(true);
 }
@@ -538,12 +561,6 @@ pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
 /// 档位由 `agentbell_core::handoff` 决定，这里是执行侧：
 /// 会话级深链打不开（协议未注册、版本不认）就退到项目目录，
 /// 避免用户点了没反应还以为程序坏了。打开成功后撤销这一条提醒——人已经去处理了。
-///
-/// ZCode 例外：深链打开项目时宿主可能弹「打开外部链接工作区？」确认框，
-/// 先试它官方的 `--open-workspace` 开关直达（见 `zcode_program_launch`），
-/// 失败再落回深链，最后才是目录兜底。
-/// Trae 同理：深链只能聚焦应用，优先直接启动本体并传项目目录
-/// （见 `trae_program_launch`），深链作后备。
 #[tauri::command]
 pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
     let current = state.current.lock().unwrap().clone();
@@ -560,11 +577,40 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
     let Some(reminder) = reminder else {
         return;
     };
+    if launch_handoff(&reminder) {
+        state.dismiss(&reminder.id, "ui:open_session");
+    }
+}
 
+/// 历史条目的点击回跳（4.6 第一步）：按 id 从本机历史留底里找出那条记录，
+/// 走与卡片点击完全相同的落点逻辑（handoff 四档 + 各家直达路径）。
+/// 历史条目不在待处理清单里，没有撤销动作；打开成功后收起回看视图——
+/// 人已经被带去处理了，视图还挂在屏幕上反而碍事。
+#[tauri::command]
+pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
+    let Some(reminder) = state.history_find(&id) else {
+        crate::pipe::log(&format!("history open miss id={id}"));
+        return;
+    };
+    if launch_handoff(&reminder) {
+        crate::pipe::log(&format!("history open ok id={id} agent={}", reminder.agent));
+        hide_card(state.inner().as_ref());
+    }
+}
+
+/// 解析并执行一条提醒的落点打开（会话 / 项目 / 窗口 / 目录四档 + 各家直达路径），
+/// 返回是否打开成功。撤销提醒与收起视图由调用方决定。
+///
+/// ZCode 例外：深链打开项目时宿主可能弹「打开外部链接工作区？」确认框，
+/// 先试它官方的 `--open-workspace` 开关直达（见 `zcode_program_launch`），
+/// 失败再落回深链，最后才是目录兜底。
+/// Trae 同理：深链只能聚焦应用，优先直接启动本体并传项目目录
+/// （见 `trae_program_launch`），深链作后备。
+fn launch_handoff(reminder: &Reminder) -> bool {
     let Some(target) =
         agentbell_core::handoff::resolve(&reminder.agent, &reminder.session_id, &reminder.cwd)
     else {
-        return;
+        return false;
     };
 
     // Trae CN 没有「按本地会话 ID 打开对话」的路由，Agent 窗口本身也没有工作区：
@@ -573,14 +619,12 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
     if reminder.agent == "trae" {
         if focus_trae_window(&reminder.cwd) {
             crate::pipe::log("handoff agent=trae tier=workspace mode=focus ok");
-            state.dismiss(&reminder.id, "ui:open_session:focus");
-            return;
+            return true;
         }
         if let Some((program, args)) = trae_program_launch(&reminder.cwd) {
             if open_program(&program, &args) {
                 crate::pipe::log("handoff agent=trae tier=workspace mode=program ok");
-                state.dismiss(&reminder.id, "ui:open_session:program");
-                return;
+                return true;
             }
         }
         crate::pipe::log("handoff agent=trae mode=program miss, falling back to deep link");
@@ -593,8 +637,7 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
         if let Some((program, args)) = zcode_program_launch(&reminder.cwd) {
             if open_program(&program, &args) {
                 crate::pipe::log("handoff agent=zcode tier=workspace mode=program ok");
-                state.dismiss(&reminder.id, "ui:open_session:program");
-                return;
+                return true;
             }
         }
         crate::pipe::log("handoff agent=zcode mode=program miss, falling back to deep link");
@@ -606,8 +649,7 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
     if reminder.agent == "dsh" {
         if focus_dsh_window() {
             crate::pipe::log("handoff agent=dsh tier=app mode=focus ok");
-            state.dismiss(&reminder.id, "ui:open_session:focus");
-            return;
+            return true;
         }
         crate::pipe::log("handoff agent=dsh mode=focus miss, falling back to deep link");
     }
@@ -618,8 +660,7 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
             reminder.agent,
             target.tier()
         ));
-        state.dismiss(&reminder.id, "ui:open_session");
-        return;
+        return true;
     }
 
     if target.tier() != "directory" && !reminder.cwd.is_empty() && open_external(&reminder.cwd) {
@@ -628,8 +669,7 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
             reminder.agent,
             target.tier()
         ));
-        state.dismiss(&reminder.id, "ui:open_session:fallback");
-        return;
+        return true;
     }
 
     crate::pipe::log(&format!(
@@ -638,6 +678,7 @@ pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) 
         target.tier(),
         target.target()
     ));
+    false
 }
 
 /// 交给操作系统打开 URL 协议或本地路径，返回是否成功。

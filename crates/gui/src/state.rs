@@ -1,6 +1,6 @@
 use agentbell_core::event::{agent_display_name, event_label, event_speech, level_for};
 use agentbell_core::{session, util};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 use crate::audio::AudioJob;
 use crate::settings::{NormalStyle, Settings, VoiceScope};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reminder {
     pub id: String,
     pub agent: String,
@@ -132,6 +132,9 @@ pub struct AppState {
     /// 会话动态序号：`agent|session` → (序号, 最近一次动态时间)。
     /// 无人回应重呼用它判断「该会话有新动态」：序号一变就停。
     pub session_seq: Mutex<HashMap<String, (u64, Instant)>>,
+    /// 历史留底文件（4.6 第一步）：提醒入账时同步追加。
+    /// 测试里指到临时文件，避免把测试提醒混进真实历史。
+    pub history_file: Mutex<PathBuf>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -155,6 +158,7 @@ impl AppState {
             card_kind: Mutex::new(CardKind::Card),
             bar_epoch: Mutex::new(0),
             session_seq: Mutex::new(HashMap::new()),
+            history_file: Mutex::new(crate::history::history_file()),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
@@ -655,6 +659,31 @@ impl AppState {
         }
     }
 
+    // ---------------- 历史留底与回看（4.6 第一步） ----------------
+
+    /// 提醒入账：同步追加写一条历史留底（单独的历史文件，与诊断流水账分开）。
+    fn history_append(&self, reminder: &Reminder) {
+        let path = self.history_file.lock().unwrap().clone();
+        crate::history::append_to(&path, reminder);
+    }
+
+    /// 历史回看条目：最新的在前，最多取文件里最新的 200 条。
+    pub fn history_entries(&self) -> Vec<Reminder> {
+        let path = self.history_file.lock().unwrap().clone();
+        crate::history::entries_from(&path)
+    }
+
+    /// 按 id 找回一条历史记录（回看里点击条目回到对应对话时用）。
+    pub fn history_find(&self, id: &str) -> Option<Reminder> {
+        let path = self.history_file.lock().unwrap().clone();
+        crate::history::find_in(&path, id)
+    }
+
+    /// 托盘「历史提醒」入口：打开历史回看视图。
+    pub fn open_history(&self) {
+        crate::win::show_history(self);
+    }
+
     pub fn handle_event(&self, payload: Value, origin: EventOrigin) -> Value {
         let agent = str_field(&payload, "agent").unwrap_or("generic").to_string();
         let mut event = str_field(&payload, "event").unwrap_or("notify").to_string();
@@ -838,6 +867,12 @@ impl AppState {
                 reminder.handoff.as_str()
             }
         ));
+
+        // 历史留底（4.6 第一步）：提醒入账即同步追加一条完整记录到独立的历史文件
+        // （实时与启动补发都算入账）。被去重挡住的连发与重复完成回复不追加——
+        // 那是同一条提醒又来了一遍；被「错误提醒默认关」挡住的出错不追加——
+        // 它没有入账，卡片、声音、计数都不沾。
+        self.history_append(&reminder);
 
         let suppressed_by = {
             let current = self.current.lock().unwrap();
@@ -1251,7 +1286,18 @@ mod tests {
         let state = AppState::new(tx);
         *state.settings.lock().unwrap() = Settings::default();
         *state.mute_until.lock().unwrap() = None;
+        redirect_history_to_temp(&state);
         (state, rx)
+    }
+
+    /// 把历史留底指到测试专用的临时文件：测试里的提醒不混进真实历史。
+    fn redirect_history_to_temp(state: &AppState) {
+        let dir = std::env::temp_dir().join(format!(
+            "agentbell-state-history-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        *state.history_file.lock().unwrap() = dir.join("reminders.jsonl");
     }
 
     /// 当前本机时间的分钟数（测试里构造「一定包含现在」的时段窗口用）。
@@ -2162,5 +2208,94 @@ mod tests {
             epoch_after_first + 1,
             "重新展示应使旧滑走定时报废"
         );
+    }
+
+    // ---------------- 历史留底与回看（4.6 第一步） ----------------
+
+    #[test]
+    fn accepted_events_are_appended_to_history() {
+        let (st, _audio_rx) = state();
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-hist-1", "title_hint": "留底验收"
+            }),
+            EventOrigin::Live,
+        );
+        let rid = response["reminder_id"].as_str().unwrap().to_string();
+        let entries = st.history_entries();
+        assert_eq!(entries.len(), 1, "入账一条就留底一条");
+        let entry = &entries[0];
+        assert_eq!(entry.id, rid);
+        assert_eq!(entry.agent, "workbuddy");
+        assert!(!entry.occurred_at.is_empty(), "记录带发生时间");
+        assert_eq!(
+            entry.handoff, "session",
+            "落点信息一并留底，点击条目才能回到对应对话"
+        );
+        // 按 id 找回（回看条目点击回跳的数据来源）。
+        assert_eq!(st.history_find(&rid).unwrap().id, rid);
+    }
+
+    #[test]
+    fn deduped_and_suppressed_events_are_not_appended() {
+        let (st, _audio_rx) = state();
+        let event = json!({
+            "kind": "event", "agent": "workbuddy", "event": "needs_input",
+            "session_id": "s-hist-dedup", "title_hint": "留底去重验收"
+        });
+        st.handle_event(event.clone(), EventOrigin::Live);
+        assert_eq!(st.history_entries().len(), 1);
+        // 5 秒内的重复连发：去重命中，不再追加。
+        st.handle_event(event, EventOrigin::Live);
+        assert_eq!(st.history_entries().len(), 1, "去重命中的重复不另立一条");
+
+        // 出错提醒默认关（未入账）：不弹卡不出声不计数，也不留底。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "error",
+                "session_id": "s-hist-err", "title_hint": "留底静默验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.history_entries().len(), 1);
+    }
+
+    #[test]
+    fn startup_replay_events_are_appended_too() {
+        let (st, _audio_rx) = state();
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "zcode", "event": "needs_input",
+                "session_id": "sess_hist_replay", "title_hint": "补发留底验收"
+            }),
+            EventOrigin::StartupReplay,
+        );
+        let entries = st.history_entries();
+        assert_eq!(entries.len(), 1, "启动补发的积压提醒同样是入账，一并留底");
+        assert_eq!(entries[0].agent, "zcode");
+    }
+
+    #[test]
+    fn history_entries_are_newest_first() {
+        let (st, _audio_rx) = state();
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-hist-2", "title_hint": "留底顺序验收先"
+            }),
+            EventOrigin::Live,
+        );
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-hist-3", "title_hint": "留底顺序验收后"
+            }),
+            EventOrigin::Live,
+        );
+        let entries = st.history_entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "留底顺序验收后", "最新的排在最前");
+        assert_eq!(entries[1].title, "留底顺序验收先");
     }
 }

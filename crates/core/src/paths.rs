@@ -65,6 +65,12 @@ pub fn logs_dir() -> PathBuf {
     data_dir().join("logs")
 }
 
+/// 提醒历史目录（4.6）：提醒留底文件所在的独立目录，与诊断流水账（logs/）
+/// 分开存放。文件按「每行一条完整提醒记录」写入，方便按时间、按助手筛选。
+pub fn history_dir() -> PathBuf {
+    data_dir().join("history")
+}
+
 /// 安装目录：
 /// - Windows：%LOCALAPPDATA%\Programs\AgentBell（用户级，无需管理员）
 /// - 其余平台：数据目录下的 bin/
@@ -82,7 +88,7 @@ pub fn install_dir() -> PathBuf {
 }
 
 pub fn ensure_dirs() -> std::io::Result<()> {
-    for dir in [data_dir(), spool_dir(), sessions_dir(), logs_dir()] {
+    for dir in [data_dir(), spool_dir(), sessions_dir(), logs_dir(), history_dir()] {
         std::fs::create_dir_all(dir)?;
     }
     Ok(())

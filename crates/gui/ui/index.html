@@ -125,7 +125,9 @@
   }
   .message {
     font-size: 12px; line-height: 1.45; color: var(--text-dim);
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    /* 说明区多行自然换行（1.3 第 8 条）：待确认卡片要放得下「要做什么＋参数」；
+       超长仍在数据侧截 200 字（与语音口径一致），这里最多 6 行兜住极端宽度。 */
+    display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
   }
   .message:empty { display: none; }
 
@@ -447,6 +449,17 @@
       invoke("resize_card", { height: 178 });
     }
 
+    // 量出卡片内容真正需要的高度（临时解除撑满，与设置页 fitWindow 同一路数），
+    // 让宿主把窗口调到刚好放下——说明区多行后（1.3 第 8 条），「要做什么＋参数」
+    // 长的卡片要能多占几行，短的仍保持 178 的原有高度。上限 460 由宿主钳制。
+    function fitCard() {
+      const previous = cardEl.style.height;
+      cardEl.style.height = "auto";
+      const needed = Math.max(178, cardEl.scrollHeight);
+      cardEl.style.height = previous;
+      invoke("resize_card", { height: needed });
+    }
+
     window.agentbellShow = function (reminder, opts) {
       if (!reminder) return;
       showCardMode();
@@ -470,6 +483,9 @@
       openBtn.title = label || "";
 
       cardEl.title = "会话 " + (reminder.session_id || "-");
+
+      // 内容就位后按实际需要调窗口高度（说明区多行时卡片要多占几行）。
+      fitCard();
 
       // autoHideSecs 是宿主侧真实的收起秒数（0 = 不收起）：
       // 倒计时细条据它对齐，不再写死 8 秒。

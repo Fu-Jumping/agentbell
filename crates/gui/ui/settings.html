@@ -410,6 +410,15 @@
       </div>
     </div>
     <p class="hint">开着时，最近几分钟内敲过键盘或动过鼠标（人在场）就只弹卡加提示音、不念出来；空闲超过离席阈值（人已离开）恢复照常念。</p>
+    <div class="row">
+      <span>同类提醒冷却</span>
+      <div class="seg" id="cooldownSeg" role="radiogroup" aria-label="同类提醒冷却多久">
+        <button type="button" role="radio" data-v="off">关</button>
+        <button type="button" role="radio" data-v="one_minute">1 分钟</button>
+        <button type="button" role="radio" data-v="five_minutes">5 分钟</button>
+      </div>
+    </div>
+    <p class="hint">助手的同一件事反复触发时，冷却期内不再重复弹卡、只在原卡片上累计次数（×2、×3…）；反复太多次仍会响一声急促音提醒「情况不对劲」。默认关：5 秒内的连发照常合并。</p>
   </section>
 
   <section>
@@ -790,6 +799,7 @@
     paintSeg(document.getElementById("windowSeg"), settings.notify_replay_window);
     paintSeg(document.getElementById("screenSeg"), settings.card_screen);
     paintSeg(document.getElementById("soundVolSeg"), settings.sound_volume_mode);
+    paintSeg(document.getElementById("cooldownSeg"), settings.repeat_cooldown);
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -1087,6 +1097,10 @@
     current: () => settings.sound_volume_mode,
     set: (v) => { settings.sound_volume_mode = v; },
     after: paintSoundVolume
+  });
+  bindSeg(document.getElementById("cooldownSeg"), {
+    current: () => settings.repeat_cooldown,
+    set: (v) => { settings.repeat_cooldown = v; }
   });
 
   // ---- 音量与语速 ----

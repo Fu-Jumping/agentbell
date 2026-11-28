@@ -10,7 +10,7 @@ use tauri::image::Image;
 use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
-use crate::settings::{AlertStyle, NormalStyle, Settings, VoiceScope};
+use crate::settings::{AlertStyle, NormalStyle, RepeatCooldown, Settings, VoiceScope};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reminder {
@@ -982,16 +982,23 @@ impl AppState {
         let key = format!("{agent}|{session_id}|{event}");
         let now = Instant::now();
 
+        // 同类提醒冷却（1.3 第 9 条）：默认关时沿用 5 秒连发合并的现状；
+        // 选了 1/5 分钟档，整个冷却期内同类事件一律不重复弹卡，只并入已有
+        // 那条的重复计数。与连响报警互补：冷却压住的是连环弹卡，重复计数
+        // 照常累计，报警在累计到阈值时照常触发，两者各自独立生效。
+        let (merge_window, entry_ttl) =
+            cooldown_windows(self.settings.lock().unwrap().repeat_cooldown);
         let mut dedup = self.dedup.lock().unwrap();
-        dedup.retain(|_, (at, _, _)| now.duration_since(*at) < Duration::from_secs(10));
+        dedup.retain(|_, (at, _, _)| now.duration_since(*at) < entry_ttl);
         if let Some((at, reminder_id, count)) = dedup.get_mut(&key) {
-            if now.duration_since(*at) < Duration::from_secs(5) {
+            if now.duration_since(*at) < merge_window {
                 *count += 1;
                 let reminder_id = reminder_id.clone();
                 let count = *count;
                 drop(dedup);
-                // 连响报警：同一提醒 5 秒内重复累计到阈值时，额外放一声急促的双响，
-                // 给「助手陷在循环里反复触发」一个听得出来的信号。卡片上的 ×N
+                // 连响报警：同一提醒重复累计到阈值时，额外放一声急促的双响，
+                // 给「助手陷在循环里反复触发」一个听得出来的信号。冷却窗口
+                // 开着时也照常按累计次数触发，不受冷却压制。卡片上的 ×N
                 // 计数照常更新并已加大加醒目（界面样式见 index.html）。
                 if count == RAPID_REPEAT_ALERT_THRESHOLD {
                     self.play_repeat_alarm(level_for(&event));
@@ -1006,6 +1013,14 @@ impl AppState {
                         if !self.uses_system_notification() {
                             crate::win::show_reminder(self, reminder);
                         }
+                    }
+                }
+                // 待处理清单里的同一条也同步 ×N：冷却窗口拉长后，卡片可能已被
+                // 别的提醒顶下屏或被用户收起，托盘列表与角标里的重复次数仍是最新的。
+                if count > 1 {
+                    let mut pending = self.pending.lock().unwrap();
+                    if let Some(pending_reminder) = pending.iter_mut().find(|r| r.id == reminder_id) {
+                        pending_reminder.duplicates = count;
                     }
                 }
                 return json!({
@@ -1050,8 +1065,8 @@ impl AppState {
         drop(dedup);
 
         // 会话动态序号 +1：任何被接受的新事件都算该会话的新动态，
-        // 停掉这个会话上仍在等待的「无人回应重呼」。5 秒内的重复连发
-        // 与重复的同一份完成回复不算（那是提醒自己又来了一遍，不是新动态）。
+        // 停掉这个会话上仍在等待的「无人回应重呼」。冷却窗口内被合并的
+        // 重复连发与重复的同一份完成回复不算（那是提醒自己又来了一遍，不是新动态）。
         let session_key = format!("{agent}|{session_id}");
         {
             let mut seq = self.session_seq.lock().unwrap();
@@ -1591,6 +1606,21 @@ fn mask_upgrade_due(
     timeout: Duration,
 ) -> bool {
     enabled && level >= 2 && still_pending && !backed_out && armed_at.elapsed() >= timeout
+}
+
+/// 同类提醒冷却窗口（1.3 第 9 条）的纯逻辑换算：返回（合并窗口, 条目保留时长）。
+/// - 关（默认）：合并窗口 5 秒、条目保留 10 秒，与原有连发去重完全一致；
+/// - 1 分钟 / 5 分钟档：整个冷却期内同类事件都并入已有那条，条目保留到
+///   冷却结束再稍候片刻，便于老化清理（保留略长于窗口无副作用，只是晚一点删）。
+fn cooldown_windows(cooldown: RepeatCooldown) -> (Duration, Duration) {
+    match cooldown {
+        RepeatCooldown::Off => (Duration::from_secs(5), Duration::from_secs(10)),
+        RepeatCooldown::OneMinute => (Duration::from_secs(60), Duration::from_secs(65)),
+        RepeatCooldown::FiveMinutes => (
+            Duration::from_secs(5 * 60),
+            Duration::from_secs(5 * 60 + 5),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -2355,6 +2385,164 @@ mod tests {
             audio_rx.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+    }
+
+    // ---------------- 同类提醒冷却（1.3 第 9 条） ----------------
+
+    /// 把去重表里某条目的时间老化到 `secs` 秒前，模拟「距上次同类事件已过去 secs 秒」。
+    fn age_dedup(state: &AppState, agent: &str, session: &str, event: &str, secs: u64) {
+        let mut dedup = state.dedup.lock().unwrap();
+        let key = format!("{agent}|{session}|{event}");
+        if let Some((at, _, _)) = dedup.get_mut(&key) {
+            *at = Instant::now() - Duration::from_secs(secs);
+        }
+    }
+
+    #[test]
+    fn cooldown_windows_follow_setting_steps() {
+        // 关：5 秒合并、10 秒条目保留，与原有连发去重完全一致。
+        let (merge, ttl) = cooldown_windows(RepeatCooldown::Off);
+        assert_eq!(merge, Duration::from_secs(5));
+        assert_eq!(ttl, Duration::from_secs(10));
+        // 1 分钟 / 5 分钟档：整个冷却期内合并，条目保留略长于窗口便于清理。
+        let (merge, ttl) = cooldown_windows(RepeatCooldown::OneMinute);
+        assert_eq!(merge, Duration::from_secs(60));
+        assert_eq!(ttl, Duration::from_secs(65));
+        let (merge, ttl) = cooldown_windows(RepeatCooldown::FiveMinutes);
+        assert_eq!(merge, Duration::from_secs(300));
+        assert_eq!(ttl, Duration::from_secs(305));
+    }
+
+    #[test]
+    fn cooldown_on_merges_repeats_within_window() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().repeat_cooldown = RepeatCooldown::OneMinute;
+        let event = json!({
+            "kind": "event", "agent": "workbuddy", "event": "needs_input",
+            "session_id": "s-cool", "title_hint": "冷却验收"
+        });
+        let first = st.handle_event(event.clone(), EventOrigin::Live);
+        let rid = first["reminder_id"].as_str().unwrap().to_string();
+        let _ = audio_rx.try_recv().unwrap(); // 提示音
+        let _ = audio_rx.try_recv().unwrap(); // 语音
+
+        // 30 秒后又来一条同类事件：5 秒合并窗口早已过去，但冷却期内一律并入
+        // 已有那条——不弹新卡、不出声，重复计数 ×2 同步到当前卡片与待处理清单。
+        age_dedup(&st, "workbuddy", "s-cool", "needs_input", 30);
+        let second = st.handle_event(event.clone(), EventOrigin::Live);
+        assert_eq!(second["deduped"], json!(true), "冷却期内同类事件并入已有那条");
+        assert_eq!(second["reminder_id"], json!(rid), "合并进的是已有那条提醒");
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ), "冷却期内不重复出声");
+        let summary = st.current_summary();
+        assert_eq!(summary["id"], json!(rid));
+        assert_eq!(summary["duplicates"], json!(2), "当前卡片照常显示 ×N");
+        assert_eq!(st.pending_items()[0].duplicates, 2, "待处理清单同步 ×N");
+
+        // 仍在冷却期内（50 秒，距首条未满 1 分钟）的再一条：继续并入，×3。
+        age_dedup(&st, "workbuddy", "s-cool", "needs_input", 50);
+        let third = st.handle_event(event, EventOrigin::Live);
+        assert_eq!(third["deduped"], json!(true));
+        assert_eq!(st.current_summary()["duplicates"], json!(3));
+    }
+
+    #[test]
+    fn cooldown_off_keeps_current_5s_merge_only() {
+        let (st, _audio_rx) = state();
+        assert_eq!(
+            st.settings.lock().unwrap().repeat_cooldown,
+            RepeatCooldown::Off
+        );
+        let event = json!({
+            "kind": "event", "agent": "workbuddy", "event": "needs_input",
+            "session_id": "s-cool-off", "title_hint": "冷却关验收"
+        });
+        let first = st.handle_event(event.clone(), EventOrigin::Live);
+        let first_rid = first["reminder_id"].as_str().unwrap().to_string();
+        assert_eq!(first["deduped"], json!(false));
+        // 8 秒后（超出 5 秒合并窗口、又没有冷却）：照现状弹新的一条。
+        age_dedup(&st, "workbuddy", "s-cool-off", "needs_input", 8);
+        let second = st.handle_event(event, EventOrigin::Live);
+        assert_eq!(
+            second["deduped"], json!(false),
+            "冷却关时超 5 秒的同类事件照现状弹新的一条"
+        );
+        // 同会话同事件的旧待处理条目由 push_pending 换成最新一条（现状语义），
+        // 清单仍是 1 条，但已不是先前那条。
+        assert_eq!(st.pending(), 1);
+        assert_ne!(st.pending_items()[0].id, first_rid, "待处理清单里是新的一条");
+    }
+
+    #[test]
+    fn cooldown_expires_and_normal_alerting_resumes() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().repeat_cooldown = RepeatCooldown::OneMinute;
+        let event = json!({
+            "kind": "event", "agent": "workbuddy", "event": "needs_input",
+            "session_id": "s-cool-exp", "title_hint": "冷却过期验收"
+        });
+        let first = st.handle_event(event.clone(), EventOrigin::Live);
+        let rid = first["reminder_id"].as_str().unwrap().to_string();
+        let _ = audio_rx.try_recv().unwrap();
+        let _ = audio_rx.try_recv().unwrap();
+
+        // 冷却期内：并入已有那条。
+        age_dedup(&st, "workbuddy", "s-cool-exp", "needs_input", 30);
+        assert_eq!(
+            st.handle_event(event.clone(), EventOrigin::Live)["deduped"],
+            json!(true)
+        );
+
+        // 冷却期过后（距首条已 70 秒 > 1 分钟档）：恢复正常——同类事件
+        // 弹新的一条、照常出声；之前累计的重复次数由待处理清单的合并语义接续。
+        age_dedup(&st, "workbuddy", "s-cool-exp", "needs_input", 70);
+        let after = st.handle_event(event, EventOrigin::Live);
+        assert_eq!(after["deduped"], json!(false), "冷却过期恢复正常弹卡");
+        assert_ne!(
+            after["reminder_id"].as_str().unwrap(),
+            rid,
+            "冷却过期后是新的一条，不是并入旧的"
+        );
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ), "冷却过期后新提醒照常出声");
+    }
+
+    #[test]
+    fn cooldown_does_not_suppress_repeat_alarm() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().repeat_cooldown = RepeatCooldown::OneMinute;
+        let event = json!({
+            "kind": "event", "agent": "workbuddy", "event": "needs_input",
+            "session_id": "s-cool-alarm", "title_hint": "冷却与报警联动验收"
+        });
+        // 第一条：正常出声（提示音 + 语音），重复计数从 1 起算。
+        st.handle_event(event.clone(), EventOrigin::Live);
+        let _ = audio_rx.try_recv().unwrap();
+        let _ = audio_rx.try_recv().unwrap();
+
+        // 再来 4 条重复，分别距首条 10/20/30/40 秒——都在 1 分钟冷却期内、
+        // 全被合并不出声；重复计数照常累计，第 4 条重复（累计第 5 次）到
+        // 阈值时连响报警照常触发。冷却压的是连环弹卡，压不住报警。
+        let mut alarm_fired = false;
+        for elapsed in [10u64, 20, 30, 40] {
+            age_dedup(&st, "workbuddy", "s-cool-alarm", "needs_input", elapsed);
+            let response = st.handle_event(event.clone(), EventOrigin::Live);
+            assert_eq!(response["deduped"], json!(true), "冷却期内重复只并入不出声");
+            match audio_rx.try_recv() {
+                Ok(AudioJob::Alarm { level: 2 }) => {
+                    alarm_fired = true;
+                    assert_eq!(elapsed, 40, "报警应在累计到第 5 次时触发");
+                }
+                Ok(job) => panic!("冷却期内重复不应出声，却收到 {job:?}"),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(err) => panic!("音频通道异常断开：{err:?}"),
+            }
+        }
+        assert!(alarm_fired, "冷却期内重复累计到阈值，连响报警照常触发");
     }
 
     // ---------------- 无人回应重呼（3.1） ----------------

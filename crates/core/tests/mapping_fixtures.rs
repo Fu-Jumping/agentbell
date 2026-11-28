@@ -38,11 +38,15 @@ fn zcode_stop_fixture_maps_to_completed_with_fallback_title() {
 }
 
 #[test]
-fn zcode_permission_fixture_maps_to_needs_input() {
+fn zcode_permission_fixture_maps_to_needs_input_with_params() {
     let ev = map_event("zcode", "permission", &fixture("zcode/permission.json"), None).unwrap();
     assert_eq!(ev.event, "needs_input");
-    // payload 无 message 字段时回退到工具名。
-    assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认"));
+    // payload 无 message 字段时，由工具名 + tool_input 组出「要做什么＋参数」，
+    // 命令做参数、助手写的 description 做理由（1.3 第 8 条），不再只报工具名。
+    assert_eq!(
+        ev.message.as_deref(),
+        Some("工具 Bash 请求确认：cargo test（跑测试）")
+    );
 }
 
 #[test]
@@ -195,7 +199,7 @@ fn workbuddy_idle_prompt_fixture_is_silent() {
 }
 
 #[test]
-fn workbuddy_permission_fixture_falls_back_to_tool_name() {
+fn workbuddy_permission_fixture_composes_command() {
     let ev = map_event(
         "workbuddy",
         "permission",
@@ -204,5 +208,26 @@ fn workbuddy_permission_fixture_falls_back_to_tool_name() {
     )
     .unwrap();
     assert_eq!(ev.event, "needs_input");
-    assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认"));
+    // WorkBuddy 的 PermissionRequest 同样带 tool_input.command：说明里组入要跑的命令。
+    assert_eq!(
+        ev.message.as_deref(),
+        Some("工具 Bash 请求确认：cargo build --release")
+    );
+}
+
+#[test]
+fn workbuddy_notification_fixture_keeps_agent_wording() {
+    // Notification 类待确认只有 message、没有 tool_input：沿用助手原话，不硬凑参数。
+    let ev = map_event(
+        "claudecode",
+        "permission",
+        &fixture("claudecode/notification.json"),
+        None,
+    )
+    .unwrap();
+    assert!(ev
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("permission"));
 }

@@ -228,6 +228,20 @@ pub enum NotifyReplayWindow {
     Off,
 }
 
+/// 同类提醒冷却（1.3 第 9 条）：同一会话同一事件的冷却期设置。冷却期内
+/// 同类事件一律不重复弹卡，只并入已有那条的重复计数（连响报警照常按
+/// 累计阈值触发，两者互补、各自独立生效）。默认关——沿用 5 秒连发合并的现状。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatCooldown {
+    /// 关（默认）：只有 5 秒内的连发合并，行为与从前完全一致。
+    Off,
+    /// 冷却 1 分钟。
+    OneMinute,
+    /// 冷却 5 分钟。
+    FiveMinutes,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -332,6 +346,9 @@ pub struct Settings {
     /// 提醒形式（4.3）：弹卡片（默认）或系统通知，二选一避免双重弹。
     /// 选系统通知时实时提醒不再弹自绘卡片，改发 Windows 系统通知。
     pub alert_style: AlertStyle,
+    /// 同类提醒冷却（1.3 第 9 条）：冷却期内同类事件不重复弹卡、只累计次数。
+    /// 默认关，保持 5 秒连发合并的现状行为。
+    pub repeat_cooldown: RepeatCooldown,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -396,8 +413,9 @@ impl Default for Settings {
             // 全屏遮罩是最后一级干预手段，默认关；超时档取中间的 5 分钟。
             mask_enabled: false,
             mask_timeout_mins: 5,
-            // 提醒形式沿用现状：弹自绘卡片。
+            // 提醒形式沿用现状：弹自绘卡片；同类提醒冷却默认关（5 秒连发合并不变）。
             alert_style: AlertStyle::Card,
+            repeat_cooldown: RepeatCooldown::Off,
         }
     }
 }
@@ -1196,5 +1214,50 @@ mod tests {
         assert!(!settings.mask_enabled);
         assert_eq!(settings.mask_timeout_mins, 5);
         assert_eq!(settings.alert_style, AlertStyle::Card);
+    }
+
+    // ---------------- 同类提醒冷却（1.3 第 9 条） ----------------
+
+    #[test]
+    fn repeat_cooldown_defaults_to_off() {
+        assert_eq!(
+            Settings::default().repeat_cooldown,
+            RepeatCooldown::Off,
+            "同类提醒冷却默认关，保持 5 秒连发合并的现状行为"
+        );
+    }
+
+    #[test]
+    fn repeat_cooldown_roundtrip() {
+        let mut settings = Settings::default();
+        settings.repeat_cooldown = RepeatCooldown::OneMinute;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.repeat_cooldown, RepeatCooldown::OneMinute);
+        assert!(raw.contains("repeat_cooldown"));
+
+        let mut settings = Settings::default();
+        settings.repeat_cooldown = RepeatCooldown::FiveMinutes;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.repeat_cooldown, RepeatCooldown::FiveMinutes);
+    }
+
+    /// 手改设置文件写进不认识的冷却档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底（关）。
+    #[test]
+    fn unknown_repeat_cooldown_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "repeat_cooldown": "ten_minutes" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败，由 load() 回到默认值兜底"
+        );
+        assert_eq!(Settings::default().repeat_cooldown, RepeatCooldown::Off);
+
+        // 旧版设置文件没有这一项时取默认（关）。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "bottom_left", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert_eq!(settings.repeat_cooldown, RepeatCooldown::Off);
     }
 }

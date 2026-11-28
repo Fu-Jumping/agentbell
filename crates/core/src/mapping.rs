@@ -110,6 +110,63 @@ fn is_abnormal_stop(payload: &Value) -> bool {
     )
 }
 
+/// 待确认卡片的工具确认说明（1.3 第 8 条）：PermissionRequest 类负载没有现成
+/// 文案（message/reason）时，由工具名 + tool_input 组出「要做什么＋关键参数」，
+/// 不再只报工具名。各家 hook 的参数字段名不一，按常见候选逐个认领，能认出几个
+/// 说几个；一个关键参数都认不出时返回 None，由调用方沿用「工具 X 请求确认」的
+/// 现状口径。tool_input 里助手自己写的 description（如 Bash 的理由）括在末尾。
+fn tool_request_message(tool: Option<&str>, tool_input: Option<&Value>) -> Option<String> {
+    let tool = tool?;
+    let mut params: Vec<String> = Vec::new();
+    let mut reason = String::new();
+    match tool_input {
+        Some(Value::String(text)) => {
+            // 少数宿主把参数直接放成一段文字：照抄为关键参数。
+            let text = util::clean_text(text);
+            if !text.is_empty() {
+                params.push(util::truncate(&text, 80));
+            }
+        }
+        Some(Value::Object(map)) => {
+            // 按常见程度认领：命令、文件路径、网址、检索式；重复值只认一次。
+            for key in [
+                "command",
+                "file_path",
+                "filePath",
+                "path",
+                "file",
+                "url",
+                "pattern",
+                "query",
+            ] {
+                if let Some(value) = map.get(key).and_then(|v| v.as_str()) {
+                    let value = util::clean_text(value);
+                    if !value.is_empty() && !params.contains(&value) {
+                        params.push(util::truncate(&value, 80));
+                    }
+                }
+            }
+            // 助手给出的理由（如 Bash 的 description）。
+            if let Some(text) = map.get("description").and_then(|v| v.as_str()) {
+                reason = util::clean_text(text);
+            }
+        }
+        _ => {}
+    }
+    if params.is_empty() && reason.is_empty() {
+        return None;
+    }
+    let mut message = format!("工具 {tool} 请求确认");
+    if !params.is_empty() {
+        message.push_str(&format!("：{}", params.join("，")));
+    }
+    // 理由与关键参数同文（助手拿命令本身当说明）时不重复展示。
+    if !reason.is_empty() && !params.contains(&reason) {
+        message.push_str(&format!("（{}）", util::truncate(&reason, 60)));
+    }
+    Some(message)
+}
+
 /// UserPromptSubmit → 标题线索。
 /// 宿主注入的 system-reminder / task-notification 块不是用户提问，剥离后没有正文则不落盘。
 pub fn map_prompt(payload: &Value) -> Option<PromptHint> {
@@ -231,8 +288,13 @@ pub fn map_event(
             }
 
             let tool = pick(payload, &["tool_name", "toolName"]);
+            // 待确认说明（1.3 第 8 条）：优先用各家现成的文案（助手自己的措辞）；
+            // 没有文案时由工具名 + tool_input 组出「要做什么＋关键参数」，
+            // 连工具名都没有才留空（与原行为一致）。
+            let tool_input = payload.get("tool_input").or_else(|| payload.get("toolInput"));
             let message = pick(payload, &["message", "reason", "display_reason"])
                 .map(util::clean_text)
+                .or_else(|| tool_request_message(tool, tool_input))
                 .or_else(|| tool.map(|t| format!("工具 {t} 请求确认")));
             let mut ev = Event::new(agent, "needs_input", "hook");
             ev.session_id = session_id;
@@ -492,6 +554,98 @@ mod tests {
         .unwrap();
         assert_eq!(ev.event, "needs_input");
         assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认"));
+    }
+
+    // ---------------- 待确认说明带参数（1.3 第 8 条） ----------------
+
+    #[test]
+    fn tool_request_message_composes_command_and_description() {
+        let input = json!({"command": "cargo test", "description": "跑测试"});
+        assert_eq!(
+            tool_request_message(Some("Bash"), Some(&input)),
+            Some("工具 Bash 请求确认：cargo test（跑测试）".into()),
+            "命令做参数、description 做理由，组出一句完整说明"
+        );
+        // 只有命令没有理由：只带参数。
+        let input = json!({"command": "cargo build --release"});
+        assert_eq!(
+            tool_request_message(Some("Bash"), Some(&input)),
+            Some("工具 Bash 请求确认：cargo build --release".into())
+        );
+        // 文件工具：带路径。
+        let input = json!({"file_path": "E:\\work\\demo\\src\\main.rs"});
+        assert_eq!(
+            tool_request_message(Some("Edit"), Some(&input)),
+            Some("工具 Edit 请求确认：E:\\work\\demo\\src\\main.rs".into())
+        );
+    }
+
+    #[test]
+    fn tool_request_message_without_usable_input_falls_back() {
+        // 没有 tool_input：沿用「工具 X 请求确认」的现状口径。
+        assert_eq!(tool_request_message(Some("Bash"), None), None);
+        // tool_input 里只有认不出的键（如整段代码 diff）：不硬凑，退回现状口径。
+        let input = json!({"old_string": "a", "new_string": "b", "timeout": 30});
+        assert_eq!(tool_request_message(Some("Edit"), Some(&input)), None);
+        // 键值全是空白：同样退回。
+        let input = json!({"command": "   "});
+        assert_eq!(tool_request_message(Some("Bash"), Some(&input)), None);
+        // 连工具名都没有：不出说明。
+        let input = json!({"command": "ls"});
+        assert_eq!(tool_request_message(None, Some(&input)), None);
+    }
+
+    #[test]
+    fn tool_request_message_handles_string_input_and_dedupes() {
+        // 少数宿主把参数放成一段文字：照抄为关键参数。
+        assert_eq!(
+            tool_request_message(Some("Run"), Some(&json!("rm -rf build"))),
+            Some("工具 Run 请求确认：rm -rf build".into())
+        );
+        // 命令与理由同文时不重复展示。
+        let input = json!({"command": "跑测试", "description": "跑测试"});
+        assert_eq!(
+            tool_request_message(Some("Bash"), Some(&input)),
+            Some("工具 Bash 请求确认：跑测试".into())
+        );
+    }
+
+    #[test]
+    fn permission_message_prefers_agent_wording_over_composed() {
+        // 助手自己的措辞与 tool_input 同时在时，优先用助手的原话（现状优先级不变）。
+        let ev = map_event(
+            "zcode",
+            "permission",
+            &json!({
+                "session_id": "s1",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "message": "需要运行测试来验证修复"
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ev.message.as_deref(), Some("需要运行测试来验证修复"));
+    }
+
+    #[test]
+    fn permission_tool_input_camel_case_is_recognized() {
+        // camelCase 键名（toolInput / filePath）同样认领。
+        let ev = map_event(
+            "zcode",
+            "permission",
+            &json!({
+                "session_id": "s1",
+                "toolName": "Edit",
+                "toolInput": {"filePath": "src/main.rs"}
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            ev.message.as_deref(),
+            Some("工具 Edit 请求确认：src/main.rs")
+        );
     }
 
     #[test]

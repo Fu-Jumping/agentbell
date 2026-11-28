@@ -380,6 +380,91 @@ fn hwnd_of(window: &WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
     Some(windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void))
 }
 
+// ---------------- 全屏感知与键鼠空闲查询（3.5 / 1.3-2） ----------------
+
+/// 全屏判定纯逻辑（3.5）：窗口矩形与它所在显示器的完整矩形完全重合，
+/// 才算「铺满了整块屏幕」。显示器矩形取不到（None，查询失败或特殊窗口）
+/// 一律按非全屏处理——宁可不静音也不误静音。最大化窗口带着看不见的调整
+/// 边框（四周多出约 8 像素），不会与显示器矩形重合，因此不算全屏。
+pub fn is_fullscreen_rects(
+    win: (i32, i32, i32, i32),
+    monitor: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    match monitor {
+        Some(m) => win == m,
+        None => false,
+    }
+}
+
+/// 键鼠空闲纯逻辑（1.3-2）：距最后一次键鼠输入过了多少秒。
+/// GetTickCount 的计数值约 49.7 天绕回一次，用回绕减法算差值，
+/// 绕回后也不会算出天文数字。
+pub fn input_idle_secs(last_input_tick: u32, now_tick: u32) -> u64 {
+    u64::from(now_tick.wrapping_sub(last_input_tick)) / 1000
+}
+
+/// 当前最前面的窗口是否铺满了它所在的整块显示器（3.5）。提醒到达时查一次，
+/// 不做后台常盯：取前台窗口矩形，与该窗口所在显示器的完整矩形比较。
+/// 任何一步探不准（没有前台窗口、取不到窗口矩形、取不到显示器信息）
+/// 都按非全屏返回 false——宁可不静音也不误静音；个别游戏或无边框全屏
+/// 可能探不准，属于此列。
+#[cfg(windows)]
+pub fn fullscreen_window_detected() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut win_rect = RECT::default();
+        if GetWindowRect(hwnd, &mut win_rect).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let rect = |r: &RECT| (r.left, r.top, r.right, r.bottom);
+        is_fullscreen_rects(rect(&win_rect), Some(rect(&info.rcMonitor)))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn fullscreen_window_detected() -> bool {
+    false
+}
+
+/// 距最后一次键鼠输入过去了多少秒；探不准（接口查询失败）返回 None，
+/// 上层按「不知道」处理——照常发声，不误静音。
+#[cfg(windows)]
+pub fn input_idle_secs_now() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return None;
+    }
+    Some(input_idle_secs(info.dwTime, unsafe { GetTickCount() }))
+}
+
+#[cfg(not(windows))]
+pub fn input_idle_secs_now() -> Option<u64> {
+    None
+}
+
 // ---------------- 定位与显示 ----------------
 
 /// 计算「本进程坐标空间 → 真实物理像素」下，把逻辑尺寸换算成应传给 SetWindowPos 的值。
@@ -996,3 +1081,41 @@ fn open_program(_program: &str, _parameters: &str) -> bool {
 #[cfg(windows)]
 const SW_HIDE: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD =
     windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---------------- 全屏感知（3.5） ----------------
+
+    #[test]
+    fn fullscreen_requires_exact_rect_match() {
+        // 窗口矩形与显示器矩形完全重合才算铺满整块屏幕。
+        assert!(is_fullscreen_rects((0, 0, 1920, 1080), Some((0, 0, 1920, 1080))));
+        // 多显示器里坐标为负的那块屏同样按矩形重合判定。
+        assert!(is_fullscreen_rects((-1920, 0, 0, 1080), Some((-1920, 0, 0, 1080))));
+
+        // 最大化窗口带着看不见的调整边框（约 8 像素）：不算全屏，不误静音。
+        assert!(!is_fullscreen_rects((-8, -8, 1928, 1088), Some((0, 0, 1920, 1080))));
+        // 工作区大小的窗口（留了任务栏）不算全屏。
+        assert!(!is_fullscreen_rects((0, 0, 1920, 1040), Some((0, 0, 1920, 1080))));
+        // 一边差一像素也不算。
+        assert!(!is_fullscreen_rects((0, 0, 1920, 1079), Some((0, 0, 1920, 1080))));
+
+        // 显示器矩形取不到（查询失败、特殊窗口）：一律按非全屏——宁可不静音也不误静音。
+        assert!(!is_fullscreen_rects((0, 0, 1920, 1080), None));
+    }
+
+    // ---------------- 键鼠空闲（1.3-2） ----------------
+
+    #[test]
+    fn input_idle_secs_counts_seconds_and_survives_tick_wrap() {
+        assert_eq!(input_idle_secs(1_000, 61_000), 60);
+        assert_eq!(input_idle_secs(500, 999), 0, "不足一秒按 0 秒");
+        assert_eq!(input_idle_secs(999, 1_000), 0);
+        // 计数值约 49.7 天绕回一次：绕回后差值仍是真实经过的秒数，
+        // 而不是「计数值一大一小」直觉下的天文数字。
+        let near_wrap = u32::MAX - 1_000;
+        assert_eq!(input_idle_secs(near_wrap, 2_000), 3);
+    }
+}

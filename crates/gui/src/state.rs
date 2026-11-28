@@ -317,12 +317,56 @@ impl AppState {
         s.quiet_enabled && minute_in_window(local_minute_now(), s.quiet_start_min, s.quiet_end_min)
     }
 
+    /// 发声前的公共判断链前段，按优先级从高到低：
+    /// 静音/一键暂停 → 免打扰时段 → 全屏感知（3.5）。返回 true 表示到这里
+    /// 已经决定「提示音与语音全部跳过」：
+    /// - 静音与免打扰时段是完全无声的最高级别；
+    /// - 全屏感知在「最前面的窗口铺满整块显示器」（会议共享屏幕、全屏视频、
+    ///   游戏）时把声音一并跳过——卡片照常弹出，本就不抢焦点，语音绝不在
+    ///   会议里念出来。只在提醒到达时查一次，不做后台常盯；探不准一律按
+    ///   非全屏处理，宁可不静音也不误静音。
+    fn sound_fully_suppressed(&self) -> bool {
+        if self.is_muted() || self.in_dnd_window() {
+            return true;
+        }
+        let enabled = self.settings.lock().unwrap().fullscreen_mute;
+        if !enabled {
+            return false;
+        }
+        let fullscreen = crate::win::fullscreen_window_detected();
+        if fullscreen {
+            crate::pipe::log("suppress sound reason=fullscreen");
+        }
+        fullscreen
+    }
+
+    /// 离席语音抑制（1.3-2）是否生效：设置开启且最近 N 分钟内有键鼠活动
+    /// （用户在场）——只弹卡加提示音、不念话；键鼠空闲超过阈值（视为离席）
+    /// 恢复照常念。空闲时长探不准按离席处理（照常念，不误静音）。
+    fn presence_voice_suppressed(&self) -> bool {
+        let (enabled, idle_mins) = {
+            let s = self.settings.lock().unwrap();
+            (s.presence_voice_suppress, s.presence_idle_mins)
+        };
+        // 开关没开就不做系统查询，别白跑一趟。
+        if !enabled {
+            return false;
+        }
+        let suppressed =
+            voice_suppressed_by_presence(true, idle_mins, crate::win::input_idle_secs_now());
+        if suppressed {
+            crate::pipe::log("suppress voice reason=user_active");
+        }
+        suppressed
+    }
+
     /// 按当前设置发出提示音与语音播报。优先级从高到低：
-    /// 静音 / 免打扰时段（完全无声不念话）→ 会议模式（不出语音、提示音一律最轻）
-    /// → 夜间轻声（换最轻星号音、语音音量减半）。
+    /// 静音 / 免打扰时段（完全无声不念话）→ 全屏感知（提示音与语音全跳过，3.5）
+    /// → 会议模式（不出语音、提示音一律最轻）→ 夜间轻声（换最轻星号音、语音音量
+    /// 减半）→ 离席语音抑制（只跳过语音，1.3-2）→ 正常发声。
     /// 提示音按「助手专属 → 事件档位 → 全局 → 系统默认」的顺序取音（3.4）。
     fn play_alert(&self, agent: &str, level: u8, speech: String) {
-        if self.is_muted() || self.in_dnd_window() {
+        if self.sound_fully_suppressed() {
             return;
         }
         let meeting = self.meeting_active();
@@ -336,7 +380,8 @@ impl AppState {
         if sound {
             let _ = self.audio.send(self.alert_sound_job(agent, level, light));
         }
-        if voice && !meeting && (scope == VoiceScope::All || level >= 2) {
+        let suppress_voice = self.presence_voice_suppressed();
+        if voice && !meeting && !suppress_voice && (scope == VoiceScope::All || level >= 2) {
             let (volume, voice_id, rate) = {
                 let s = self.settings.lock().unwrap();
                 // 夜间轻声：语音音量压到设置值的一半。
@@ -392,9 +437,10 @@ impl AppState {
     }
 
     /// 连响报警：同一提醒短时间重复太多时额外放一声急促的双响。
-    /// 与普通提醒同样受静音、免打扰时段约束；会议模式与夜间轻声降到最轻一档。
+    /// 与普通提醒同样受静音、免打扰时段、全屏感知约束；会议模式与夜间轻声
+    /// 降到最轻一档。
     fn play_repeat_alarm(&self, level: u8) {
-        if self.is_muted() || self.in_dnd_window() {
+        if self.sound_fully_suppressed() {
             return;
         }
         let sound_on = self.settings.lock().unwrap().sound;
@@ -408,9 +454,10 @@ impl AppState {
 
     /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则，
     /// 含助手专属音），`heavy=true` 换成最重的错误档系统警告音。会议模式与夜间
-    /// 轻声时段一并降到最轻档；静音与免打扰时段内不出声（重呼只有声、不念话）。
+    /// 轻声时段一并降到最轻档；静音、免打扰时段与全屏感知下不出声
+    /// （重呼只有声、不念话）。
     fn play_realert_sound(&self, agent: &str, level: u8, heavy: bool) {
-        if self.is_muted() || self.in_dnd_window() {
+        if self.sound_fully_suppressed() {
             return;
         }
         let light = self.meeting_active() || self.in_quiet_window();
@@ -1332,6 +1379,19 @@ fn speech_excerpt(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// 离席语音抑制纯逻辑（1.3-2）：开关开启且键鼠空闲时长小于阈值（最近几分钟内
+/// 有键鼠活动、人在场）才抑制语音；空闲达到阈值（视为离席）或空闲时长探不准
+/// （`idle_secs` 为 None）都照常念——宁可不静音也不误静音。
+fn voice_suppressed_by_presence(enabled: bool, idle_mins: u32, idle_secs: Option<u64>) -> bool {
+    if !enabled {
+        return false;
+    }
+    match idle_secs {
+        Some(idle) => idle < u64::from(idle_mins) * 60,
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2146,6 +2206,27 @@ mod tests {
         assert!(st.realert_finished(&rid, key, seq));
         // 序号没变、提醒还在当前卡片上时不误停。
         assert!(!st.realert_finished(&new_rid, key, new_seq));
+    }
+
+    // ---------------- 离席语音抑制（1.3-2） ----------------
+
+    #[test]
+    fn presence_voice_suppresses_only_while_user_is_active() {
+        // 开关没开：永不抑制，照常念。
+        assert!(!voice_suppressed_by_presence(false, 3, Some(0)));
+
+        // 开关开了、刚敲过键盘（人在场）：不念话。
+        assert!(voice_suppressed_by_presence(true, 3, Some(0)));
+        // 阈值按秒计算：3 分钟档下 179 秒仍在场，180 秒整就算离席（恢复照常念）。
+        assert!(voice_suppressed_by_presence(true, 3, Some(179)));
+        assert!(!voice_suppressed_by_presence(true, 3, Some(180)));
+
+        // 空闲时长探不准（查询失败）：按离席处理——宁可不静音也不误静音。
+        assert!(!voice_suppressed_by_presence(true, 3, None));
+
+        // 换档生效：1 分钟档下 61 秒已算离席；10 分钟档下 61 秒仍在场。
+        assert!(!voice_suppressed_by_presence(true, 1, Some(61)));
+        assert!(voice_suppressed_by_presence(true, 10, Some(61)));
     }
 
     // ---------------- 语音念详情的截断 ----------------

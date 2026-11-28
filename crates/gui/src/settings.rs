@@ -290,6 +290,15 @@ pub struct Settings {
     /// 按助手关闭提醒（2.7）：列表里的助手一切提醒不入账——不弹卡、不出声、
     /// 不计数（入账最前面就滤掉）。不在列表里的助手默认全开。
     pub muted_agents: Vec<String>,
+    /// 全屏时自动静音（3.5）：最前面的窗口铺满整块显示器（会议共享屏幕、全屏
+    /// 视频、游戏）时提示音与语音全部跳过，卡片照常弹出。默认关。
+    pub fullscreen_mute: bool,
+    /// 有人敲键盘时不出语音（1.3-2 离席感知）：最近几分钟内有键鼠活动（人在场）
+    /// 只弹卡加提示音、不念话；键鼠空闲超过阈值（视为离席）恢复照常念。默认关。
+    pub presence_voice_suppress: bool,
+    /// 离席感知的空闲阈值分钟数（1.3-2）：固定档 1/3/5/10，界外的值在保存时
+    /// 回到默认 3。
+    pub presence_idle_mins: u32,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -341,6 +350,11 @@ impl Default for Settings {
             // 助手专属音默认一个都没有（都走全局）；助手提醒默认全开（不静音谁）。
             agent_sound_files: HashMap::new(),
             muted_agents: Vec::new(),
+            // 全屏自动静音与「有人敲键盘时不出语音」都是锦上添花的可选设置，
+            // 默认关：探不准的时候宁可照常响，也不让用户莫名听不到提醒。
+            fullscreen_mute: false,
+            presence_voice_suppress: false,
+            presence_idle_mins: 3,
         }
     }
 }
@@ -470,6 +484,15 @@ fn clamp_auto_hide_secs(secs: u32) -> u32 {
     }
 }
 
+/// 「有人敲键盘时不出语音」的离席阈值只认这几档（1.3-2）：1/3/5/10 分钟。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 3 分钟。
+fn clamp_presence_idle_mins(mins: u32) -> u32 {
+    match mins {
+        1 | 3 | 5 | 10 => mins,
+        _ => 3,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
@@ -487,6 +510,7 @@ pub fn save_settings(
     next.voice_rate = next.voice_rate.clamp(-10, 10);
     next.sound_volume = next.sound_volume.clamp(1, 100);
     next.auto_hide_secs = clamp_auto_hide_secs(next.auto_hide_secs);
+    next.presence_idle_mins = clamp_presence_idle_mins(next.presence_idle_mins);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -986,5 +1010,51 @@ mod tests {
         let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
         assert!(settings.agent_sound_files.is_empty());
         assert!(settings.muted_agents.is_empty());
+    }
+
+    // ---------------- 全屏静音 / 离席语音抑制（3.5 / 1.3-2） ----------------
+
+    #[test]
+    fn fullscreen_and_presence_settings_default_off() {
+        let settings = Settings::default();
+        assert!(!settings.fullscreen_mute, "全屏时自动静音默认关");
+        assert!(
+            !settings.presence_voice_suppress,
+            "有人敲键盘时不出语音默认关"
+        );
+        assert_eq!(settings.presence_idle_mins, 3, "离席阈值默认 3 分钟");
+    }
+
+    #[test]
+    fn fullscreen_and_presence_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.fullscreen_mute = true;
+        settings.presence_voice_suppress = true;
+        settings.presence_idle_mins = 10;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.fullscreen_mute);
+        assert!(parsed.presence_voice_suppress);
+        assert_eq!(parsed.presence_idle_mins, 10);
+        assert!(raw.contains("fullscreen_mute") && raw.contains("presence_idle_mins"));
+    }
+
+    #[test]
+    fn old_settings_file_gets_fullscreen_and_presence_defaults() {
+        let raw = r#"{ "position": "bottom_center", "sound": true, "voice": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert!(!settings.fullscreen_mute);
+        assert!(!settings.presence_voice_suppress);
+        assert_eq!(settings.presence_idle_mins, 3);
+    }
+
+    #[test]
+    fn presence_idle_mins_accepts_only_known_steps() {
+        for mins in [1, 3, 5, 10] {
+            assert_eq!(clamp_presence_idle_mins(mins), mins);
+        }
+        assert_eq!(clamp_presence_idle_mins(0), 3, "界外的值回到默认 3 分钟");
+        assert_eq!(clamp_presence_idle_mins(2), 3);
+        assert_eq!(clamp_presence_idle_mins(60), 3);
     }
 }

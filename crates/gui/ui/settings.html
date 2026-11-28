@@ -350,6 +350,27 @@
       <input type="time" id="quietEnd" aria-label="安静时段结束时间" />
     </div>
     <p class="hint">免打扰时段不出声也不念话，卡片照弹、照常计数；安静时段提示音换最轻一档、语音音量减半。起止可以跨零点；托盘里的临时静音随时可用。</p>
+    <label class="toggle">
+      <input type="checkbox" id="fullscreenMute" />
+      <span class="switch"></span>
+      <span>全屏时自动静音</span>
+    </label>
+    <p class="hint">最前面的窗口铺满整块屏幕（共享屏幕的会议、全屏视频、游戏）时不出声也不念话，卡片照常弹出；个别游戏或无边框全屏可能探不准，探不准时照常出声。</p>
+    <label class="toggle">
+      <input type="checkbox" id="presenceVoice" />
+      <span class="switch"></span>
+      <span>有人敲键盘时不出语音</span>
+    </label>
+    <div class="row sub" id="presenceIdleRow">
+      <span>离席阈值</span>
+      <div class="seg" id="presenceIdleSeg" role="radiogroup" aria-label="键鼠空闲多久算离席">
+        <button type="button" role="radio" data-v="1">1 分钟</button>
+        <button type="button" role="radio" data-v="3">3 分钟</button>
+        <button type="button" role="radio" data-v="5">5 分钟</button>
+        <button type="button" role="radio" data-v="10">10 分钟</button>
+      </div>
+    </div>
+    <p class="hint">开着时，最近几分钟内敲过键盘或动过鼠标（人在场）就只弹卡加提示音、不念出来；空闲超过离席阈值（人已离开）恢复照常念。</p>
   </section>
 
   <section>
@@ -650,6 +671,8 @@
     document.getElementById("dndTimes").classList.toggle("off", !settings.dnd_enabled);
     document.getElementById("dndHideToggle").classList.toggle("off", !settings.dnd_enabled);
     document.getElementById("quietTimes").classList.toggle("off", !settings.quiet_enabled);
+    // 离席阈值只对「有人敲键盘时不出语音」生效：开关关着就整行变灰。
+    document.getElementById("presenceIdleRow").classList.toggle("off", !settings.presence_voice_suppress);
   }
 
   function paintVoiceExtras() {
@@ -708,8 +731,11 @@
     document.getElementById("dndEnabled").checked = settings.dnd_enabled;
     document.getElementById("dndHideCards").checked = settings.dnd_hide_cards;
     document.getElementById("quietEnabled").checked = settings.quiet_enabled;
+    document.getElementById("fullscreenMute").checked = settings.fullscreen_mute;
+    document.getElementById("presenceVoice").checked = settings.presence_voice_suppress;
     document.getElementById("autostart").checked = settings.autostart;
 
+    paintSeg(document.getElementById("presenceIdleSeg"), settings.presence_idle_mins);
     paintSeg(document.getElementById("hideSeg"), settings.auto_hide_secs);
     paintSeg(document.getElementById("styleSeg"), settings.normal_style);
     paintSeg(document.getElementById("scopeSeg"), settings.voice_scope);
@@ -938,6 +964,15 @@
     paintTimesOff();
     save();
   });
+  document.getElementById("fullscreenMute").addEventListener("change", (e) => {
+    settings.fullscreen_mute = e.target.checked;
+    save();
+  });
+  document.getElementById("presenceVoice").addEventListener("change", (e) => {
+    settings.presence_voice_suppress = e.target.checked;
+    paintTimesOff();
+    save();
+  });
   document.getElementById("autostart").addEventListener("change", (e) => {
     settings.autostart = e.target.checked;
     save();
@@ -948,6 +983,10 @@
   bindSeg(document.getElementById("hideSeg"), {
     current: () => settings.auto_hide_secs,
     set: (v) => { settings.auto_hide_secs = Number(v); }
+  });
+  bindSeg(document.getElementById("presenceIdleSeg"), {
+    current: () => settings.presence_idle_mins,
+    set: (v) => { settings.presence_idle_mins = Number(v); }
   });
   bindSeg(document.getElementById("styleSeg"), {
     current: () => settings.normal_style,

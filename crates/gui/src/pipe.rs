@@ -1,4 +1,4 @@
-use crate::state::AppState;
+use crate::state::{AppState, EventOrigin};
 use agentbell_core::paths;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -102,7 +102,7 @@ fn handle_line(state: &AppState, line: &str) -> String {
     let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
 
     match kind {
-        "event" => state.handle_event(payload).to_string(),
+        "event" => state.handle_event(payload, EventOrigin::Live).to_string(),
         "command" => {
             let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
             match action {

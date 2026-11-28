@@ -1,3 +1,4 @@
+use crate::settings::Position;
 use crate::state::{AppState, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -90,8 +91,9 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let m60 = MenuItem::with_id(app, "mute60", "静音 1 小时", true, None::<&str>)?;
     let m180 = MenuItem::with_id(app, "mute180", "静音 3 小时", true, None::<&str>)?;
     let mute_menu = Submenu::with_items(app, "静音", true, &[&m30, &m60, &m180, &unmute])?;
+    let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 AgentBell", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&test, &show, &list, &mute_menu, &quit])?;
+    let menu = Menu::with_items(app, &[&test, &show, &list, &mute_menu, &settings_item, &quit])?;
 
     let tray_state = state.clone();
     let mut builder = TrayIconBuilder::new()
@@ -115,6 +117,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "unmute" => {
                 tray_state.mute_for_minutes(0);
             }
+            "settings" => open_settings(app),
             _ => {}
         });
 
@@ -159,7 +162,69 @@ pub fn show_reminder(state: &AppState, reminder: &Reminder) {
         "window.agentbellShow && window.agentbellShow({payload});"
     ));
 
-    anchor_and_show(&window, 380.0, 178.0);
+    anchor_card(state, &window, 380.0, 178.0);
+}
+
+/// 按当前设置位置摆放卡片，并记住这次用的尺寸（换位置时按它重新摆放）。
+fn anchor_card(state: &AppState, window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+    *state.card_size.lock().unwrap() = (logical_w, logical_h);
+    let pos = state.settings.lock().unwrap().position;
+    anchor_and_show(window, logical_w, logical_h, pos);
+}
+
+/// 设置里换了弹窗位置：卡片正挂在屏幕上就立刻挪过去，没显示时保持不动。
+/// 这样切换位置马上能看到效果，不用再发一条测试提醒去确认。
+pub fn reanchor_card(state: &AppState) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("card") else {
+        return;
+    };
+    if !card_visible(&window) {
+        return;
+    }
+    let (w, h) = *state.card_size.lock().unwrap();
+    anchor_card(state, &window, w, h);
+}
+
+/// 卡片此刻是否真的显示在屏幕上。卡片既可能被 Tauri 的 hide() 藏起来，
+/// 也可能被 Win32 的 ShowWindow(SW_HIDE) 藏起来，IsWindowVisible 两种都认。
+fn card_visible(window: &WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        match hwnd_of(window) {
+            Some(hwnd) => unsafe { IsWindowVisible(hwnd).as_bool() },
+            None => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+}
+
+/// 打开（或聚焦已存在的）设置窗口。
+pub fn open_settings(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+        .title("AgentBell 设置")
+        .inner_size(430.0, 700.0)
+        .minimizable(false)
+        .maximizable(false)
+        .resizable(false)
+        .center()
+        .build();
+    if let Err(err) = built {
+        crate::pipe::log(&format!("open_settings: {err}"));
+    }
 }
 
 /// 打开待处理列表视图；没有待处理时收起窗口。
@@ -252,8 +317,9 @@ unsafe fn win32_scale_for(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> f64 
 }
 
 /// Windows：Win32 精确控制「置顶显示但不抢焦点」，支持指定逻辑尺寸（单卡/列表）。
+/// 弹出位置取自用户设置（pos），默认仍是右下角。
 #[cfg(windows)]
-fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64, pos: Position) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -286,8 +352,16 @@ fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
         let width = (logical_w * scale) as i32;
         let height = (logical_h * scale) as i32;
         let margin = (16.0 * scale) as i32;
-        let x = info.rcWork.right - width - margin;
-        let y = info.rcWork.bottom - height - margin;
+        let work = info.rcWork;
+        let (x, y) = pos.place(
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+            width,
+            height,
+            margin,
+        );
 
         let placed = SetWindowPos(
             hwnd,
@@ -312,10 +386,10 @@ fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
     }
 }
 
-/// macOS / Linux：用 Tauri 的窗口 API 定位到鼠标所在屏幕右下角。
+/// macOS / Linux：用 Tauri 的窗口 API 定位到鼠标所在屏幕的设置位置。
 /// 注意：此分支未在真机上验证，行为差异（是否抢焦点）见 docs/cross-platform-plan.md。
 #[cfg(not(windows))]
-fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64, pos: Position) {
     use tauri::PhysicalPosition;
 
     let app = window.app_handle().clone();
@@ -331,8 +405,15 @@ fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
     let height = (logical_h * scale) as i32;
     let margin = (16.0 * scale) as i32;
     let work = monitor.work_area();
-    let x = work.x + work.width - width - margin;
-    let y = work.y + work.height - height - margin;
+    let (x, y) = pos.place(
+        work.position.x,
+        work.position.y,
+        work.size.width as i32,
+        work.size.height as i32,
+        width,
+        height,
+        margin,
+    );
 
     let _ = window.set_always_on_top(true);
     let _ = window.set_position(PhysicalPosition::new(x, y));
@@ -340,7 +421,7 @@ fn anchor_and_show(window: &WebviewWindow, logical_w: f64, logical_h: f64) {
     let _ = window.show();
 }
 
-/// 前端量好内容高度后回调：调整窗口尺寸并保持右下角锚定。
+/// 前端量好内容高度后回调：调整窗口尺寸并按设置位置重新锚定。
 #[tauri::command]
 pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
     let Some(app) = state.app.get() else {
@@ -348,7 +429,7 @@ pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
     };
     if let Some(window) = app.get_webview_window("card") {
         let h = height.clamp(120.0, 460.0);
-        anchor_and_show(&window, 380.0, h);
+        anchor_card(state.inner().as_ref(), &window, 380.0, h);
     }
 }
 
@@ -375,24 +456,395 @@ pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
     state.ack_all("ui:dismiss");
 }
 
+/// 卡片上的「打开对话 / 打开项目」：按智能体能力调起对应程序。
+///
+/// 档位由 `agentbell_core::handoff` 决定，这里是执行侧：
+/// 会话级深链打不开（协议未注册、版本不认）就退到项目目录，
+/// 避免用户点了没反应还以为程序坏了。打开成功后撤销这一条提醒——人已经去处理了。
+///
+/// ZCode 例外：深链打开项目时宿主可能弹「打开外部链接工作区？」确认框，
+/// 先试它官方的 `--open-workspace` 开关直达（见 `zcode_program_launch`），
+/// 失败再落回深链，最后才是目录兜底。
+/// Trae 同理：深链只能聚焦应用，优先直接启动本体并传项目目录
+/// （见 `trae_program_launch`），深链作后备。
 #[tauri::command]
-pub fn open_project(state: tauri::State<'_, Arc<AppState>>) {
-    let cwd = state
-        .current
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|r| r.cwd.clone())
-        .unwrap_or_default();
-    if !cwd.is_empty() {
-        #[cfg(windows)]
-        let _ = std::process::Command::new("explorer.exe").arg(cwd).spawn();
-        #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(cwd).spawn();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let _ = std::process::Command::new("xdg-open").arg(cwd).spawn();
+pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
+    let current = state.current.lock().unwrap().clone();
+    let pending = state.pending.lock().unwrap().clone();
+    // 列表里点开的行必须按 id 定位：宿主侧的 current 只在实时事件时更新。
+    // 指定了 id 却找不到就不动作，宁可没反应也不能跳错会话。
+    let wanted = id.as_deref().filter(|s| !s.is_empty());
+    let reminder = match wanted {
+        Some(wanted) => current
+            .filter(|r| r.id == wanted)
+            .or_else(|| pending.into_iter().find(|r| r.id == wanted)),
+        None => current,
+    };
+    let Some(reminder) = reminder else {
+        return;
+    };
+
+    let Some(target) =
+        agentbell_core::handoff::resolve(&reminder.agent, &reminder.session_id, &reminder.cwd)
+    else {
+        return;
+    };
+
+    // Trae CN 没有「按本地会话 ID 打开对话」的路由，Agent 窗口本身也没有工作区：
+    // 把目录交给 `--reuse-window` 无法复用它，只会另开一个 IDE 窗口（实测）。
+    // 因此优先把已在运行的 Trae 窗口带到前台；没在运行才以项目目录启动。
+    if reminder.agent == "trae" {
+        if focus_trae_window(&reminder.cwd) {
+            crate::pipe::log("handoff agent=trae tier=workspace mode=focus ok");
+            state.dismiss(&reminder.id, "ui:open_session:focus");
+            return;
+        }
+        if let Some((program, args)) = trae_program_launch(&reminder.cwd) {
+            if open_program(&program, &args) {
+                crate::pipe::log("handoff agent=trae tier=workspace mode=program ok");
+                state.dismiss(&reminder.id, "ui:open_session:program");
+                return;
+            }
+        }
+        crate::pipe::log("handoff agent=trae mode=program miss, falling back to deep link");
     }
-    state.ack_all("ui:open_project");
+
+    // ZCode 的深链打开项目时宿主可能弹「打开外部链接工作区？」确认框；
+    // 它官方的开目录开关（资源管理器右键「在ZCode中打开」同款）直达不弹框。
+    // 系统登记处定位不到 ZCode 本体或启动失败时，自然落回下面的深链分支。
+    if reminder.agent == "zcode" {
+        if let Some((program, args)) = zcode_program_launch(&reminder.cwd) {
+            if open_program(&program, &args) {
+                crate::pipe::log("handoff agent=zcode tier=workspace mode=program ok");
+                state.dismiss(&reminder.id, "ui:open_session:program");
+                return;
+            }
+        }
+        crate::pipe::log("handoff agent=zcode mode=program miss, falling back to deep link");
+    }
+
+    // DSH：官方深链只负责「把窗口带到前台」，而 Windows 的前台锁定会吞掉跨进程
+    // SetForegroundWindow（实测 SetForegroundWindow 直接返回 false）。所以先自己把
+    // 已有窗口抬起来并确认确实成了前台；没有窗口或抬不起来才走深链（还兼冷启动）。
+    if reminder.agent == "dsh" {
+        if focus_dsh_window() {
+            crate::pipe::log("handoff agent=dsh tier=app mode=focus ok");
+            state.dismiss(&reminder.id, "ui:open_session:focus");
+            return;
+        }
+        crate::pipe::log("handoff agent=dsh mode=focus miss, falling back to deep link");
+    }
+
+    if open_external(target.target()) {
+        crate::pipe::log(&format!(
+            "handoff agent={} tier={} ok",
+            reminder.agent,
+            target.tier()
+        ));
+        state.dismiss(&reminder.id, "ui:open_session");
+        return;
+    }
+
+    if target.tier() != "directory" && !reminder.cwd.is_empty() && open_external(&reminder.cwd) {
+        crate::pipe::log(&format!(
+            "handoff agent={} tier={} fell_back=directory",
+            reminder.agent,
+            target.tier()
+        ));
+        state.dismiss(&reminder.id, "ui:open_session:fallback");
+        return;
+    }
+
+    crate::pipe::log(&format!(
+        "handoff agent={} tier={} failed target={}",
+        reminder.agent,
+        target.tier(),
+        target.target()
+    ));
+}
+
+/// 交给操作系统打开 URL 协议或本地路径，返回是否成功。
+#[cfg(windows)]
+fn open_external(target: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let operation = HSTRING::from("open");
+    let file = HSTRING::from(target);
+    // ShellExecuteW 返回 HINSTANCE：大于 32 才是成功，小于等于 32 是错误码。
+    let result = unsafe { ShellExecuteW(None, &operation, &file, None, None, SW_SHOWNORMAL) };
+    result.0 as isize > 32
+}
+
+#[cfg(not(windows))]
+fn open_external(target: &str) -> bool {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(target)
+        .spawn()
+        .is_ok()
+}
+
+/// ZCode 工作区落点的「程序直达」目标：从系统登记处读出链接规则里的 ZCode
+/// 本体路径，拼出 `--open-workspace` 参数。读不到或程序已不在时返回 None，
+/// 调用方退回深链。
+#[cfg(windows)]
+fn zcode_program_launch(cwd: &str) -> Option<(String, String)> {
+    let registered = registered_protocol_command("zcode")?;
+    let (program, args) = agentbell_core::handoff::zcode_direct_launch(&registered, cwd)?;
+    // 登记里的路径可能指向已被卸载或挪走的程序，确认还在再直启。
+    std::path::Path::new(&program)
+        .is_file()
+        .then_some((program, args))
+}
+
+/// 在可见窗口里按「可执行文件名后缀」找宿主窗口，返回句柄与标题。
+///
+/// 各家的主窗口标题规则不同：IDE 系（Trae）标题里带项目目录名，桌面壳（DSH）
+/// 就是产品名，所以匹配策略留给调用方。
+#[cfg(windows)]
+fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::HWND, String)> {
+    use windows::core::{BOOL, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
+    };
+
+    struct Ctx<'a> {
+        suffixes: &'a [&'a str],
+        found: Vec<(HWND, String)>,
+    }
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut Ctx);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return TRUE;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return TRUE;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return TRUE;
+        }
+        let matched = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let mut path = [0u16; 1024];
+                let mut size = path.len() as u32;
+                let ok = QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(path.as_mut_ptr()),
+                    &mut size,
+                )
+                .is_ok();
+                let _ = CloseHandle(handle);
+                ok && {
+                    let exe = String::from_utf16_lossy(&path[..size as usize]).to_lowercase();
+                    ctx.suffixes.iter().any(|suffix| exe.ends_with(suffix))
+                }
+            }
+            Err(_) => false,
+        };
+        if matched {
+            let mut buf = vec![0u16; len as usize + 1];
+            let copied = GetWindowTextW(hwnd, &mut buf);
+            let title = String::from_utf16_lossy(&buf[..copied.max(0) as usize]);
+            ctx.found.push((hwnd, title));
+        }
+        TRUE
+    }
+
+    let mut ctx = Ctx {
+        suffixes: exe_suffixes,
+        found: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.found
+}
+/// 把窗口还原并抬到前台；返回它是否真的成了前台窗口。
+///
+/// Windows 的前台锁定会吞掉跨进程的 SetForegroundWindow，所以这里失败后补一次
+/// SwitchToThisWindow（老的 Alt-Tab 通道），再确认一次结果——不做确认就会「点了
+/// 没反应但提醒已经被撤掉」，比直接失败更难排查。
+#[cfg(windows)]
+fn raise_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SwitchToThisWindow,
+        SW_RESTORE,
+    };
+
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        if !SetForegroundWindow(hwnd).as_bool() {
+            SwitchToThisWindow(hwnd, true);
+        }
+        for _ in 0..12 {
+            if GetForegroundWindow() == hwnd {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    false
+}
+
+/// 取出目录名，用作窗口标题的匹配线索。
+fn project_name(cwd: &str) -> String {
+    std::path::Path::new(cwd.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// 把已在运行的 Trae 窗口带到前台，返回是否找到窗口。
+///
+/// Trae CN 的 Agent 窗口没有工作区，--reuse-window <目录> 无法复用这个窗口，
+/// 只会另开一个 IDE 窗口；卡片点击因此优先聚焦现有窗口。多个窗口时优先标题里
+/// 带项目目录名的那一个（IDE 窗口标题含文件夹名），否则取枚举到的第一个。
+#[cfg(windows)]
+fn focus_trae_window(cwd: &str) -> bool {
+    let found = find_app_windows(&["trae cn.exe", "\\trae.exe"]);
+    let project = project_name(cwd);
+    let target = if project.is_empty() {
+        None
+    } else {
+        found
+            .iter()
+            .find(|(_, title)| title.to_lowercase().contains(&project))
+            .map(|(hwnd, _)| *hwnd)
+    }
+    .or_else(|| found.first().map(|(hwnd, _)| *hwnd));
+    let Some(hwnd) = target else {
+        return false;
+    };
+    let _ = raise_window(hwnd);
+    true
+}
+
+/// 把 DSH 桌面窗口带到前台，返回是否成功。
+///
+/// 只认「确实成了前台窗口」这一个结果：抬不起来就交给深链再试一次，
+/// 还不行由调用方退到目录，不假装成功。
+#[cfg(windows)]
+fn focus_dsh_window() -> bool {
+    // 主窗口属于 Electron 运行时（进程名 DSH Tauri.exe），外壳 deepseek-harness-desktop.exe
+    // 只负责托管；两个都试，以实际可见的那个为准。
+    let found = find_app_windows(&["dsh tauri.exe", "deepseek-harness-desktop.exe"]);
+    let Some((hwnd, _)) = found.first() else {
+        return false;
+    };
+    raise_window(*hwnd)
+}
+
+#[cfg(not(windows))]
+fn focus_trae_window(_cwd: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn focus_dsh_window() -> bool {
+    false
+}
+/// Trae CN 工作区落点的「程序直达」目标：从 `trae-cn` 链接规则中读出主体路径，
+/// 以项目目录为参数启动（与官方 `bin/trae-cn.cmd` 打开目录等价）。
+/// 读不到登记或程序已不在时返回 None，调用方退回深链。
+#[cfg(windows)]
+fn trae_program_launch(cwd: &str) -> Option<(String, String)> {
+    // 国内版注册 `trae-cn`，国际版注册 `trae`；都试一遍，取第一个可用的。
+    for protocol in ["trae-cn", "trae"] {
+        let Some(registered) = registered_protocol_command(protocol) else {
+            continue;
+        };
+        let Some((program, args)) = agentbell_core::handoff::trae_direct_launch(&registered, cwd)
+        else {
+            continue;
+        };
+        if std::path::Path::new(&program).is_file() {
+            return Some((program, args));
+        }
+    }
+    None
+}
+
+/// 非 Windows 没有系统登记处可查：ZCode 官方在 macOS 上就是走深链
+/// （`open "zcode://workspace/open?path=…"`），维持深链路径不变。
+#[cfg(not(windows))]
+fn zcode_program_launch(_cwd: &str) -> Option<(String, String)> {
+    None
+}
+
+#[cfg(not(windows))]
+fn trae_program_launch(_cwd: &str) -> Option<(String, String)> {
+    None
+}
+
+/// 读出某个链接规则在系统登记处的原始命令行（形如 `"…\App.exe" -- "%1"`）。
+/// 查询 HKCR（用户级与机器级登记的合并视图），读不到时返回 None。
+#[cfg(windows)]
+fn registered_protocol_command(protocol: &str) -> Option<String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
+
+    let subkey = HSTRING::from(format!("{protocol}\\shell\\open\\command"));
+    let mut buf = [0u16; 2048];
+    let mut len = (buf.len() as u32) * 2;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            &subkey,
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]);
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// 用完整参数串启动一个程序（走 ShellExecuteW 的参数通道），返回是否成功。
+/// ZCode 自带单实例机制：已在运行时新进程把参数转发给运行中的窗口即退出。
+#[cfg(windows)]
+fn open_program(program: &str, parameters: &str) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let operation = HSTRING::from("open");
+    let file = HSTRING::from(program);
+    let args = HSTRING::from(parameters);
+    // ShellExecuteW 返回 HINSTANCE：大于 32 才是成功，小于等于 32 是错误码。
+    let result = unsafe { ShellExecuteW(None, &operation, &file, &args, None, SW_SHOWNORMAL) };
+    result.0 as isize > 32
+}
+
+#[cfg(not(windows))]
+fn open_program(_program: &str, _parameters: &str) -> bool {
+    false
 }
 
 /// Win32 ShowWindow 的 SW_HIDE 常量（避免在文件顶部整体引入）。

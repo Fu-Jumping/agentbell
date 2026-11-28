@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "PermissionRequest",
+  "session_id": "dca12e73-4599-4220-845a-5f596c53b863",
+  "cwd": "E:/project/code/agentbell",
+  "tool_name": "Bash",
+  "tool_input": { "command": "cargo build --release" },
+  "permission_suggestions": []
+}

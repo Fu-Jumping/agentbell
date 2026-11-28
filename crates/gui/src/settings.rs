@@ -1,0 +1,614 @@
+//! 设置：落在数据目录的 settings.json，启动时读回，改动即存。
+//! 弹窗位置用九宫格枚举表达，place 负责把位置换算成屏幕坐标。
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::state::AppState;
+
+// ---------------- 开机自动启动 ----------------
+// 与 agentbell-cli setup 用的是同一个注册表位置、同一个值名，
+// 两边是同一个开关：谁写进去，谁删掉，互相都认。
+
+#[cfg(windows)]
+mod autostart {
+    use agentbell_core::paths;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE_NAME: &str = "AgentBell";
+
+    /// 自启应指向的程序：优先安装目录里的正式版，装目录里没有就用当前正在运行的这份。
+    fn target_exe() -> PathBuf {
+        let installed = paths::install_dir().join(paths::daemon_exe_name());
+        if installed.exists() {
+            installed
+        } else {
+            std::env::current_exe().unwrap_or(installed)
+        }
+    }
+
+    pub fn enabled() -> bool {
+        Command::new("reg")
+            .args(["query", REG_KEY, "/v", VALUE_NAME])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+
+    pub fn enable() -> Result<(), String> {
+        let exe = target_exe();
+        if !exe.exists() {
+            return Err("找不到后台程序文件".into());
+        }
+        // 引号包住完整路径：用户名带空格时也能正确启动。
+        let out = Command::new("reg")
+            .args([
+                "add",
+                REG_KEY,
+                "/v",
+                VALUE_NAME,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &format!("\"{}\"", exe.display()),
+                "/f",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    pub fn disable() -> Result<(), String> {
+        let out = Command::new("reg")
+            .args(["delete", REG_KEY, "/v", VALUE_NAME, "/f"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        // 值本来就不存在也算删除成功。
+        if out.status.success() || !enabled() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod autostart {
+    pub fn enabled() -> bool {
+        false
+    }
+    pub fn enable() -> Result<(), String> {
+        Err("当前平台暂不支持在设置页开关机自启，见 docs/cross-platform-plan.md".into())
+    }
+    pub fn disable() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 弹窗在屏幕工作区（去掉任务栏后的可用区域）里的九宫格位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Position {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl std::str::FromStr for Position {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "top_left" => Ok(Self::TopLeft),
+            "top_center" => Ok(Self::TopCenter),
+            "top_right" => Ok(Self::TopRight),
+            "center_left" => Ok(Self::CenterLeft),
+            "center" => Ok(Self::Center),
+            "center_right" => Ok(Self::CenterRight),
+            "bottom_left" => Ok(Self::BottomLeft),
+            "bottom_center" => Ok(Self::BottomCenter),
+            "bottom_right" => Ok(Self::BottomRight),
+            _ => Err(()),
+        }
+    }
+}
+
+impl Position {
+    /// 在工作区 (wx, wy, ww×wh) 内安放 cw×ch 的窗口，m 为边缘留白，返回窗口左上角坐标。
+    pub fn place(self, wx: i32, wy: i32, ww: i32, wh: i32, cw: i32, ch: i32, m: i32) -> (i32, i32) {
+        let x = match self {
+            Self::TopLeft | Self::CenterLeft | Self::BottomLeft => wx + m,
+            Self::TopCenter | Self::Center | Self::BottomCenter => wx + (ww - cw) / 2,
+            Self::TopRight | Self::CenterRight | Self::BottomRight => wx + ww - cw - m,
+        };
+        let y = match self {
+            Self::TopLeft | Self::TopCenter | Self::TopRight => wy + m,
+            Self::CenterLeft | Self::Center | Self::CenterRight => wy + (wh - ch) / 2,
+            Self::BottomLeft | Self::BottomCenter | Self::BottomRight => wy + wh - ch - m,
+        };
+        (x, y)
+    }
+}
+
+/// 语音播报范围：念全部提醒，还是只念重要的（待确认与异常）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceScope {
+    All,
+    ImportantOnly,
+}
+
+/// 用户可调的全部设置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 弹窗出现的位置，默认右下角。
+    pub position: Position,
+    /// 提示音（系统提示音）开关。
+    pub sound: bool,
+    /// 中文语音播报开关。
+    pub voice: bool,
+    /// 语音音量 0–100。
+    pub voice_volume: u8,
+    /// 开机自动启动；设置文件里没这一项时，以注册表里的真实状态为准（见 load）。
+    pub autostart: bool,
+    /// 错误型提醒（运行出错）是否弹卡片。默认关闭。
+    pub notify_errors: bool,
+    /// 自定义提示音的副本路径；None 表示用系统默认提示音。
+    /// 文件由 `pick_sound_file` 复制到数据目录的 sounds/ 下，用户删掉原文件不影响。
+    /// 也是三档提示音（sound_file_completed 等）没单独配置时的退路。
+    pub sound_file: Option<String>,
+    /// 待确认/出错提醒时，语音末尾追加「要确认的是…/原因是…」念出详情前 30 字。默认开。
+    pub voice_details: bool,
+    /// 语音播报范围：默认念全部提醒。
+    pub voice_scope: VoiceScope,
+    /// 朗读嗓音：本机中文人声的标识（来自「嗓音」下拉的列表）；None 表示系统默认人声。
+    pub voice_id: Option<String>,
+    /// 朗读语速，Windows 朗读接口的 -10（最慢）到 10（最快）；默认 -1，沿用原有略慢一档。
+    pub voice_rate: i32,
+    /// 三档提示音各自的副本路径（已完成/待确认/出错）；某档没配就退回全局 sound_file。
+    pub sound_file_completed: Option<String>,
+    pub sound_file_needs_input: Option<String>,
+    pub sound_file_error: Option<String>,
+    /// 夜间轻声（安静时段）：时段内提示音一律换成最轻的星号音、语音音量减半。
+    pub quiet_enabled: bool,
+    /// 安静时段开始（当日分钟数 0–1439，如 23:00 = 1380）。
+    pub quiet_start_min: u32,
+    /// 安静时段结束（同上；起止支持跨零点，如 23:00–08:00）。
+    pub quiet_end_min: u32,
+    /// 免打扰时段：时段内不出声、不念话，卡片照常弹出并照常计数。
+    pub dnd_enabled: bool,
+    /// 免打扰时段开始（当日分钟数 0–1439，如 22:00 = 1320）。
+    pub dnd_start_min: u32,
+    /// 免打扰时段结束（同上；起止支持跨零点，如 22:00–07:00）。
+    pub dnd_end_min: u32,
+    /// 免打扰时段内连卡片也不弹（想彻底清净的人用；提醒仍计入待处理清单）。
+    pub dnd_hide_cards: bool,
+    /// 无人回应时再喊一声：重要提醒弹卡后 30 秒重放原音、2 分钟换最重警告音，
+    /// 满 3 轮（约 6 分钟）停止；用户点「知道了」或该会话有新动态即停。
+    pub realert: bool,
+}
+
+/// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
+/// 包括设置页每一次保存（`save_settings` 收到的参数就是反序列化出来的）。
+/// 所以这里绝不能做 I/O——早先的版本在 Default 里查注册表，每次点一下九宫格都要
+/// 起一个 reg.exe 子进程，界面因此明显发顿。注册表查询统一挪到 load()。
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            position: Position::BottomRight,
+            sound: true,
+            voice: true,
+            voice_volume: 80,
+            // 正常安装路径（agentbell-cli setup）默认会登记开机自启；真实状态由 load 校准。
+            autostart: true,
+            notify_errors: false,
+            sound_file: None,
+            voice_details: true,
+            voice_scope: VoiceScope::All,
+            voice_id: None,
+            // 与此前写死的 SetRate(-1) 一致：略慢一档，中文听得更清楚。
+            voice_rate: -1,
+            sound_file_completed: None,
+            sound_file_needs_input: None,
+            sound_file_error: None,
+            // 安静时段默认不开；开后的参考值 23:00–08:00。
+            quiet_enabled: false,
+            quiet_start_min: 23 * 60,
+            quiet_end_min: 8 * 60,
+            // 免打扰时段默认不开；开后的参考值 22:00–07:00。
+            dnd_enabled: false,
+            dnd_start_min: 22 * 60,
+            dnd_end_min: 7 * 60,
+            dnd_hide_cards: false,
+            // 重呼是「强提醒」的核心承诺：第一次没听到，重要确认不该永远干等。
+            realert: true,
+        }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    agentbell_core::paths::data_dir().join("settings.json")
+}
+
+/// 读取设置；文件不存在或内容损坏时用默认值，绝不影响启动。
+/// 开机自启是注册表里的真实状态：设置文件里没记过这一项（首次运行、旧版本文件、
+/// 或文件损坏）时以注册表为准，避免界面显示与实际不符。
+pub fn load() -> Settings {
+    let raw = std::fs::read_to_string(settings_path()).ok();
+    let parsed: Option<serde_json::Value> =
+        raw.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let mut settings: Settings = parsed
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let recorded = parsed
+        .as_ref()
+        .map(|v| v.get("autostart").is_some())
+        .unwrap_or(false);
+    if !recorded {
+        settings.autostart = autostart::enabled();
+    }
+    settings
+}
+
+impl Settings {
+    pub fn save(&self) {
+        let _ = agentbell_core::paths::ensure_dirs();
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(settings_path(), json);
+        }
+    }
+}
+
+/// 后台写盘：设置页连点时只落最后一版，主线程不碰磁盘。
+/// 连续改动（例如拖音量、快速点九宫格）会合并成一次写入。
+static WRITER: OnceLock<mpsc::Sender<Settings>> = OnceLock::new();
+
+pub fn save_async(settings: Settings) {
+    let tx = WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Settings>();
+        std::thread::spawn(move || {
+            while let Ok(mut latest) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    latest = newer;
+                }
+                latest.save();
+            }
+        });
+        tx
+    });
+    let _ = tx.send(settings);
+}
+
+// ---------------- 设置窗口用的命令 ----------------
+
+#[tauri::command]
+pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+/// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
+/// position 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
+/// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
+/// 换了位置时顺手把已经挂着的卡片挪过去，切换后马上能看到效果。
+#[tauri::command]
+pub fn save_settings(
+    state: tauri::State<'_, Arc<AppState>>,
+    settings: Settings,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let previous = state.settings.lock().unwrap().clone();
+
+    let mut next = settings;
+    next.voice_volume = next.voice_volume.clamp(0, 100);
+    next.voice_rate = next.voice_rate.clamp(-10, 10);
+    for mins in [
+        &mut next.quiet_start_min,
+        &mut next.quiet_end_min,
+        &mut next.dnd_start_min,
+        &mut next.dnd_end_min,
+    ] {
+        *mins = (*mins).min(1439);
+    }
+    // 嗓音没选（或存了空串）都当「系统默认人声」处理。
+    if next.voice_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        next.voice_id = None;
+    }
+    // 自定义提示音的副本可能被用户手动删掉：路径失效就当没设过，回到系统默认音。
+    // 全局音与三档分事件音同样对待。
+    for path in [
+        &mut next.sound_file,
+        &mut next.sound_file_completed,
+        &mut next.sound_file_needs_input,
+        &mut next.sound_file_error,
+    ] {
+        if let Some(p) = path.as_deref() {
+            if !std::path::Path::new(p).is_file() {
+                *path = None;
+            }
+        }
+    }
+
+    if next.autostart != previous.autostart {
+        let result = if next.autostart {
+            autostart::enable()
+        } else {
+            autostart::disable()
+        };
+        result.map_err(|e| format!("开机自动启动设置失败：{e}"))?;
+    }
+
+    let position_changed = next.position != previous.position;
+    *state.settings.lock().unwrap() = next.clone();
+    if position_changed {
+        crate::win::reanchor_card(state.inner().as_ref());
+    }
+    save_async(next);
+
+    let elapsed = started.elapsed();
+    if elapsed > Duration::from_millis(50) {
+        crate::pipe::log(&format!(
+            "save_settings slow {}ms position_changed={position_changed}",
+            elapsed.as_millis()
+        ));
+    }
+    Ok(())
+}
+
+/// 设置页选自定义提示音：弹系统文件框，选中的音频复制进数据目录，返回副本路径。
+/// 用户取消返回 None；其余失败（格式不支持、文件太大、复制失败）带原因给界面显示。
+#[tauri::command]
+pub async fn pick_sound_file() -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(crate::sound::pick)
+        .await
+        .map_err(|e| format!("文件选择框异常：{e}"))??;
+    let Some(src) = picked else {
+        return Ok(None);
+    };
+    let stored = crate::sound::store(&src)?;
+    crate::pipe::log(&format!("sound custom path={}", stored.display()));
+    Ok(Some(stored.to_string_lossy().into_owned()))
+}
+
+/// 设置页「试听」：只放提示音（不念语音），且不看提示音开关——点了就是要听。
+/// `path` 用于试听刚选好、还没保存的文件；不传就按当前设置放。
+#[tauri::command]
+pub fn preview_sound(state: tauri::State<'_, Arc<AppState>>, path: Option<String>) {
+    state.preview_sound(path);
+}
+
+/// 设置页「嗓音」下拉的数据：本机已装的中文朗读人声。
+/// 朗读接口在本机枚举，全程不联网；枚举失败返回空列表，界面据此隐藏该选项。
+#[tauri::command]
+pub fn list_voices() -> Vec<crate::audio::VoiceInfo> {
+    crate::audio::list_chinese_voices()
+}
+
+/// 设置页右下角「发送测试提醒」：按当前设置弹一张卡片，方便预览位置。
+#[tauri::command]
+pub fn send_test(state: tauri::State<'_, Arc<AppState>>) {
+    state.emit_test();
+}
+
+#[tauri::command]
+pub fn close_settings(app: tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.close();
+    }
+}
+
+/// 设置页量好内容高度后回调：把窗口调成刚好放下内容并重新居中。
+/// 好处是加减设置项、系统字体放大或高缩放比下都不会把最后一块内容裁掉；
+/// 上限取当前屏幕工作区，窗口不会高过屏幕（放不下时页面自身可滚动）。
+#[tauri::command]
+pub fn resize_settings(app: tauri::AppHandle, height: f64) {
+    use tauri::Manager;
+
+    let Some(window) = app.get_webview_window("settings") else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let inner_h = window
+        .inner_size()
+        .map(|s| s.height as f64 / scale)
+        .unwrap_or(0.0);
+    let width = window
+        .inner_size()
+        .map(|s| s.width as f64 / scale)
+        .unwrap_or(430.0);
+
+    // 标题栏与边框占掉的高度：窗口总高减去客户区高度。
+    let chrome = match (window.outer_size(), window.inner_size()) {
+        (Ok(outer), Ok(inner)) => (outer.height as f64 - inner.height as f64) / scale,
+        _ => 0.0,
+    };
+    let max_inner = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.work_area().size.height as f64 / m.scale_factor() - chrome - 40.0)
+        .unwrap_or(f64::MAX);
+
+    let target = (height + 1.0).clamp(360.0, max_inner.max(360.0));
+    if (inner_h - target).abs() < 2.0 {
+        return;
+    }
+    let _ = window.set_size(tauri::LogicalSize::new(width.max(430.0), target));
+    let _ = window.center();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_roundtrip() {
+        for name in [
+            "top_left",
+            "top_center",
+            "top_right",
+            "center_left",
+            "center",
+            "center_right",
+            "bottom_left",
+            "bottom_center",
+            "bottom_right",
+        ] {
+            let parsed: Position = name.parse().map_err(|_| ()).expect(name);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), format!("\"{name}\""));
+        }
+        assert!("nope".parse::<Position>().is_err());
+    }
+
+    #[test]
+    fn place_bottom_right_matches_old_anchor() {
+        // 与旧实现（写死的右下角 + 16 边距）完全一致。
+        let (x, y) = Position::BottomRight.place(0, 0, 1920, 1040, 380, 178, 16);
+        assert_eq!(x, 1920 - 380 - 16);
+        assert_eq!(y, 1040 - 178 - 16);
+    }
+
+    #[test]
+    fn place_centers_and_top() {
+        let (x, y) = Position::Center.place(0, 0, 1920, 1040, 380, 178, 16);
+        assert_eq!(x, (1920 - 380) / 2);
+        assert_eq!(y, (1040 - 178) / 2);
+        let (x, y) = Position::TopCenter.place(100, 50, 1920, 1040, 380, 178, 16);
+        assert_eq!(x, 100 + (1920 - 380) / 2);
+        assert_eq!(y, 50 + 16);
+    }
+
+    #[test]
+    fn defaults_are_bottom_right_and_loud() {
+        let settings = Settings::default();
+        assert_eq!(settings.position, Position::BottomRight);
+        assert!(settings.sound && settings.voice);
+        assert_eq!(settings.voice_volume, 80);
+    }
+
+    #[test]
+    fn error_alerts_are_off_by_default() {
+        assert!(!Settings::default().notify_errors);
+    }
+
+    /// 旧版 settings.json 没有 notify_errors 字段：要能照常读出，且新开关取默认（关）。
+    #[test]
+    fn old_settings_file_still_parses() {
+        let raw = r#"{
+            "position": "top_left",
+            "sound": false,
+            "voice": true,
+            "voice_volume": 55,
+            "autostart": true
+        }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert_eq!(settings.position, Position::TopLeft);
+        assert!(!settings.sound);
+        assert_eq!(settings.voice_volume, 55);
+        assert!(settings.autostart);
+        assert!(!settings.notify_errors);
+        assert!(settings.sound_file.is_none(), "旧文件没有这一项，应回到系统默认音");
+    }
+
+    /// 自定义提示音要能存进 settings.json 再读回来。
+    #[test]
+    fn custom_sound_roundtrip() {
+        let mut settings = Settings::default();
+        settings.sound_file = Some(r"C:\Users\me\AppData\Local\AgentBell\sounds\ding.mp3".into());
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.sound_file, settings.sound_file);
+        assert!(raw.contains("sound_file"));
+    }
+
+    /// 本步新增的配置项：默认值、存盘读回、旧设置文件缺项时的兜底都要成立。
+    #[test]
+    fn new_sound_settings_roundtrip() {
+        let settings = Settings::default();
+        assert!(settings.voice_details, "语音念详情默认开");
+        assert_eq!(settings.voice_scope, VoiceScope::All, "默认念全部提醒");
+        assert!(settings.voice_id.is_none());
+        assert_eq!(settings.voice_rate, -1, "语速默认沿用原有的略慢一档");
+        assert!(settings.sound_file_completed.is_none());
+        assert!(settings.sound_file_needs_input.is_none());
+        assert!(settings.sound_file_error.is_none());
+        assert!(!settings.quiet_enabled);
+        assert_eq!(settings.quiet_start_min, 23 * 60);
+        assert_eq!(settings.quiet_end_min, 8 * 60);
+        assert!(!settings.dnd_enabled);
+        assert_eq!(settings.dnd_start_min, 22 * 60);
+        assert_eq!(settings.dnd_end_min, 7 * 60);
+        assert!(!settings.dnd_hide_cards);
+        assert!(settings.realert, "无人回应再喊一声默认开");
+
+        let mut settings = Settings::default();
+        settings.voice_scope = VoiceScope::ImportantOnly;
+        settings.voice_id = Some(r"HKLM\SOFTWARE\Microsoft\Speech\Voices\Tokens\TTS_MS_ZH-CN_HUIHUI_11.0".into());
+        settings.voice_rate = 5;
+        settings.sound_file_needs_input = Some(r"C:\sounds\confirm.wav".into());
+        settings.quiet_enabled = true;
+        settings.dnd_enabled = true;
+        settings.dnd_hide_cards = true;
+        settings.realert = false;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.voice_scope, VoiceScope::ImportantOnly);
+        assert!(parsed.voice_id.is_some());
+        assert_eq!(parsed.voice_rate, 5);
+        assert!(parsed.sound_file_needs_input.is_some());
+        assert!(parsed.quiet_enabled && parsed.dnd_enabled && parsed.dnd_hide_cards);
+        assert!(!parsed.realert);
+    }
+
+    /// 旧版 settings.json 缺新字段时各取默认值（原测试样本继续成立）。
+    #[test]
+    fn old_settings_file_gets_new_defaults() {
+        let raw = r#"{
+            "position": "bottom_left",
+            "sound": true,
+            "voice": false,
+            "voice_volume": 40,
+            "autostart": false
+        }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert!(settings.voice_details);
+        assert_eq!(settings.voice_scope, VoiceScope::All);
+        assert_eq!(settings.voice_rate, -1);
+        assert!(!settings.quiet_enabled && !settings.dnd_enabled);
+        assert!(settings.realert);
+    }
+
+    /// Default 里不能有 I/O：serde 每次反序列化都会先构造一次默认值。
+    /// 这里用「构造一万次几乎不耗时」的方式守住这条约束（旧实现在 Default 里起
+    /// reg.exe，一万次要几分钟，这里早就超时了）。
+    #[test]
+    fn default_is_cheap_and_pure() {
+        let started = std::time::Instant::now();
+        let mut positions = 0;
+        for _ in 0..10_000 {
+            positions += Settings::default().position as u8 as usize;
+        }
+        assert!(positions > 0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "Settings::default 不该做 I/O，耗时 {:?}",
+            started.elapsed()
+        );
+    }
+}

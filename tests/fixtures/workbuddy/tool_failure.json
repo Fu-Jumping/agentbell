@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "PostToolUseFailure",
+  "session_id": "dca12e73-4599-4220-845a-5f596c53b863",
+  "transcript_path": "C:\\Users\\fzp\\.workbuddy\\projects\\e-project-code-agentbell\\dca12e73.jsonl",
+  "cwd": "E:/project/code/agentbell",
+  "tool_name": "Edit",
+  "tool_input": { "file_path": "README.md" },
+  "error": "String to replace not found in file",
+  "is_interrupt": false,
+  "call_id": "call-0001",
+  "tool_use_id": "call-0001"
+}

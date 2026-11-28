@@ -11,6 +11,8 @@ const QODER_NAME: &str = "agentbell";
 const WB_MARKET: &str = "agentbell-local";
 const WB_NAME: &str = "agentbell";
 const WB_KEY: &str = "agentbell@agentbell-local";
+const WB_MCP_KEY: &str = "agentbell";
+const WB_SKILL_NAME: &str = "agentbell-notify";
 
 const CODEX_MARKET: &str = "agentbell-local";
 const CODEX_NAME: &str = "agentbell";
@@ -25,7 +27,6 @@ struct Journal {
     paths: Vec<String>,
     changes: Vec<String>,
     backups: Vec<String>,
-    experimental: bool,
     cli_source: Option<String>,
 }
 
@@ -37,7 +38,6 @@ impl Journal {
             paths: Vec::new(),
             changes: Vec::new(),
             backups: Vec::new(),
-            experimental: false,
             cli_source: None,
         }
     }
@@ -89,15 +89,19 @@ impl Journal {
     }
 
     fn install_cli(&mut self, plugin_root: &Path) -> Result<(), String> {
+        self.install_cli_from(plugin_root, &cli_source()?)
+    }
+
+    fn install_cli_from(&mut self, plugin_root: &Path, src: &Path) -> Result<(), String> {
         let exe_name = paths::cli_exe_name();
         let dest = plugin_root.join(exe_name);
-        let src = cli_source()?;
         self.cli_source = Some(src.to_string_lossy().to_string());
-        let same_size = match (std::fs::metadata(&dest), std::fs::metadata(&src)) {
-            (Ok(a), Ok(b)) => a.len() == b.len(),
+        // 按内容比较：仅比文件大小会在版本升级但体积碰巧相同时漏掉更新。
+        let unchanged = match (std::fs::read(&dest), std::fs::read(src)) {
+            (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        if same_size {
+        if unchanged {
             return Ok(());
         }
         self.note_path(&dest);
@@ -107,7 +111,7 @@ impl Journal {
         std::fs::create_dir_all(plugin_root)
             .map_err(|e| format!("创建 {} 失败：{e}", plugin_root.display()))?;
         let tmp = plugin_root.join(format!("{exe_name}.agentbell-tmp"));
-        std::fs::copy(&src, &tmp).map_err(|e| format!("复制 {exe_name} 失败：{e}"))?;
+        std::fs::copy(src, &tmp).map_err(|e| format!("复制 {exe_name} 失败：{e}"))?;
         std::fs::rename(&tmp, &dest).map_err(|e| format!("替换 {exe_name} 失败：{e}"))
     }
 
@@ -120,9 +124,6 @@ impl Journal {
         });
         if self.dry_run {
             out["dry_run"] = json!(true);
-        }
-        if self.experimental {
-            out["experimental"] = json!(true);
         }
         if !self.backups.is_empty() {
             out["backups"] = json!(self.backups);
@@ -395,6 +396,150 @@ pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
     Ok(j.finish())
 }
 
+/* ---------------- Trae ---------------- */
+
+fn trae_home() -> Result<PathBuf, String> {
+    let dir = paths::trae_dir()
+        .ok_or_else(|| "无法确定用户目录（USERPROFILE/HOME）".to_string())?;
+    ensure_exists(&dir, "Trae CN（~/.trae-cn）")?;
+    Ok(dir)
+}
+
+/// Trae 的 hook 命令在 PowerShell（Windows）/ Bash 中执行。
+/// Windows 下必须以 `&` 调用运算符开头，否则 PowerShell 会把引号路径当成
+/// 字符串表达式，报「意外的标记 hook」并以退出码 1 结束（实测）。
+fn trae_hook_command(event: &str) -> String {
+    let exe = paths::cli_source()
+        .map(|p| forward_slash(&p))
+        .map_err(|e| e.to_string())
+        .unwrap_or_else(|_| "agentbell-cli".into());
+    #[cfg(windows)]
+    let call = format!("& \"{exe}\"");
+    #[cfg(not(windows))]
+    let call = format!("\"{exe}\"");
+    format!("{call} hook --agent trae --event {event} --managed-by agentbell")
+}
+
+/// Trae 官方支持的事件里，AgentBell 只需要三个：
+/// UserPromptSubmit（记录标题）、Stop（完成）、Notification（审批等待）。
+/// 不注册 SessionStart：它只在新建会话时触发，与任务结果无关。
+fn trae_hooks() -> Value {
+    json!({
+        "version": 1,
+        "hooks": {
+            "UserPromptSubmit": [{
+                "matcher": "",
+                "hooks": [{ "type": "command", "command": trae_hook_command("prompt"), "timeout": 5 }]
+            }],
+            "Stop": [{
+                "matcher": "",
+                "loop_limit": 5,
+                "hooks": [{ "type": "command", "command": trae_hook_command("stop"), "timeout": 5 }]
+            }],
+            "Notification": [{
+                "matcher": "",
+                "hooks": [{ "type": "command", "command": trae_hook_command("permission"), "timeout": 5 }]
+            }],
+        }
+    })
+}
+
+fn is_trae_managed(entry: &Value) -> bool {
+    entry
+        .get("hooks")
+        .and_then(|h| h.as_array())
+        .map(|hooks| {
+            hooks.iter().any(|hook| {
+                hook.get("command")
+                    .and_then(|c| c.as_str())
+                    .map(|c| c.contains("--managed-by agentbell"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+pub fn install_trae(dry_run: bool) -> Result<Value, String> {
+    let home = trae_home()?;
+    let hooks_path = home.join("hooks.json");
+    let skill_target = home.join("skills").join("agentbell-notify").join("SKILL.md");
+
+    let mut j = Journal::new("trae", dry_run);
+
+    let mut cfg: Value = if hooks_path.exists() {
+        read_json(&hooks_path)?
+    } else {
+        json!({ "version": 1, "hooks": {} })
+    };
+    let root = cfg
+        .as_object_mut()
+        .ok_or_else(|| format!("{} 顶层不是对象", hooks_path.display()))?;
+    root.entry("version".to_string()).or_insert_with(|| json!(1));
+    let hooks = root
+        .entry("hooks".to_string())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "hooks 不是对象".to_string())?;
+    for (event, entries) in trae_hooks()
+        .get("hooks")
+        .and_then(|h| h.as_object())
+        .ok_or_else(|| "生成的 hooks 无效".to_string())?
+    {
+        let arr = hooks
+            .entry(event.clone())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| format!("hooks.{event} 不是数组"))?;
+        let before = arr.len();
+        let had_managed = arr.iter().any(is_trae_managed);
+        arr.retain(|entry| !is_trae_managed(entry));
+        arr.push(entries[0].clone());
+        if had_managed || arr.len() != before {
+            j.change(format!("hooks.{event} 已更新 AgentBell 条目"));
+        }
+    }
+    j.write_json(&hooks_path, &cfg)?;
+    j.change(format!("写入 {}", hooks_path.display()));
+
+    j.write_str(&skill_target, crate::SKILL_MD)?;
+    j.change("技能包 agentbell-notify 已写入 ~/.trae-cn/skills");
+    j.change("如未自动启用：Trae 设置 > Hooks 打开全局 Hook，并选择「本地自动运行」");
+    j.change("若设置中没有 Hooks 页，说明当前 Trae 账号/版本未开放该功能；请新建一个 Trae 会话使 hooks 生效");
+    Ok(j.finish())
+}
+
+pub fn uninstall_trae(dry_run: bool) -> Result<Value, String> {
+    let home = trae_home()?;
+    let hooks_path = home.join("hooks.json");
+    let skill_dir = home.join("skills").join("agentbell-notify");
+
+    let mut j = Journal::new("trae", dry_run);
+
+    if hooks_path.exists() {
+        let mut cfg = read_json(&hooks_path)?;
+        let mut removed = 0usize;
+        if let Some(events) = cfg.get_mut("hooks").and_then(|h| h.as_object_mut()) {
+            for (_, value) in events.iter_mut() {
+                if let Some(arr) = value.as_array_mut() {
+                    let before = arr.len();
+                    arr.retain(|entry| !is_trae_managed(entry));
+                    removed += before - arr.len();
+                }
+            }
+        }
+        if removed > 0 {
+            j.write_json(&hooks_path, &cfg)?;
+            j.change(format!("移除 {removed} 个托管 hook 条目"));
+        } else {
+            j.change("未发现 AgentBell 托管条目");
+        }
+    }
+
+    j.remove_dir(&skill_dir)?;
+    j.change("删除 AgentBell 生成的技能目录");
+    Ok(j.finish())
+}
+
 /* ---------------- Qoder CN ---------------- */
 
 fn qoder_manifest() -> Value {
@@ -422,7 +567,10 @@ fn qoder_hooks() -> Value {
         "hooks": {
             "UserPromptSubmit": [{ "async": true, "hooks": [qoder_hook("prompt", "agentbell-prompt")] }],
             "Stop": [{ "async": true, "hooks": [qoder_hook("stop", "agentbell-stop")] }],
+            "StopFailure": [{ "async": true, "hooks": [qoder_hook("error", "agentbell-stop-failure")] }],
+            "PostToolUseFailure": [{ "async": true, "hooks": [qoder_hook("error", "agentbell-tool-failure")] }],
             "PermissionRequest": [{ "async": true, "hooks": [qoder_hook("permission", "agentbell-permission")] }],
+            "Notification": [{ "async": true, "hooks": [qoder_hook("permission", "agentbell-notification")] }],
         }
     })
 }
@@ -446,7 +594,7 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
     j.write_str(&root.join(".qoder-plugin").join("plugin.json"), &manifest)?;
     j.change("生成插件包：.qoder-plugin/plugin.json");
     j.write_str(&root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change("生成插件 hooks：hooks/hooks.json（UserPromptSubmit / Stop / PermissionRequest）");
+    j.change("生成插件 hooks：hooks/hooks.json（UserPromptSubmit / Stop / StopFailure / PostToolUseFailure / PermissionRequest / Notification）");
     j.install_cli(&root)?;
     j.change(format!(
         "复制 {} → {}",
@@ -544,18 +692,127 @@ fn wb_hook(event: &str) -> Value {
     json!({
         "type": "command",
         "command": format!("\"${{CODEBUDDY_PLUGIN_ROOT}}/{}\" hook --agent workbuddy --event {event} --managed-by agentbell", paths::cli_exe_name()),
-        "timeout": 5,
+        // hook 内部 IPC 预算仅 120ms；2 秒足够覆盖进程启动，又不拖慢会话收尾。
+        "timeout": 2,
     })
 }
 
+/// WorkBuddy CLI 实测支持的事件（来自 codebuddy-lite-wb.mjs 的 hook 枚举与 payload 构造）：
+/// UserPromptSubmit / Stop / StopFailure / PostToolUseFailure / Notification / PermissionRequest。
+/// 不注册 FinalStop：正常完成时它与 Stop 会同时触发，会产生重复卡片。
 fn wb_hooks() -> Value {
     json!({
+        "description": "AgentBell: forward WorkBuddy lifecycle events to the local reminder daemon.",
         "hooks": {
             "UserPromptSubmit": [{ "hooks": [wb_hook("prompt")] }],
             "Stop": [{ "hooks": [wb_hook("stop")] }],
+            "StopFailure": [{ "hooks": [wb_hook("error")] }],
+            "PostToolUseFailure": [{ "hooks": [wb_hook("error")] }],
+            "Notification": [{ "hooks": [wb_hook("permission")] }],
             "PermissionRequest": [{ "hooks": [wb_hook("permission")] }],
         }
     })
+}
+
+/// WorkBuddy 用户级技能目录：放入后由宿主自动发现，无需写入注册表。
+fn wb_skill_dir() -> Result<PathBuf, String> {
+    Ok(home_dir()?.join(".workbuddy").join("skills"))
+}
+
+/// MCP 服务来源：优先正式安装目录，其次与 CLI 同目录。
+fn wb_mcp_source() -> Result<PathBuf, String> {
+    let name = paths::mcp_exe_name();
+    let installed = paths::install_dir().join(name);
+    if installed.exists() {
+        return Ok(installed);
+    }
+    let sibling = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .map(|p| p.join(name))
+        .ok_or_else(|| format!("无法定位 {name}"))?;
+    if sibling.exists() {
+        Ok(sibling)
+    } else {
+        Err(format!("未找到 {name}（尝试过 {}）", sibling.display()))
+    }
+}
+
+/// 只移除精确匹配的托管 key，不误伤其他市场里的同名插件。
+fn remove_plugin_key(plugins: &mut Map<String, Value>, key: &str) -> bool {
+    plugins.remove(key).is_some()
+}
+
+/// 在 ~/.workbuddy/mcp.json 登记 stdio MCP 服务；只改 agentbell 一项，保留其他服务。
+fn wb_register_mcp(j: &mut Journal) -> Result<(), String> {
+    let exe = match wb_mcp_source() {
+        Ok(p) => p,
+        // 没有 mcp.exe 时降级为只装 hooks + skill，不阻断整个接入。
+        Err(e) => {
+            j.change(format!("MCP 登记跳过：{e}"));
+            return Ok(());
+        }
+    };
+    let config = home_dir()?.join(".workbuddy").join("mcp.json");
+    let mut cfg: Value = if config.exists() {
+        read_json(&config)?
+    } else {
+        json!({ "mcpServers": {} })
+    };
+    let root = cfg
+        .as_object_mut()
+        .ok_or_else(|| "mcp.json 顶层不是对象".to_string())?;
+    let servers = root
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "mcp.json 的 mcpServers 不是对象".to_string())?;
+    let target = json!({
+        "type": "stdio",
+        "command": exe.to_string_lossy(),
+        "args": [],
+        "timeout": 30000,
+        "disabled": false,
+    });
+    if servers.get(WB_MCP_KEY) == Some(&target) {
+        return Ok(());
+    }
+    servers.insert(WB_MCP_KEY.to_string(), target);
+    j.write_json(&config, &cfg)?;
+    j.change(format!("mcp.json: 登记 {WB_MCP_KEY}（stdio → {}）", exe.display()));
+    j.change("首次启用请在 WorkBuddy 连接器面板对 agentbell 点「信任」");
+    Ok(())
+}
+
+fn wb_unregister_mcp(j: &mut Journal) -> Result<(), String> {
+    let config = home_dir()?.join(".workbuddy").join("mcp.json");
+    if !config.exists() {
+        return Ok(());
+    }
+    let mut cfg = read_json(&config)?;
+    let removed = cfg
+        .get_mut("mcpServers")
+        .and_then(|s| s.as_object_mut())
+        .map(|servers| {
+            // 只删自己登记的、command 指向 agentbell-mcp 的条目，避免误删用户同名服务。
+            let ours = servers
+                .get(WB_MCP_KEY)
+                .and_then(|v| v.get("command"))
+                .and_then(|c| c.as_str())
+                .map(|c| c.contains(paths::mcp_exe_name()))
+                .unwrap_or(false);
+            if ours {
+                servers.remove(WB_MCP_KEY).is_some()
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if removed {
+        j.write_json(&config, &cfg)?;
+        j.change(format!("mcp.json: 移除 {WB_MCP_KEY} 登记"));
+    }
+    Ok(())
 }
 
 pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
@@ -588,6 +845,11 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
         plugin_root.join(paths::cli_exe_name()).display()
     ));
 
+    let skill_target = wb_skill_dir()?.join(WB_SKILL_NAME).join("SKILL.md");
+    j.write_str(&skill_target, crate::SKILL_MD)?;
+    j.change(format!("技能包 {WB_SKILL_NAME} 已写入 ~/.workbuddy/skills"));
+    wb_register_mcp(&mut j)?;
+
     let mut known_value = read_json(&known)?;
     let root = known_value
         .as_object_mut()
@@ -610,9 +872,8 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
 
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
-    let removed = prune_plugins(plugins, WB_KEY, "");
-    if removed > 0 {
-        j.change(format!("installed_plugins.json: 替换 {removed} 个旧托管条目"));
+    if remove_plugin_key(plugins, WB_KEY) {
+        j.change("installed_plugins.json: 替换旧托管条目");
     }
     let installed_at = now_iso();
     plugins.insert(
@@ -643,10 +904,9 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     let mut j = Journal::new("workbuddy", dry_run);
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
-    let removed = prune_plugins(plugins, WB_KEY, "");
-    if removed > 0 {
+    if remove_plugin_key(plugins, WB_KEY) {
         j.write_json(&registry, &registry_value)?;
-        j.change(format!("installed_plugins.json: 移除 {removed} 个托管条目"));
+        j.change(format!("installed_plugins.json: 移除 {WB_KEY}"));
     }
 
     if known.exists() {
@@ -660,6 +920,10 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     }
 
     disable_plugin_in_settings(&settings, WB_KEY, &mut j)?;
+    wb_unregister_mcp(&mut j)?;
+    let skill_dir = wb_skill_dir()?.join(WB_SKILL_NAME);
+    j.remove_dir(&skill_dir)?;
+    j.change(format!("删除技能目录 ~/.workbuddy/skills/{WB_SKILL_NAME}"));
     j.remove_dir(&market)?;
     j.change("删除 AgentBell 生成的 WorkBuddy 本地市场目录");
     Ok(j.finish())
@@ -671,6 +935,30 @@ fn codex_market_root() -> PathBuf {
     paths::data_dir().join("marketplaces").join("codex")
 }
 
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+
+    #[test]
+    fn codex_marketplace_uses_supported_authentication_policy() {
+        let marketplace = codex_marketplace();
+        let authentication = marketplace["plugins"][0]["policy"].get("authentication");
+        assert!(matches!(
+            authentication.and_then(Value::as_str),
+            None | Some("ON_INSTALL" | "ON_USE")
+        ));
+    }
+
+    #[test]
+    fn codex_managed_block_preserves_unrelated_configuration() {
+        let original = "notify = [\"existing-notifier\"]\n\n[projects.example]\ntrust_level = \"trusted\"\n";
+        let configured = format!("{original}\n{}", codex_block(Path::new("market")));
+        let (stripped, removed) = strip_codex_block(&configured);
+        assert!(removed);
+        assert_eq!(stripped.trim_end(), original.trim_end());
+    }
+}
+
 fn codex_marketplace() -> Value {
     json!({
         "name": CODEX_MARKET,
@@ -678,7 +966,7 @@ fn codex_marketplace() -> Value {
         "plugins": [{
             "name": CODEX_NAME,
             "source": { "source": "local", "path": "./plugins/agentbell" },
-            "policy": { "installation": "AVAILABLE", "authentication": "NONE" },
+            "policy": { "installation": "AVAILABLE" },
             "category": "Productivity",
         }],
     })
@@ -747,8 +1035,8 @@ fn strip_codex_block(text: &str) -> (String, bool) {
 }
 
 fn codex_config_path() -> Result<PathBuf, String> {
-    let path = home_dir()?.join(".codex").join("config.toml");
-    ensure_exists(&path, "Codex（~/.codex/config.toml）")?;
+    let path = crate::codex_health::config_path()?;
+    ensure_exists(&path, "Codex 配置（CODEX_HOME/config.toml 或 ~/.codex/config.toml）")?;
     Ok(path)
 }
 
@@ -769,7 +1057,8 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
     j.change("生成插件 manifest：.codex-plugin/plugin.json（hooks: ./hooks/hooks.json）");
     j.write_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)?;
     j.change("生成插件 hooks：hooks/hooks.json（${CLAUDE_PLUGIN_ROOT}）");
-    j.install_cli(&plugin_root)?;
+    let cli = std::env::current_exe().map_err(|error| format!("无法定位当前 CLI：{error}"))?;
+    j.install_cli_from(&plugin_root, &cli)?;
     j.change(format!(
         "复制 {} → {}",
         paths::cli_exe_name(),
@@ -790,7 +1079,10 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
         "config.toml: 追加 [marketplaces.agentbell-local] 与 [plugins.\"agentbell@agentbell-local\"]".to_string()
     });
     j.change("config.toml: 未改动 notify 及其它既有配置");
-    Ok(j.finish())
+    let mut result = j.finish();
+    result["action"] = json!("受管文件生成后，请运行 codex plugin add agentbell@agentbell-local，再核对宿主安装状态；Hooks 信任与真实事件仍需单独验收");
+    result["runtime_verified"] = json!(false);
+    Ok(result)
 }
 
 pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
@@ -811,45 +1103,190 @@ pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
     Ok(j.finish())
 }
 
-/* ---------------- DSH（实验性） ---------------- */
+/* ---------------- DSH（DeepSeek Harness） ---------------- */
 
-fn dsh_profile(profile: Option<&str>) -> Result<(String, PathBuf, PathBuf), String> {
-    let dir = home_dir()?.join(".dsh").join("profiles");
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("读取 {} 失败：{e}", dir.display()))?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().join("package.json").exists())
-        .filter_map(|entry| entry.file_name().to_str().map(|s| s.to_string()))
-        .collect();
-    names.sort();
-    let chosen = match profile {
-        Some(p) if names.iter().any(|n| n.as_str() == p) => p.to_string(),
-        Some(p) => return Err(format!("未找到 DSH profile：{p}")),
-        None if names.iter().any(|n| n == "tauri") => "tauri".to_string(),
-        None => names
-            .first()
-            .cloned()
-            .ok_or_else(|| "~/.dsh/profiles 下没有可用 profile".to_string())?,
-    };
-    let base = dir.join(&chosen);
-    Ok((chosen, base.join("package.json"), base.join("cordis.patch.yml")))
+/// 插件用到的 Cordis 事件与 API 在 0.2.2-rc.3 这套类型上确证；低于它的版本
+/// 可能没有 agents 服务，装上去也只会 pending，因此声明下限。
+const DSH_ENGINE: &str = ">=0.2.2-rc.3";
+
+/// DSH 的家目录：优先 DSH_HOME，否则 ~/.dsh。
+fn dsh_home() -> Result<PathBuf, String> {
+    if let Some(raw) = std::env::var_os("DSH_HOME") {
+        let dir = PathBuf::from(raw);
+        if !dir.as_os_str().is_empty() && dir.is_dir() {
+            return Ok(dir);
+        }
+    }
+    let dir = home_dir()?.join(".dsh");
+    ensure_exists(&dir, "DeepSeek Harness（~/.dsh）")?;
+    Ok(dir)
 }
 
+fn dsh_profile_dir(home: &Path, name: &str) -> PathBuf {
+    home.join("profiles").join(name)
+}
+
+/// 可用 profile：profiles/<名字>/package.json 存在才算构建完成。
+fn dsh_profiles(home: &Path) -> Vec<String> {
+    let dir = home.join("profiles");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.path().join("package.json").is_file())
+                .filter_map(|entry| entry.file_name().to_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// 桌面端记住的当前 profile：<应用数据>/dsh-tauri/.store.dat 的
+/// setting.active_profile。桌面端启动 harness 时会带上 --profile。
+fn dsh_desktop_store() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from)?;
+        let store = base.join("dsh-tauri").join(".store.dat");
+        return store.is_file().then_some(store);
+    }
+    #[cfg(not(windows))]
+    {
+        let home = home_dir()?;
+        #[cfg(target_os = "macos")]
+        let candidates = vec![
+            home.join("Library").join("Application Support").join("dsh-tauri"),
+            home.join(".config").join("dsh-tauri"),
+        ];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let candidates = vec![
+            home.join(".config").join("dsh-tauri"),
+            home.join(".local").join("share").join("dsh-tauri"),
+        ];
+        candidates
+            .into_iter()
+            .map(|dir| dir.join(".store.dat"))
+            .find(|store| store.is_file())
+    }
+}
+
+fn dsh_store_profile(store: &Path) -> Option<String> {
+    let cfg = read_json(store).ok()?;
+    cfg.get("setting")
+        .and_then(|s| s.get("active_profile"))
+        .and_then(|p| p.as_str())
+        .map(|p| p.to_string())
+        .filter(|p| !p.is_empty())
+}
+
+/// 选 profile：显式指定 > 桌面端记录 > 最近改动的那个 > 唯一。
+///
+/// 早先写死优先 tauri，但桌面端实际跑的可能是 core-021 这类自建 profile，
+/// 装错 profile 等于没装（插件不会加载）。
+fn dsh_pick_profile(home: &Path, requested: Option<&str>) -> Result<String, String> {
+    let names = dsh_profiles(home);
+    if names.is_empty() {
+        return Err(format!(
+            "{} 下没有可用 profile（需要至少一个含 package.json 的目录）",
+            home.join("profiles").display()
+        ));
+    }
+    if let Some(wanted) = requested {
+        if names.iter().any(|n| n == wanted) {
+            return Ok(wanted.to_string());
+        }
+        return Err(format!(
+            "未找到 DSH profile：{wanted}（现有：{}）",
+            names.join(" / ")
+        ));
+    }
+    if let Some(store) = dsh_desktop_store() {
+        if let Some(active) = dsh_store_profile(&store) {
+            if names.iter().any(|n| n == &active) {
+                return Ok(active);
+            }
+        }
+    }
+    // 兜底：取最近改动过的 profile——用户刚用过的那个通常就是它。
+    let newest = names
+        .iter()
+        .filter_map(|name| {
+            let manifest = dsh_profile_dir(home, name).join("package.json");
+            let modified = std::fs::metadata(&manifest).ok()?.modified().ok()?;
+            Some((modified, name.clone()))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, name)| name);
+    Ok(newest.unwrap_or_else(|| names[0].clone()))
+}
+
+/// 官方插件入口 dsh：优先环境变量 DSH_CLI，其次随桌面端安装的 shim，最后 PATH。
+fn dsh_cli() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("DSH_CLI") {
+        let path = PathBuf::from(raw);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            let shim = local.join("deepseek-harness").join("bin").join("dsh.cmd");
+            if shim.is_file() {
+                return Some(shim);
+            }
+        }
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("dsh.cmd"))
+            .find(|candidate| candidate.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("dsh"))
+            .find(|candidate| candidate.is_file())
+    }
+}
+
+/// 插件包清单。
+///
+/// 与最初版本的差别（每一条都会让插件「装上了但不生效」）：
+/// - dsh.bundle.patch 是官方安装器识别「这是一层补丁」的唯一标记，缺了它
+///   dsh plugin add 只把包装成普通依赖，不会写进 dsh.profile.bundles；
+/// - engines.dsh 声明最低 Harness 版本；peerDependencies 指向 dsh-* 会被
+///   兼容性闸门判为不匹配并静默禁用，这里不用；
+/// - 入口从包里自带的 cordis.patch.yml 插入，不需要改 profile 的 YAML。
 fn dsh_package() -> Value {
     json!({
         "name": DSH_PKG,
         "version": VERSION,
         "private": true,
         "type": "module",
-        "main": "lib/index.js",
+        "main": "./lib/index.js",
         "exports": { ".": "./lib/index.js" },
-        "peerDependencies": {
-            "@deepseek-ai/cordis": "^4.0.2",
-            "@deepseek-ai/dsh-agent": "^0.1.5-rc.1",
-        },
+        "engines": { "dsh": DSH_ENGINE },
+        "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
     })
 }
 
+/// 包内补丁层：把插件插进 Cordis 加载器。id 是加载器回写运行时变更用的键，必须唯一。
+fn dsh_bundle_patch() -> String {
+    format!(
+        "# AgentBell：把提醒插件挂进 DSH 的 Cordis 加载器。\n- insert:\n    - id: agentbell\n      name: {DSH_PKG}\n"
+    )
+}
+
+/// 插件入口：把 DSH 的「一轮结束」与「等待审批」转成 AgentBell 事件。
+///
+/// 几处与 DSH 类型定义对齐的细节：
+/// - 注入的服务名是 agents（复数），写 agent 会让插件永远 pending；
+/// - 会话 ID 就是 agent.id（类型上是 SessionId），与 ~/.dsh/sessions 的目录同名；
+/// - 工作目录在 agent.session.header.cwd，agent.cwd 不存在；
+/// - approval/request 是 waterfall，必须把 next() 的返回值接下去，
+///   否则审批会被归一成 unavailable（等于替用户拒绝）。
 fn dsh_index_js(cli: &Path) -> String {
     let cli = serde_json::to_string(&forward_slash(cli)).unwrap_or_else(|_| "\"\"".into());
     format!(
@@ -872,28 +1309,58 @@ function notify(event, payload) {{
   }} catch {{}}
 }}
 
+// 审批文案在 DSH 里是 {{ en, zh, ... }} 这类多语言对象，先取中文再退英文。
+function pickText(value) {{
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return ''
+  for (const key of ['zh', 'zh-CN', 'zh-Hans', 'en']) {{
+    if (typeof value[key] === 'string' && value[key]) return value[key]
+  }}
+  for (const item of Object.values(value)) {{
+    if (typeof item === 'string' && item) return item
+  }}
+  return ''
+}}
+
+function cwdOf(agent) {{
+  return agent?.session?.header?.cwd
+}}
+
 export const name = '{pkg}'
-export const inject = ['agent']
+export const inject = ['agents']
+
+// 子代理（DSH 的 subagent）也会走 agent/turn-stopping，但它们不是用户直接对话的
+// 那一条：一个任务可能并发派发好几个，逐条弹卡片只会变成噪音。会话头上有 origin
+// 与 delegationDepth，缺字段时按顶层会话处理（宁可多提醒一次，也不漏掉）。
+function isTopLevel(agent) {{
+  const header = agent?.session?.header
+  if (!header) return true
+  if (header.origin === 'subagent') return false
+  return !(typeof header.delegationDepth === 'number' && header.delegationDepth > 0)
+}}
 
 export function apply(ctx) {{
   let lastStatus = 'idle'
-  let lastTurn = -1
+  // 去重按 agent.id 分开记：不同会话的 turn 各自从 1 开始，共用一个变量会误吞事件。
+  const lastTurnByAgent = new Map()
   ctx.on('agent/status', ({{ status }}) => {{
     lastStatus = status
   }})
   ctx.on('agent/turn-stopping', ({{ agent, turn }}) => {{
+    const key = agent?.id ?? ''
     if (typeof turn === 'number') {{
-      if (turn === lastTurn) return
-      lastTurn = turn
+      if (lastTurnByAgent.get(key) === turn) return
+      lastTurnByAgent.set(key, turn)
     }}
-    notify('stop', {{ session_id: agent?.id, cwd: agent?.cwd, status: lastStatus }})
+    if (!isTopLevel(agent)) return
+    notify('stop', {{ session_id: agent?.id, cwd: cwdOf(agent), status: lastStatus }})
   }})
-  ctx.on('approval/request', (req, next) => {{
+  ctx.on('approval/request', (request, next) => {{
     notify('permission', {{
-      session_id: req?.agent?.id,
-      cwd: req?.agent?.cwd,
-      tool_name: req?.toolName,
-      message: req?.displayReason || req?.reason,
+      session_id: request?.agent?.id,
+      cwd: cwdOf(request?.agent),
+      tool_name: request?.toolName,
+      message: pickText(request?.displayReason) || pickText(request?.reason),
     }})
     return next()
   }})
@@ -904,65 +1371,332 @@ export function apply(ctx) {{
     )
 }
 
-fn dsh_patch_fragment(cli: &Path) -> String {
-    format!(
-        "# AgentBell DSH loader patch 片段（experimental，注册格式未确证）\n- insert:\n    - id: agentbell\n      name: {pkg}\n      config:\n        cli: {cli}\n",
-        pkg = DSH_PKG,
-        cli = serde_json::to_string(&forward_slash(cli)).unwrap_or_default(),
-    )
+/// 跑一条外部命令并限时收集输出：pnpm 卡住时不能让 agentbell-cli 一起挂住。
+fn run_command_bounded(
+    program: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let mut command = if cfg!(windows) {
+        // dsh 是 .cmd 垫片，必须经命令解释器启动。
+        let mut command = std::process::Command::new("cmd");
+        command.arg("/C").arg(program);
+        command
+    } else {
+        std::process::Command::new(program)
+    };
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("启动 {} 失败：{error}", program.display()))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{} 超时（{}s）",
+                        program.display(),
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            Err(error) => return Err(format!("等待 {} 失败：{error}", program.display())),
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("读取 {} 输出失败：{error}", program.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        Ok(if stdout.is_empty() { stderr } else { stdout })
+    } else {
+        Err(if stderr.is_empty() { stdout } else { stderr })
+    }
+}
+
+/// 走官方 dsh plugin --profile <p> add <spec>：它转发给 profile 里的 pnpm，
+/// 成功后会把声明了 dsh.bundle.patch 的包自动追加进 dsh.profile.bundles。
+fn dsh_plugin(profile: &str, verb: &str, spec: &str) -> Result<String, String> {
+    let cli = dsh_cli().ok_or_else(|| "未找到 dsh 命令（可用 DSH_CLI 指定路径）".to_string())?;
+    let args = ["plugin", "--profile", profile, verb, spec];
+    run_command_bounded(&cli, &args, std::time::Duration::from_secs(180))
 }
 
 pub fn install_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, String> {
-    let (profile_name, patch_yml) = {
-        let (profile_name, _package_json, patch_yml) = dsh_profile(profile)?;
-        (profile_name, patch_yml)
-    };
+    let home = dsh_home()?;
+    let profile_name = dsh_pick_profile(&home, profile)?;
     let root = paths::data_dir().join("plugins").join("dsh");
     let cli = cli_source()?;
 
     let mut j = Journal::new("dsh", dry_run);
-    j.experimental = true;
 
     let package = serde_json::to_string_pretty(&dsh_package()).map_err(|e| e.to_string())? + "\n";
     j.write_str(&root.join("package.json"), &package)?;
-    j.change("生成 Cordis 插件包：package.json");
+    j.write_str(&root.join("cordis.patch.yml"), &dsh_bundle_patch())?;
     j.write_str(&root.join("lib").join("index.js"), &dsh_index_js(&cli))?;
-    j.change("生成插件入口：lib/index.js（监听 agent/turn-stopping、agent/status、approval/request）");
-    j.write_str(&root.join("agentbell-patch.fragment.yml"), &dsh_patch_fragment(&cli))?;
-    j.change("生成 cordis.patch.yml 片段预览（experimental）");
+    j.change("生成 Cordis 插件包：package.json / cordis.patch.yml / lib/index.js");
 
-    j.change(format!(
-        "{}: package.json 需追加 dependencies[{DSH_PKG}] = file:{}（experimental，未写入）",
-        profile_name,
-        forward_slash(&root)
-    ));
-    j.change(format!(
-        "{}: dsh.profile.bundles 需追加 {DSH_PKG}（experimental，未写入）",
-        profile_name
-    ));
-    j.change(format!(
-        "{}: cordis.patch.yml 需插入 agentbell loader 条目（experimental，未写入）",
-        patch_yml.display()
-    ));
-    j.change("DSH 注册格式未在本机确证，真实 install 只生成插件包，不修改 ~/.dsh 配置");
-    Ok(j.finish())
+    let spec = format!("link:{}", forward_slash(&root));
+    let mut installed = false;
+    let mut failure = None;
+    if dry_run {
+        j.change(format!(
+            "将执行：dsh plugin --profile {profile_name} add {spec}"
+        ));
+    } else if dsh_cli().is_some() {
+        match dsh_plugin(&profile_name, "add", &spec) {
+            Ok(output) => {
+                installed = true;
+                let tail = output.lines().last().unwrap_or_default().to_string();
+                j.change(format!(
+                    "dsh plugin --profile {profile_name} add {spec} 成功{}",
+                    if tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("：{tail}")
+                    }
+                ));
+            }
+            Err(error) => {
+                failure = Some(error.clone());
+                j.change(format!("dsh plugin add 失败：{error}"));
+            }
+        }
+    } else {
+        failure = Some("未找到 dsh 命令".to_string());
+    }
+
+    let mut result = j.finish();
+    result["profile"] = json!(profile_name);
+    result["registered"] = json!(installed);
+    result["runtime_verified"] = json!(false);
+    if dry_run {
+        // 预览模式既没落盘也没跑 pnpm，别给出"去终端执行"这种已完成口径的提示。
+        result["action"] = json!("dry-run 预览：未写入文件，也未执行安装命令");
+        return Ok(result);
+    }
+    if installed {
+        result["action"] = json!("重启 DSH（桌面端会自动重启 harness）后插件才会加载");
+    } else {
+        result["action"] = json!(format!(
+            "在终端执行：dsh plugin --profile {profile_name} add {spec}，然后重启 DSH 使插件加载"
+        ));
+        if let Some(error) = failure {
+            result["error"] = json!(error);
+        }
+    }
+    Ok(result)
 }
 
 pub fn uninstall_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, String> {
-    let (profile_name, _package_json, patch_yml) = dsh_profile(profile)?;
+    // 卸载要能收拾残局：DSH 没装、profile 全没了，也要把自己生成的插件包删掉，
+    // 不能因为「找不到 profile」就直接报错退出。
+    let profile_name = dsh_home()
+        .ok()
+        .and_then(|home| dsh_pick_profile(&home, profile).ok());
     let root = paths::data_dir().join("plugins").join("dsh");
 
     let mut j = Journal::new("dsh", dry_run);
-    j.experimental = true;
+
+    let Some(profile_name) = profile_name else {
+        j.remove_dir(&root)?;
+        j.change("删除 AgentBell 生成的 DSH 插件包");
+        let mut result = j.finish();
+        result["profile"] = Value::Null;
+        result["action"] = json!("未找到可用的 DSH profile，已只清理插件包；若 DSH 里仍有残留，请运行 dsh plugin --profile <名字> remove agentbell-dsh-plugin");
+        return Ok(result);
+    };
+
+    let mut removed = false;
+    if dry_run {
+        j.change(format!(
+            "将执行：dsh plugin --profile {profile_name} remove {DSH_PKG}"
+        ));
+    } else if dsh_cli().is_some() {
+        match dsh_plugin(&profile_name, "remove", DSH_PKG) {
+            Ok(_) => {
+                removed = true;
+                j.change(format!(
+                    "dsh plugin --profile {profile_name} remove {DSH_PKG} 成功"
+                ));
+            }
+            Err(error) => j.change(format!("dsh plugin remove 失败：{error}")),
+        }
+    }
+
     j.remove_dir(&root)?;
     j.change("删除 AgentBell 生成的 DSH 插件包");
-    j.change(format!(
-        "{}: 需人工从 dependencies 与 dsh.profile.bundles 移除 {DSH_PKG}（experimental，未写入）",
-        profile_name
-    ));
-    j.change(format!(
-        "{}: 需人工移除 agentbell loader 条目（experimental，未写入）",
-        patch_yml.display()
-    ));
-    Ok(j.finish())
+
+    let mut result = j.finish();
+    result["profile"] = json!(profile_name);
+    if dry_run {
+        result["action"] = json!("dry-run 预览：未删除文件，也未执行卸载命令");
+        return Ok(result);
+    }
+    if !removed {
+        result["action"] = json!(format!(
+            "若插件仍在运行，请手动执行：dsh plugin --profile {profile_name} remove {DSH_PKG}"
+        ));
+    }
+    Ok(result)
+}
+
+/// 自检：插件包是否合规、目标 profile 是否真的登记并链接了它。
+///
+/// 只读本地文件，不证明宿主已经加载插件——真正的验证是重启 DSH 后看到卡片。
+pub fn dsh_health() -> Value {
+    let home = match dsh_home() {
+        Ok(home) => home,
+        Err(error) => {
+            return json!({
+                "item": "DSH 接入",
+                "status": "warn",
+                "detail": error,
+                "fix": "安装 DSH 桌面端后运行 agentbell-cli install --agent dsh",
+            })
+        }
+    };
+    let root = paths::data_dir().join("plugins").join("dsh");
+    let package_ok = std::fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|package| {
+            package
+                .get("dsh")
+                .and_then(|d| d.get("bundle"))
+                .and_then(|b| b.get("patch"))
+                .is_some()
+        })
+        .unwrap_or(false);
+
+    let profile = dsh_pick_profile(&home, None).ok();
+    let profile_dir = profile.as_deref().map(|name| dsh_profile_dir(&home, name));
+    let profile_cfg = profile_dir
+        .as_ref()
+        .and_then(|dir| read_json(&dir.join("package.json")).ok());
+    let registered = profile_cfg
+        .as_ref()
+        .map(|cfg| {
+            let dependency = cfg
+                .get("dependencies")
+                .and_then(|d| d.get(DSH_PKG))
+                .is_some();
+            let bundled = cfg
+                .get("dsh")
+                .and_then(|d| d.get("profile"))
+                .and_then(|p| p.get("bundles"))
+                .and_then(|b| b.as_array())
+                .map(|list| list.iter().any(|v| v.as_str() == Some(DSH_PKG)))
+                .unwrap_or(false);
+            dependency && bundled
+        })
+        .unwrap_or(false);
+    let linked = profile_dir
+        .as_ref()
+        .map(|dir| dir.join("node_modules").join(DSH_PKG).exists())
+        .unwrap_or(false);
+
+    let detail = match (&profile, package_ok, registered, linked) {
+        (Some(name), true, true, true) => {
+            format!("{name} 已登记 {DSH_PKG}（重启 DSH 后生效）")
+        }
+        (Some(name), _, _, _) => format!(
+            "profile {name}：插件包{}，依赖登记{}，已链接{}；插件包目录 {}",
+            if package_ok {
+                "合规"
+            } else {
+                "缺失或不含 dsh.bundle.patch"
+            },
+            if registered { "是" } else { "否" },
+            if linked { "是" } else { "否" },
+            root.display()
+        ),
+        (None, _, _, _) => format!("未找到可用 profile（插件包目录 {}）", root.display()),
+    };
+    json!({
+        "item": "DSH 接入",
+        "status": if package_ok && registered && linked {
+            "pass"
+        } else {
+            "warn"
+        },
+        "detail": detail,
+        "fix": "运行 agentbell-cli install --agent dsh",
+    })
+}
+
+#[cfg(test)]
+mod dsh_tests {
+    use super::*;
+
+    #[test]
+    fn dsh_package_declares_bundle_patch_and_engine() {
+        // 缺 dsh.bundle.patch 时官方安装器只当普通依赖装，插件不会挂载。
+        let package = dsh_package();
+        assert_eq!(
+            package
+                .get("dsh")
+                .and_then(|d| d.get("bundle"))
+                .and_then(|b| b.get("patch"))
+                .and_then(|p| p.as_str()),
+            Some("./cordis.patch.yml")
+        );
+        assert_eq!(
+            package
+                .get("engines")
+                .and_then(|e| e.get("dsh"))
+                .and_then(|v| v.as_str()),
+            Some(DSH_ENGINE)
+        );
+        // dsh-* 的 peerDependencies 会被兼容性闸门判死，不能再写回。
+        assert!(package.get("peerDependencies").is_none());
+    }
+
+    #[test]
+    fn dsh_bundle_patch_inserts_unique_entry() {
+        let patch = dsh_bundle_patch();
+        assert!(patch.contains("- insert:"));
+        assert!(patch.contains("name: agentbell-dsh-plugin"));
+        assert!(patch.contains("id: agentbell"));
+    }
+
+    #[test]
+    fn dsh_entry_injects_agents_service_and_keeps_waterfall() {
+        let js = dsh_index_js(Path::new("C:/tools/agentbell-cli.exe"));
+        // 服务名是 agents（复数）；写 agent 会让插件永远 pending。
+        assert!(js.contains("export const inject = ['agents']"));
+        assert!(!js.contains("export const inject = ['agent']"));
+        // 审批是 waterfall，必须把 next() 接下去。
+        assert!(js.contains("return next()"));
+        // 工作目录只在 session.header 上。
+        assert!(js.contains("session?.header?.cwd"));
+        // 多语言文案对象要转成字符串再上报。
+        assert!(js.contains("pickText"));
+        // 子代理的结束不该逐条弹卡片；去重也要按会话分开记。
+        assert!(js.contains("isTopLevel"));
+        assert!(js.contains("header.origin === 'subagent'") || js.contains("origin === 'subagent'"));
+        assert!(js.contains("lastTurnByAgent"));
+    }
+
+    #[test]
+    fn dsh_store_profile_reads_active_profile() {
+        let dir = std::env::temp_dir().join(format!("agentbell-dsh-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join(".store.dat");
+        std::fs::write(&store, r#"{"setting":{"active_profile":"core-021"}}"#).unwrap();
+        assert_eq!(dsh_store_profile(&store).as_deref(), Some("core-021"));
+        std::fs::write(&store, r#"{"setting":{"active_profile":null}}"#).unwrap();
+        assert_eq!(dsh_store_profile(&store), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentBell 设置</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --accent: light-dark(#047857, #34d399);
+    --accent-soft: light-dark(rgba(4, 120, 87, 0.12), rgba(52, 211, 153, 0.14));
+    --accent-ink: light-dark(#ffffff, #062018);
+    --text: light-dark(#26262c, #f5f5f7);
+    --text-title: light-dark(#16161b, #f8f8fa);
+    --text-dim: light-dark(rgba(0, 0, 0, 0.64), rgba(255, 255, 255, 0.55));
+    --text-faint: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.42));
+    --border: light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.09));
+    --border-soft: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.07));
+    --panel: light-dark(#ffffff, #1e2026);
+    --page: light-dark(#f4f4f7, #16181d);
+    --ghost-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06));
+    --ghost-bg-hover: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
+    --ghost-text: light-dark(rgba(0, 0, 0, 0.66), rgba(255, 255, 255, 0.72));
+    --cell: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+    --screen: light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.28));
+  }
+
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--page);
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body { color: var(--text); font-size: 13px; }
+
+  /* flex 子项按 stretch 拉伸时会把 padding 算在宽度之外，统一改成 border-box。 */
+  *, *::before, *::after { box-sizing: border-box; }
+
+  main {
+    box-sizing: border-box;
+    height: 100%;
+    display: flex; flex-direction: column;
+    padding: 16px 22px 12px;
+    gap: 4px;
+    overflow-y: auto;
+  }
+
+  section {
+    background: var(--panel);
+    border: 1px solid var(--border-soft);
+    border-radius: 12px;
+    padding: 13px 16px;
+    flex: none;
+  }
+
+  h2 {
+    margin: 0 0 9px;
+    font-size: 13.5px; font-weight: 650;
+    color: var(--text-title);
+  }
+
+  /* ---- 位置九宫格：外框模拟屏幕，格子里的小圆角块代表卡片 ---- */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border);
+    background: var(--screen);
+  }
+  .cell {
+    height: 44px;
+    border: 1px solid var(--border-soft);
+    border-radius: 9px;
+    background: var(--cell);
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    padding: 0;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .cell:hover { border-color: var(--accent); }
+  .cell i {
+    display: block; width: 26px; height: 15px;
+    border-radius: 4px;
+    background: var(--text-faint);
+    opacity: 0.55;
+    transition: background 120ms ease, opacity 120ms ease;
+  }
+  .cell.on { background: var(--accent-soft); border-color: var(--accent); }
+  .cell.on i { background: var(--accent); opacity: 1; }
+
+  .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-faint); }
+  #posLabel { color: var(--text-dim); }
+  #saveHint.error { color: #dc2626; font-weight: 600; }
+  footer .hint { margin: 0; }
+
+  /* ---- 开关 ---- */
+  .toggle {
+    display: flex; align-items: center; gap: 10px;
+    padding: 5px 0;
+    cursor: pointer;
+    user-select: none;
+  }
+  .toggle input { display: none; }
+  .switch {
+    position: relative; flex: none;
+    width: 34px; height: 20px;
+    border-radius: 999px;
+    background: var(--cell);
+    border: 1px solid var(--border);
+    transition: background 140ms ease;
+  }
+  .switch::after {
+    content: "";
+    position: absolute; left: 2px; top: 2px;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    transition: transform 140ms ease;
+  }
+  .toggle input:checked + .switch { background: var(--accent); border-color: var(--accent); }
+  .toggle input:checked + .switch::after { transform: translateX(14px); }
+  .toggle input:disabled + .switch { opacity: 0.5; cursor: not-allowed; }
+
+  .volume {
+    display: flex; align-items: center; gap: 12px;
+    padding: 5px 0 1px;
+  }
+  .volume input[type="range"] {
+    flex: 1;
+    accent-color: var(--accent);
+  }
+  #volumeVal {
+    min-width: 34px; text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-dim);
+  }
+  .volume.off input[type="range"] { opacity: 0.4; pointer-events: none; }
+
+  /* ---- 提示音来源：系统默认 / 自定义 ---- */
+  .sound-src {
+    display: flex; align-items: center; gap: 8px;
+    margin: 1px 0 0 44px;
+  }
+  .seg {
+    display: inline-flex; gap: 2px; padding: 2px;
+    border-radius: 8px;
+    background: var(--cell);
+    border: 1px solid var(--border);
+  }
+  .seg button {
+    padding: 3px 10px;
+    font-size: 12px; font-weight: 600;
+    border-radius: 6px; border: none;
+    background: transparent; color: var(--text-dim);
+  }
+  .seg button.on {
+    background: var(--panel);
+    color: var(--accent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  }
+  .spacer { flex: 1; }
+  .mini { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+  .dim { opacity: 0.45; }
+  #soundLabel { margin: 6px 0 0 44px; }
+
+  /* ---- 底栏 ---- */
+  footer {
+    margin-top: auto;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px;
+  }
+  .btns { display: flex; gap: 10px; }
+
+  button {
+    font-family: inherit; font-size: 13px; font-weight: 600;
+    padding: 7px 16px; border-radius: 9px; border: 1px solid transparent;
+    cursor: pointer; color: var(--text);
+    transition: background 120ms ease, filter 120ms ease;
+  }
+  button:active { transform: scale(0.97); }
+  .primary { color: var(--accent-ink); background: var(--accent); border-color: rgba(0, 0, 0, 0.16); }
+  .primary:hover { filter: brightness(1.09); }
+  .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
+  .ghost:hover { background: var(--ghost-bg-hover); }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h2>弹窗位置</h2>
+    <div class="grid" id="grid" role="group" aria-label="选择提醒卡片出现的位置"></div>
+    <p class="hint" id="posLabel"></p>
+  </section>
+
+  <section>
+    <h2>提醒</h2>
+    <label class="toggle">
+      <input type="checkbox" id="notifyErrors" />
+      <span class="switch"></span>
+      <span>运行出错时弹卡片</span>
+    </label>
+    <p class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</p>
+    <label class="toggle">
+      <input type="checkbox" id="sound" />
+      <span class="switch"></span>
+      <span>提示音</span>
+    </label>
+    <div class="sound-src" id="soundSrc">
+      <div class="seg" id="soundSeg" role="radiogroup" aria-label="提示音来源">
+        <button type="button" role="radio" data-kind="default">系统默认</button>
+        <button type="button" role="radio" data-kind="custom">自定义</button>
+      </div>
+      <span class="spacer"></span>
+      <button type="button" class="ghost mini" id="changeSound" hidden>更换</button>
+      <button type="button" class="ghost mini" id="previewSound">试听</button>
+    </div>
+    <p class="hint" id="soundLabel"></p>
+    <label class="toggle">
+      <input type="checkbox" id="voice" />
+      <span class="switch"></span>
+      <span>语音播报（念出提醒内容）</span>
+    </label>
+    <div class="volume" id="volumeRow">
+      <span>语音音量</span>
+      <input type="range" id="volume" min="1" max="100" aria-label="语音音量" />
+      <span id="volumeVal"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>启动</h2>
+    <label class="toggle">
+      <input type="checkbox" id="autostart" />
+      <span class="switch"></span>
+      <span>开机自动启动（登录 Windows 后在托盘待命）</span>
+    </label>
+  </section>
+
+  <footer>
+    <span class="hint" id="saveHint">更改会自动保存并立即生效</span>
+    <div class="btns">
+      <button id="test" class="ghost" type="button">发送测试提醒</button>
+      <button id="close" class="primary" type="button">关闭</button>
+    </div>
+  </footer>
+</main>
+
+<script>
+  const POSITIONS = [
+    ["top_left", "左上角"], ["top_center", "顶边居中"], ["top_right", "右上角"],
+    ["center_left", "左侧居中"], ["center", "屏幕中央"], ["center_right", "右侧居中"],
+    ["bottom_left", "左下角"], ["bottom_center", "底边居中"], ["bottom_right", "右下角"]
+  ];
+
+  let settings = null;
+  const grid = document.getElementById("grid");
+
+  function invoke(command, args) {
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      return window.__TAURI__.core.invoke(command, args || {});
+    }
+    return Promise.reject("not in tauri");
+  }
+
+  function posName(value) {
+    const found = POSITIONS.find(([key]) => key === value);
+    return found ? found[1] : value;
+  }
+
+  // 点位置只重画九宫格与说明文字，不必把整页控件重设一遍。
+  function paintPosition() {
+    for (const cell of grid.children) {
+      const on = cell.dataset.pos === settings.position;
+      cell.classList.toggle("on", on);
+      cell.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    document.getElementById("posLabel").textContent =
+      "卡片会出现在屏幕" + posName(settings.position) + "（避开任务栏）";
+  }
+
+  function fileLabel(path) {
+    return String(path || "").split(/[\\/]/).pop();
+  }
+
+  // 提示音来源：只重画这一小块，避免整页重设。
+  function paintSound() {
+    const custom = Boolean(settings.sound_file);
+    for (const btn of document.getElementById("soundSeg").children) {
+      const on = (btn.dataset.kind === "custom") === custom;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    document.getElementById("changeSound").hidden = !custom;
+
+    const label = document.getElementById("soundLabel");
+    label.textContent = custom
+      ? "当前：" + fileLabel(settings.sound_file) + "（已复制到本机，原文件可删除）"
+      : "系统默认提示音，跟随 Windows 声音方案";
+
+    const dim = !settings.sound;
+    document.getElementById("soundSrc").classList.toggle("dim", dim);
+    label.classList.toggle("dim", dim);
+  }
+
+  function render() {
+    paintPosition();
+    paintSound();
+    document.getElementById("notifyErrors").checked = settings.notify_errors;
+    document.getElementById("sound").checked = settings.sound;
+    document.getElementById("voice").checked = settings.voice;
+    document.getElementById("autostart").checked = settings.autostart;
+    const volume = document.getElementById("volume");
+    volume.value = settings.voice_volume;
+    volume.disabled = !settings.voice;
+    document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
+    document.getElementById("volumeRow").classList.toggle("off", !settings.voice);
+  }
+
+  function setSaveHint(text, isError) {
+    const el = document.getElementById("saveHint");
+    el.textContent = text || "更改会自动保存并立即生效";
+    el.classList.toggle("error", Boolean(text && isError));
+  }
+
+  // 连续点击时上一笔还没回来就排队、只发最后一版，避免多条请求抢跑把旧值写回磁盘。
+  let saving = false;
+  let queued = false;
+
+  function save() {
+    if (saving) {
+      queued = true;
+      return;
+    }
+    saving = true;
+    const snapshot = JSON.parse(JSON.stringify(settings));
+    invoke("save_settings", { settings: snapshot })
+      .then(() => setSaveHint(""))
+      .catch((err) => setSaveHint("保存失败：" + err, true))
+      .then(() => {
+        saving = false;
+        if (queued) {
+          queued = false;
+          save();
+        }
+      });
+  }
+
+  // 量出内容真正需要的高度（临时解除撑满），让宿主把窗口调到刚好放下，避免裁掉最后一块。
+  function fitWindow() {
+    const main = document.querySelector("main");
+    if (!main) return;
+    const previous = main.style.height;
+    main.style.height = "auto";
+    const height = Math.ceil(main.getBoundingClientRect().height);
+    main.style.height = previous;
+    invoke("resize_settings", { height }).catch(() => {});
+  }
+
+  function load() {
+    invoke("get_settings")
+      .then((value) => {
+        settings = value;
+        render();
+        fitWindow();
+        // 字体加载完后高度可能变一点，再对一次。
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitWindow);
+      })
+      .catch((err) => setSaveHint("读取设置失败：" + err, true));
+  }
+
+  for (const [key, name] of POSITIONS) {
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "cell";
+    cell.dataset.pos = key;
+    cell.title = name;
+    cell.setAttribute("aria-label", name);
+    cell.setAttribute("aria-pressed", "false");
+    cell.innerHTML = "<i></i>";
+    cell.addEventListener("click", () => {
+      // 设置还没读回来时忽略点击，避免 null 报错让按钮看着「没反应」。
+      if (!settings) return;
+      settings.position = key;
+      paintPosition();
+      save();
+    });
+    grid.appendChild(cell);
+  }
+
+  document.getElementById("notifyErrors").addEventListener("change", (e) => {
+    settings.notify_errors = e.target.checked;
+    save();
+  });
+  document.getElementById("sound").addEventListener("change", (e) => {
+    settings.sound = e.target.checked;
+    paintSound();
+    save();
+  });
+  document.getElementById("voice").addEventListener("change", (e) => {
+    settings.voice = e.target.checked;
+    render();
+    save();
+  });
+  document.getElementById("volume").addEventListener("input", (e) => {
+    settings.voice_volume = Number(e.target.value);
+    document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
+  });
+  document.getElementById("volume").addEventListener("change", save);
+  document.getElementById("autostart").addEventListener("change", (e) => {
+    settings.autostart = e.target.checked;
+    save();
+  });
+
+  // 系统文件框是模态的：用 picking 挡住连点，避免弹出两个框。
+  let picking = false;
+  function chooseSound() {
+    if (picking || !settings) return;
+    picking = true;
+    setSaveHint("正在选择音频…");
+    invoke("pick_sound_file")
+      .then((path) => {
+        if (!path) {                       // 用户取消：保持原来的选择
+          setSaveHint("");
+          return;
+        }
+        settings.sound_file = path;
+        paintSound();
+        save();
+        // 选完立刻放一遍，省得还要再点试听；带上路径，不必等保存完成。
+        invoke("preview_sound", { path }).catch(() => {});
+      })
+      .catch((err) => setSaveHint("选择音频失败：" + err, true))
+      .then(() => {
+        picking = false;
+      });
+  }
+
+  document.getElementById("soundSeg").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-kind]");
+    if (!btn || !settings) return;
+    if (btn.dataset.kind === "default") {
+      if (!settings.sound_file) return;
+      settings.sound_file = null;
+      paintSound();
+      save();
+    } else if (!settings.sound_file) {
+      chooseSound();                       // 还没选过音频：直接弹选择框
+    }
+  });
+  document.getElementById("changeSound").addEventListener("click", chooseSound);
+  document.getElementById("previewSound").addEventListener("click", () => {
+    const path = settings ? settings.sound_file : null;
+    invoke("preview_sound", { path }).catch((err) => setSaveHint("试听失败：" + err, true));
+  });
+
+  document.getElementById("test").addEventListener("click", () => invoke("send_test").catch(() => {}));
+  document.getElementById("close").addEventListener("click", () => invoke("close_settings").catch(() => {}));
+
+  load();
+</script>
+</body>
+</html>

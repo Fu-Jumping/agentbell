@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "dca12e73-4599-4220-845a-5f596c53b863",
+  "cwd": "E:/project/code/agentbell",
+  "stop_hook_active": true,
+  "last_assistant_message": "继续执行下一步"
+}

@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "Notification",
+  "session_id": "dca12e73-4599-4220-845a-5f596c53b863",
+  "cwd": "E:/project/code/agentbell",
+  "message": "WorkBuddy needs your permission to use Bash",
+  "notification_type": "permission_prompt"
+}

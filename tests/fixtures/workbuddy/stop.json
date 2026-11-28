@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "dca12e73-4599-4220-845a-5f596c53b863",
+  "transcript_path": "C:\\Users\\fzp\\.workbuddy\\projects\\e-project-code-agentbell\\dca12e73.jsonl",
+  "cwd": "E:/project/code/agentbell",
+  "stop_hook_active": false,
+  "is_truncation_recovery": false,
+  "last_assistant_message": "已完成 WorkBuddy 适配改造，7 项自检全部通过。"
+}

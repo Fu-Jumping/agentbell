@@ -1,5 +1,6 @@
 //! 用 fixtures 里的 hook payload 样本验证映射。
-//! 样本基于 Claude Code 家族文档化的字段结构；
+//! zcode / claudecode 样本基于 Claude Code 家族文档化的字段结构；
+//! workbuddy 样本取自本机 WorkBuddy CLI 的 hook payload 构造与真实 spool 事件。
 //! 真机抓取（install --agent zcode --dump-stdin）确认后如有出入，先改 fixture 再改映射。
 
 use agentbell_core::mapping::{map_event, map_prompt};
@@ -68,4 +69,140 @@ fn claudecode_notification_fixture_maps_to_needs_input() {
         .as_deref()
         .unwrap_or_default()
         .contains("permission"));
+}
+
+/* ---- WorkBuddy：payload 结构取自本机 CLI 实现与真实 spool 事件 ---- */
+
+#[test]
+fn workbuddy_prompt_fixture_strips_injected_blocks() {
+    let hint = map_prompt(&fixture("workbuddy/prompt.json")).unwrap();
+    assert_eq!(hint.session_id, "dca12e73-4599-4220-845a-5f596c53b863");
+    assert_eq!(hint.title, "优化这个项目，使其完全适配 WorkBuddy");
+    assert_eq!(hint.cwd, "E:/project/code/agentbell");
+}
+
+#[test]
+fn workbuddy_stop_fixture_maps_to_completed() {
+    let ev = map_event("workbuddy", "stop", &fixture("workbuddy/stop.json"), None).unwrap();
+    assert_eq!(ev.event, "completed");
+    assert_eq!(ev.agent, "workbuddy");
+    assert_eq!(ev.title_hint.as_deref(), Some("agentbell"));
+    assert!(ev.transcript_path.is_some());
+    assert!(ev.message.as_deref().unwrap_or_default().contains("7 项自检"));
+}
+
+#[test]
+fn workbuddy_rate_limit_fixture_is_error_not_completed() {
+    let ev = map_event(
+        "workbuddy",
+        "stop",
+        &fixture("workbuddy/stop_rate_limit.json"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ev.event, "error");
+    assert_eq!(ev.transient, Some(true));
+    assert!(ev.message.as_deref().unwrap_or_default().contains("频率限制"));
+}
+
+#[test]
+fn workbuddy_stop_hook_active_fixture_is_suppressed() {
+    assert!(map_event(
+        "workbuddy",
+        "stop",
+        &fixture("workbuddy/stop_hook_active.json"),
+        None,
+    )
+    .is_none());
+}
+
+#[test]
+fn workbuddy_stop_failure_fixture_is_transient_error() {
+    let ev = map_event(
+        "workbuddy",
+        "error",
+        &fixture("workbuddy/stop_failure.json"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ev.event, "error");
+    assert_eq!(ev.transient, Some(true));
+    assert!(ev
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("upstream connect error"));
+}
+
+#[test]
+fn workbuddy_tool_failure_fixture_is_transient_error() {
+    let ev = map_event(
+        "workbuddy",
+        "error",
+        &fixture("workbuddy/tool_failure.json"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ev.event, "error");
+    assert_eq!(ev.transient, Some(true));
+    assert_eq!(
+        ev.message.as_deref(),
+        Some("String to replace not found in file")
+    );
+}
+
+#[test]
+fn workbuddy_notification_fixture_maps_to_needs_input() {
+    let ev = map_event(
+        "workbuddy",
+        "permission",
+        &fixture("workbuddy/notification.json"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ev.event, "needs_input");
+    assert!(ev
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("permission"));
+}
+
+#[test]
+fn workbuddy_auth_success_fixture_is_silent() {
+    // 真实故障样本：消息发出、智能体刚开始工作时，WorkBuddy 先报 auth_success，
+    // 旧映射把它当普通通知出卡片，表现为「一开工就误报」。
+    assert!(map_event(
+        "workbuddy",
+        "permission",
+        &fixture("workbuddy/notification_auth.json"),
+        None,
+    )
+    .is_none());
+}
+
+#[test]
+fn workbuddy_idle_prompt_fixture_is_silent() {
+    // 真实故障样本：Stop 完成卡片后约 60 秒，宿主 idle 计时器触发 idle_prompt，
+    // 旧映射把它当普通通知再出一张卡片，表现为「对话结束后又响一次」。
+    assert!(map_event(
+        "workbuddy",
+        "permission",
+        &fixture("workbuddy/notification_idle.json"),
+        None,
+    )
+    .is_none());
+}
+
+#[test]
+fn workbuddy_permission_fixture_falls_back_to_tool_name() {
+    let ev = map_event(
+        "workbuddy",
+        "permission",
+        &fixture("workbuddy/permission.json"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ev.event, "needs_input");
+    assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认"));
 }

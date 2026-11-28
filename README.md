@@ -18,18 +18,20 @@ AgentBell 补上的就是"喊人"这个环节：助手一有动静，屏幕右�
 
 - **置顶卡片，按级别着色**：任务完成（绿色对勾）、需要你确认（琥珀色旗标）、运行出错（红色叉），一眼分清轻重缓急。
 - **不抢焦点**：卡片弹出时你正在输入、看视频、开会都不受影响。
-- **提示音分级**：完成、待确认、异常使用不同的音效，听声音就知道事情大小。
+- **提示音分级**：完成、待确认、异常使用不同的音效，听声音就知道事情大小；也可以换用自己的音频（设置页选一次 WAV / MP3，会自动复制到本机，原文件删了也不影响）。
 - **中文语音播报**：把提醒内容读出来，离开屏幕也能收到消息。
-- **5 秒重复提醒合并**：同一件事短时间内反复触发只弹一次卡片，并显示累计次数，不会连环轰炸。
+- **重复提醒合并**：同一件事 5 秒内反复触发只弹一次卡片并显示累计次数；对「已完成」再做内容指纹去重，宿主 60 秒后补发的同一份最终结果也不会再响一次（新一轮任务不受影响）。
+- **出错提醒默认静默**：写代码时命令失败、工具重试属于工作常态，这类"运行出错"提醒默认不弹卡片、不出声，也不会把过程性报错刷成一片；需要时在设置里打开"运行出错时弹卡片"即可恢复。
 - **自动收起有倒计时**：会自动消失的卡片底部有一条细进度条，走到头就收起；需要你确认的卡片没有进度条，会一直留着。
 - **卡片直接给出关键信息**：待确认时显示要确认的工具和命令，出错时显示错误原因，不用切回终端。
+- **点一下就回到对话**：卡片上的「打开对话」直接把对应智能体拉到那条会话上——WorkBuddy、Codex 与 Qoder 能定位到具体对话，ZCode 能定位到项目，Trae 会把已在运行的窗口带到前台（按钮「回到 Trae」），DSH 会把桌面窗口带到前台（按钮「打开 DSH」），其余智能体退化为打开项目目录；按能力自动分级，打不开就往下一档退，不会点了没反应。
 - **重要提醒压住次要提醒**：屏幕上还挂着一条"需要确认"的卡片时，普通的"任务完成"会先排队，等重要的处理完再弹出。
 - **待处理列表视图**：攒了好几条等你处理的提醒时，点托盘图标（或 `agentbell-cli list`）打开列表，逐条「×」确认或一键全部确认。
 - **定时静音**：托盘菜单选静音 30 分钟 / 1 小时 / 3 小时（或 `agentbell-cli mute`），到时自动恢复；卡片照常弹出，只是不出声。
-- **自动收起有倒计时**：
+- **设置页**：托盘菜单点「设置」打开。可以选提醒卡片在屏幕上出现的位置（九宫格任选：右下角、底边居中、屏幕中央等 9 个位置），开关「运行出错时弹卡片」（默认关闭）、提示音、语音播报和开机自动启动，调节语音音量；提示音可在「系统默认」与「自定义」之间切换，自定义支持 WAV / MP3 且能当场「试听」；更改自动保存并立即生效（换位置时已挂着的卡片会立刻挪过去），可随时「发送测试提醒」看效果。
 - **单实例运行**：不小心重复启动也不会开出多个程序。
 - **跟随系统深浅色**：卡片自动适配系统深色 / 浅色主题，多显示器不同缩放比例下自动正确定位。
-- **托盘菜单**（托盘：屏幕右下角时钟旁边那一排常驻小图标）：发送测试提醒 / 显示最后一条 / 待处理列表 / 静音（30 分钟 / 1 小时 / 3 小时 / 取消）/ 退出 AgentBell；左键点图标：有多条待处理时打开列表，否则显示最后一条。
+- **托盘菜单**（托盘：屏幕右下角时钟旁边那一排常驻小图标）：发送测试提醒 / 显示最后一条 / 待处理列表 / 静音（30 分钟 / 1 小时 / 3 小时 / 取消）/ 设置 / 退出 AgentBell；左键点图标：有多条待处理时打开列表，否则显示最后一条。
 
 ## 工作原理
 
@@ -78,14 +80,165 @@ agentbell-cli install --agent <名字>
 | --- | --- | --- |
 | ZCode | `zcode` | 接入时自动安装技能包 agentbell-notify，并自动登记 MCP 服务 |
 | Claude Code | `claudecode` | 接入时自动安装技能包 agentbell-notify |
-| Qoder（国内版） | `qodercn` | 实验性支持 |
-| WorkBuddy | `workbuddy` | 实验性支持 |
-| Codex | `codex` | — |
-| DSH | `dsh` | 实验性支持 |
+| Qoder（国内版） | `qodercn` | 实验性支持：插件 hooks（6 个事件） |
+| WorkBuddy | `workbuddy` | 完整支持：插件 hooks（6 个事件）+ MCP 服务 + 用户级技能包 |
+| Codex | `codex` | 本地插件 Hooks；支持 `CODEX_HOME`，真实事件及会话跳转需在本机验收 |
+| Trae | `trae` | Trae CN（`~/.trae-cn`）：全局 hooks + 用户级技能包 |
+| DSH | `dsh` | 完整接入：Cordis 插件（2 个事件）+ 官方 `dsh plugin add` 自动登记；跳转只能到桌面窗口 |
 
-- 想先看看会改动哪些文件、不动手落盘，加 `--dry-run` 预览：`agentbell-cli install --agent zcode --dry-run`。
+- 想先看看会改动哪些文件、不动手落盘，加 `--dry-run` 预览：`agentbell-cli install --agent workbuddy --dry-run`。
 - 卸载某个智能体的接入：`agentbell-cli uninstall --agent <名字>`。
+
+### Codex 接入与验证边界
+
+- 安装和卸载优先读取 `CODEX_HOME/config.toml`，未设置或为空时读取 `~/.codex/config.toml`；保留现有 `notify` 和其他非受管配置，不自动批准 Hooks 信任。
+- 受管市场省略 `policy.authentication`，不再写入宿主拒绝的 `NONE`。在本机 Codex CLI `0.169.0-alpha.11.1` 的隔离核查中，省略该字段时宿主采用 `ON_INSTALL`；其他版本仍需实际验证。
+- AgentBell 安装命令生成受管文件和启用配置，但不代替 Codex 的插件安装。随后运行 `codex plugin add agentbell@agentbell-local`，并确认宿主列举结果位于 `installed` 且 `enabled: true`，不能把仅出现在 `available` 当作已安装。卸载时先运行 `codex plugin remove agentbell@agentbell-local`，再运行 `agentbell-cli uninstall --agent codex`，以免留下宿主缓存。
+- Codex 插件目录复制的是执行安装命令的 CLI 本身，避免从旧安装目录取到不同副本。请使用已更新的 CLI 运行安装；此操作不会替换系统安装目录内的旧 CLI。
+- `agentbell-cli doctor --json` 校验 TOML、插件启用配置、显式关闭的功能开关、市场策略、插件清单、三类 Hook 命令和 CLI 文件是否存在。`pass` 只表示这些本地文件检查通过，JSON 中始终标明 `validation_scope: "local_files"`、`runtime_verified: false`，不证明宿主已加载、Hooks 已获信任或事件已经送达。
+- 使用 `codex plugin list --marketplace agentbell-local --available --json` 检查宿主能否识别插件；列举成功后仍需分别验收真实任务完成、审批提醒和点击返回同一会话。手工发送测试提醒不能代替这些验收。
 - 标注"实验性支持"的智能体，其官方对接方式还在变动中，接入后建议先用托盘菜单里的"发送测试提醒"和一次真实任务各验证一遍。
+
+### 点开对话的落点
+
+卡片上的跳转按钮会按智能体的能力自动选目标，打不开就往下一档退：
+
+| 智能体 | 点击后落到哪 | 依据 |
+| --- | --- | --- |
+| WorkBuddy | 该条对话 | `workbuddy://chat/{会话 ID}`，hook 上报的 `session_id` 与本地会话表主键同源（Windows 实测） |
+| Codex | 该条线程 | `codex://threads/{线程 ID}`，官方声明的深链；ID 同源性待在真机核对 |
+| ZCode | 项目工作区 | 优先走它官方的开目录开关 `--open-workspace <目录>`（资源管理器右键「在ZCode中打开」登记的就是这条命令，直达不弹框；ZCode 安装路径从系统登记处现读，读不到或程序已卸载再退回深链）。深链 `zcode://workspace/open?path=` 是它唯一对外的链接路径，白名单式的，只认 workspace / payment / share / oauth 四类；会话 ID 与 `session.id` 已实证同源，缺的只是会话级路由（见下） |
+| Qoder（国内版） | 该条对话 | `qoder-cn://chat/open?sessionId=`，Qoder CN 0.5.12 本机实测可切到目标会话；hook 上报的 `session_id` 与界面会话同源。IDE 风格的 `qoder-cn://aicoding.aicoding-deeplink/...` 会被宿主拒绝，不要使用 |
+| Trae | 已在运行的 Trae 窗口（未运行时打开项目） | 优先把现有窗口带到前台：Agent 窗口没有工作区，传目录给 `--reuse-window` 会另开 IDE 窗口（实测）；没有 Trae 窗口时才以项目目录启动。URI 路由表里没有「按本地会话 ID 打开会话」的地址，`/teleport_session` 只接受云分享码 |
+| DSH | DSH 桌面窗口（停在上次的位置） | 先按进程名找到主窗口自己抬高（`SetForegroundWindow`，失败补 `SwitchToThisWindow`，确认成了前台才算成功），抬不起来再退官方深链 `dsh://open`（桌面端 `deep_link.rs` 用精确相等判断这个字符串，命中就 unminimize → show → focus；带参数的 URL 一律忽略，所以不拼会话 ID） |
+| Claude Code / 其他 | 项目目录 | 暂无会话级路由；Claude Code 桌面端的会话 ID 与 CLI `session_id` 是否同源尚未验证，先不猜 |
+
+深链打不开（协议未注册、启动失败）时自动退到打开项目目录。但有一种失败我们识别不了：**URL 语法合法、进程也起来了，只是不在宿主的路由白名单里**——宿主会静默丢弃，调用方拿到的仍是"启动成功"。所以这张表只登记逐条实查过确实存在的路由，不按产品风格推测；猜错的结果是"点了没反应"，比降级到目录更难排查。
+
+会话 ID 会在拼进 URL 前做合法性校验：MCP `notify` 允许智能体自填 `session_id`，形如 `adhoc-…` 的临时标识会被直接降级，路径分隔符、空格、百分号等也一律拒绝，避免拼出畸形 URL 或越权路径。字符集限定为字母数字与 `-` `_`，是因为各家 ID 形态不统一（WorkBuddy、Codex 是纯 UUID，ZCode 是 `sess_<uuid>`）。
+
+#### 为什么 ZCode 只到工作区
+
+2026-11 逐项查过，结论是**数据齐了，缺投递地址**：
+
+| 检查 | 结果 |
+| --- | --- |
+| 会话 ID 是否同源 | 是。hook 传来的 `sess_d2e73c54-…` 与 `~/.zcode/cli/db/db.sqlite` 的 `session.id` 逐字符相同，`cwd` 也与 `session.directory` 一致 |
+| 深链路由 | 白名单只有 `workspace/open`、`payment/callback`、`share/import`、`oauth/callback`，无会话级 |
+| 不匹配的 URL | `handleDeepLink` 直接返回 false，宿主不报错、不记日志、不切窗口 |
+| 启动参数 | 只有 `--open-workspace=<路径>`（单实例另有 `openWorkspacePath`） |
+| 渲染层 | 标签页按工作区组织（`activateTabByPath`），没有 `/session/{id}` 这类可寻址地址 |
+
+所以点击落点是"切到该项目的工作区标签页"，进去停在哪条会话由 ZCode 自己的标签恢复决定，我们无法指定。上游哪天加一条会话路由，`crates/core/src/handoff.rs` 里补一个 match 分支即可，校验逻辑已经能接受 `sess_` 形态。
+
+打开方式上有一层取舍（2026-11-16 定）：深链打开外部路径时宿主可能弹"打开外部链接工作区？"确认框，多一次点击；所以卡片点击优先用它的官方开目录开关 `--open-workspace <目录>`，直达不弹框。安装路径从系统登记处（`HKCR\zcode\shell\open\command`）现读，不写死；读不到登记或程序已卸载时退回深链，深链再失败才是目录兜底。ZCode 有单实例机制，已在运行时新进程会把参数转发给运行中的窗口并聚焦，不需要我们自己处理"已在运行"的情况。按会话精确续聊的替代路（命令行 `--resume sess_xxx`）呈现为终端全屏文字界面，与桌面窗口落差大，暂不作为卡片跳转的目标；深链与直达开关的真机效果都还没点过一次（避免切走正在使用的页签），待自然触达时观察。
+
+### Qoder（国内版）接入说明
+
+`agentbell-cli install --agent qodercn` 把 AgentBell 作为本地插件写入 `~/.qoder-cn/plugins/cache/local/agentbell/<版本>/`，并在 `installed_plugins_v2.json` 与 `settings.json` 登记启用。覆盖 6 个事件：
+
+| 事件 | 映射 | 说明 |
+| --- | --- | --- |
+| `UserPromptSubmit` | 记录对话标题 | hook 的 `session_id` 与界面会话同源 |
+| `Stop` | 已完成 | 正常结束一轮时触发（本机历史日志已见成功记录） |
+| `StopFailure` / `PostToolUseFailure` | 异常 | 临时卡片；`StopFailure` 的 payload 带 `error` / `last_assistant_message` |
+| `PermissionRequest` / `Notification` | 需要确认 | `Notification` 的 `permission_prompt` 对应工具确认，`elicitation_dialog` 对应表单对话框；`auth_success` 与每轮结束的 `idle_prompt`（与 Stop 重复）直接丢弃，其余通知降级为普通提醒 |
+
+几处版本相关的注意点：
+
+- 审批提醒目前以 `Notification(permission_prompt)` 为主要来源；`PermissionRequest` 已注册，但本机尚未实际触发过，等一次真实审批确认。
+- 深链 `qoder-cn://chat/open?sessionId=` 按 Qoder CN **0.5.12** 实测；升级 Qoder 后建议点一次卡片回归，若路由变了改 `handoff.rs` 即可。
+- 插件目录结构与登记文件是 Qoder 的内部格式，升级后若接入失效，重新执行 `install --agent qodercn`；卸载用 `uninstall --agent qodercn`。
+
+### Trae 接入说明
+
+`agentbell-cli install --agent trae` 写入两处（只增删自己的条目，保留其他配置）：
+
+| 落点 | 内容 |
+| --- | --- |
+| `~/.trae-cn/hooks.json` | 全局 hooks，声明 `UserPromptSubmit` / `Stop` / `Notification` 三个事件 |
+| `~/.trae-cn/skills/agentbell-notify/SKILL.md` | 用户级技能包，让智能体学会主动发提醒 |
+
+事件映射：
+
+| Trae 事件 | AgentBell | 说明 |
+| --- | --- | --- |
+| `UserPromptSubmit` | 记录对话标题 | Trae 用 `workspace_roots`（工作区，可能为数组）与 `text_content`（提示词）；同时兼容 `cwd` / `prompt`，不弹卡片 |
+| `Stop` | 已完成 | payload 带 `workspace_roots` / `last_assistant_message`；`stop_hook_active=true` 时忽略，避免把「被 Hook 要求继续」误报为完成 |
+| `Notification`（`permission_prompt` / `tool_confirm` / `ask_user_question` / `browser_interaction` / `document_review`） | 需要确认 | 工具调用、提问、浏览器交互或文档审阅等待用户处理，常驻到用户确认 |
+| `Notification`（`idle_prompt`） | 丢弃 | Trae 在任务完成时也会发这条（文案就是「Agent has completed the task」），与 `Stop` 的完成卡片重复 |
+| `Notification`（其他类型） | 普通提醒 | 临时卡片，自动收起 |
+
+几点限制与注意：
+
+- **点击回到 Trae 窗口**：Trae CN 的 URI 路由表只有 `/open`（聚焦）、`/side-chat`（新建侧边对话）、`/teleport_session`（云分享码）等，没有「按本地 `session_id` 打开已有会话」的地址。卡片按钮显示「回到 Trae」，点击时优先把已在运行的 Trae 窗口带到前台（按窗口标题匹配项目目录，找不到就取最近活跃的那个）——Trae 的 Agent 窗口没有工作区，传 `<项目目录>` 给 `--reuse-window` 无法复用它，只会另开一个 IDE 窗口（实测）。没有 Trae 窗口时才以项目目录启动本体；启动失败再走深链聚焦，最后退到打开目录。
+- **不要同时接入 Claude Code**：Trae 会合并执行 `~/.claude/settings.json` 里的 hooks（官方行为）。若两边都装了 AgentBell，每个事件会触发两次、弹两张卡片。二选一即可；Trae 接入优先用 `--agent trae`。
+- **hook 运行方式**：Trae 首次执行 hook 时会询问沙箱运行还是本地自动运行；要让 AgentBell 连上本机后台，需要允许本地自动运行。若 `hooks.json` 是手工写入的，还需在 `设置 > Hooks` 里确认全局 Hook 已启用；配置在会话启动时形成快照，改完请新建会话。**如果设置里根本没有 Hooks 页，说明当前 Trae 账号/版本未开放该功能（`iCubeApp.hooks.enable` 由远端配置控制），此时 hooks 不会执行，AgentBell 只能等 Trae 放开灰度。**
+- hook 命令通过 stdin 接收 JSON、stdout 保持为空，`Stop` 不会被阻断；后台未运行时事件写入 spool，不阻塞会话。
+- 自检：`agentbell-cli doctor --json` 里「Trae 接入」项应为 `pass`（3 个托管 hook + 技能包）；卸载用 `uninstall --agent trae`，会移除托管 hook 条目与技能目录，不动其他 hooks。
+
+### DSH 接入说明
+
+`agentbell-cli install --agent dsh` 做三步：
+
+| 步骤 | 内容 |
+| --- | --- |
+| 生成插件包 | `%LOCALAPPDATA%\AgentBell\plugins\dsh\`：`package.json`（带 `dsh.bundle.patch` 与 `engines.dsh`）、包内 `cordis.patch.yml`、`lib/index.js` |
+| 登记到 profile | 自动执行 `dsh plugin --profile <当前 profile> add link:<插件包目录>`。这是 DSH 官方的插件入口（转发给 profile 里的 pnpm），成功后会把包名写进 `dsh.profile.bundles` |
+| 重启生效 | 插件在 harness 启动时加载，装完要重启 DSH（桌面端会自己重启 harness）；`agentbell-cli doctor` 的「DSH 接入」项应显示通过 |
+
+profile 的选择顺序：命令行显式指定 > 桌面端记住的当前 profile（`%APPDATA%\dsh-tauri\.store.dat` 里的 `setting.active_profile`）> 最近改动过的 profile。早先版本写死优先 `tauri`，而桌面端实际跑的可能是 `core-021` 这类自建 profile，装错等于没装。找不到 `dsh` 命令时只生成插件包，并把要执行的命令原样打印出来。
+
+事件映射（对照 `@deepseek-ai/dsh-agent` 与 `dsh-user-approval` 的类型声明）：
+
+| DSH 事件 | AgentBell | 说明 |
+| --- | --- | --- |
+| `agent/turn-stopping` | 已完成 | 一轮结束时触发；带 `agent.id`（即会话 ID）与 `agent.session.header.cwd` |
+| `approval/request` | 需要确认 | waterfall 事件，插件把 `next()` 接下去，不改变审批结果 |
+
+几处踩过的坑：
+
+- 注入的服务名是 `agents`（复数）。写 `agent` 会让插件永远 pending，`apply` 根本不执行。
+- 插件清单必须有 `dsh.bundle.patch`，否则 `dsh plugin add` 只把它当普通依赖，不会进 `dsh.profile.bundles`，也就不会挂载。
+- `peerDependencies` 里写 `@deepseek-ai/dsh-*` 会被兼容性闸门判为不匹配并静默禁用；改用 `engines.dsh` 声明下限。
+- 不要直接改 `<profile>/cordis.yml`：每次启动都会被重写成 `[]`。扩展点有两种，插件包内自带的 `cordis.patch.yml`（免改 profile）和 profile 自己的 `cordis.patch.yml`。
+- 这台机器上权限预设是 `danger-full-access / approval: never`，审批请求基本不会触发；此时「需要确认」卡片自然也不会出现，不是接入失败。
+
+**跳转边界**：DSH 桌面端（0.31.7）只注册了 `dsh://open` 一条深链，作用是「把窗口带到前台」，不接受任何参数；`dsh://open/<会话 ID>` 不会报错，只会被完全忽略（比降级更难排查）。Web UI（`http://127.0.0.1:3080`）也没有 `?session=` 之类路由——它没有前端路由，会话选择是内存里的 UI 状态，服务端也没有「打开 / 聚焦会话」的接口；应用内部的「按会话定位」只出现在两处：点系统通知（Tauri 事件 `dsh://notification-clicked` 带 sessionId）和外壳注入的 `window.__DSH_NAVIGATION__`，两者外部都投递不进去。
+
+所以卡片按钮是「打开 DSH」，落到窗口。点击时先按进程名找到 DSH 主窗口自己抬高（`SetForegroundWindow` 失败再补 `SwitchToThisWindow`，并确认确实成了前台窗口），抬不起来或还没启动才走 `dsh://open` 深链（兼冷启动），最后才是打开项目目录。加这一层是因为 Windows 的前台锁定会静默吞掉跨进程的 `SetForegroundWindow`——实测直接调用返回 `false`，只发深链会「点了没反应」。
+
+想做**直达某条对话**需要 DSH 上游补一个入口，两条路都已探明：①桌面壳给深链加一条 `dsh://session/<会话 ID>` 路由并把目标透传给页面；②给 AgentBell 的 DSH 插件加一个浏览器端半边（`dsh.client` 导出），在页面里调 `ctx.uiWorkspace.openSession(sessionId)`，再设法把目标会话 ID 送进已打开的页面——Host 端没有任何「命令客户端切会话」的通道，转发事件名是编译期写死的白名单，所以这一半必须在客户端。
+
+### WorkBuddy 完整接入
+
+`agentbell-cli install --agent workbuddy` 一次完成四件事：
+
+| 落点 | 内容 |
+| --- | --- |
+| `~/.workbuddy/plugins/marketplaces/agentbell-local/` | 本地插件市场 + 插件包，声明 6 个 hook 事件 |
+| `~/.workbuddy/plugins/{installed_plugins,known_marketplaces}.json` | 登记插件与本地市场（只增删自己的条目） |
+| `~/.workbuddy/settings.json` | `enabledPlugins["agentbell@agentbell-local"] = true` |
+| `~/.workbuddy/mcp.json` + `~/.workbuddy/skills/agentbell-notify/` | stdio MCP 服务 + 用户级技能包 |
+
+覆盖的 hook 事件（对照本机 WorkBuddy CLI 实现确认）：
+
+| 事件 | 映射 | 说明 |
+| --- | --- | --- |
+| `UserPromptSubmit` | 记录对话标题 | 自动剥离 system-reminder / task-notification 等宿主注入块 |
+| `Stop` | 已完成 | `stop_hook_active=true` 时抑制；限流、中断等异常内容降级为临时错误卡片 |
+| `StopFailure` / `PostToolUseFailure` | 异常 | 8 秒自动收起，计入待处理数 |
+| `Notification` / `PermissionRequest` | 需要确认 | 常驻卡片；非权限类通知降级为普通提醒，`auth_success`（每轮开工前的鉴权成功）与 `idle_prompt`（助手 idle 60 秒后的「等待输入」）直接丢弃 |
+
+**为什么丢弃 `idle_prompt`**：WorkBuddy 宿主的 `resetIdleTimer` 在助手进入 idle 后用 `setTimeout(..., 6e4)` 触发 `Notification(idle_prompt)`，正文固定为 `CodeBuddy is waiting for your input`。`Stop` 已经出过完成卡片，这条 60 秒后的通知会让用户误以为"对话结束又响了一次"。映射层统一丢弃该类型（Qoder / Trae 的同类通知也一并处理），后台另有完成内容指纹兜底，防止重复 hook 或 MCP 二次通知造成第二次提醒。
+
+首次启用 MCP 需在 WorkBuddy 连接器面板对 `agentbell` 点「信任」，之后新建会话生效；hooks 与技能包无需信任。验证：
+
+```bash
+agentbell-cli doctor --json    # 「WorkBuddy 接入」项的 checks 应 7/7 全为 true
+```
+
+卸载 `agentbell-cli uninstall --agent workbuddy` 会同步移除插件、市场登记、MCP 登记与技能包，不触碰其他 MCP 服务。所有被改写的配置文件都会先生成 `.agentbell-backup-<时间戳>` 备份。
 
 ## 自检与运维
 
@@ -105,7 +258,7 @@ agentbell-cli notify --event completed --title "构建完成"
 
 ## MCP 工具
 
-通过 MCP 接入的智能体（例如 ZCode）可以直接调用以下四个工具。MCP（Model Context Protocol，让 AI 助手连接外部工具的标准接口）服务的启动与登记由 `agentbell-cli install --agent zcode` 自动完成。
+通过 MCP 接入的智能体（WorkBuddy、ZCode）可以直接调用以下五个工具。MCP（Model Context Protocol，让 AI 助手连接外部工具的标准接口）服务的登记由 `agentbell-cli install --agent workbuddy` / `install --agent zcode` 自动完成；WorkBuddy 中工具名形如 `mcp__agentbell__<工具>`。
 
 | 工具 | 作用 | 参数 |
 | --- | --- | --- |
@@ -113,6 +266,9 @@ agentbell-cli notify --event completed --title "构建完成"
 | `status` | 查询后台状态：当前提醒、待处理数量、是否静音 | 无 |
 | `ack` | 确认当前提醒，关闭卡片并清空待处理计数 | 无 |
 | `list_pending` | 查看当前未确认的提醒摘要 | 无 |
+| `mute` | 静音指定分钟数（0 取消）；卡片照常显示，只是不出声 | `minutes`（缺省 30） |
+
+WorkBuddy 首次启用需在连接器面板对 `agentbell` 点「信任」；其余智能体新建会话即生效。
 
 ## 数据落盘与隐私
 

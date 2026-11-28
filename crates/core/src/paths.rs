@@ -160,6 +160,11 @@ pub fn cli_source() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
+/// Trae CN 用户级配置目录（hooks.json 与 skills 都在这里）。
+pub fn trae_dir() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(".trae-cn"))
+}
+
 pub fn zcode_cli_dir() -> Option<PathBuf> {
     home_dir().map(|home| home.join(".zcode").join("cli")).filter(|dir| dir.exists())
 }

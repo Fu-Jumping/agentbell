@@ -99,6 +99,7 @@ pub fn agent_display_name(agent: &str) -> &'static str {
         "workbuddy" => "WorkBuddy",
         "dsh" => "DSH",
         "claudecode" => "Claude Code",
+        "trae" => "Trae",
         "generic" => "通用",
         _ => "智能体",
     }

@@ -3,8 +3,9 @@ use agentbell_core::{ipc, mapping, paths, session, util};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+mod codex_health;
 mod integrations;
 
 /// 技能包内嵌进程序：安装时不依赖源码目录是否存在。
@@ -463,6 +464,7 @@ fn install(agent: &str, dry_run: bool, dump_stdin: bool) -> Result<Value, String
         "qodercn" | "qoder" => integrations::install_qoder(dry_run),
         "workbuddy" => integrations::install_workbuddy(dry_run),
         "codex" => integrations::install_codex(dry_run),
+        "trae" | "trae-cn" => integrations::install_trae(dry_run),
         "dsh" => integrations::install_dsh(dry_run, None),
         other => Err(format!("暂不支持的智能体：{other}")),
     }
@@ -641,6 +643,7 @@ fn uninstall(agent: &str, dry_run: bool) -> Result<Value, String> {
         "qodercn" | "qoder" => integrations::uninstall_qoder(dry_run),
         "workbuddy" => integrations::uninstall_workbuddy(dry_run),
         "codex" => integrations::uninstall_codex(dry_run),
+        "trae" | "trae-cn" => integrations::uninstall_trae(dry_run),
         "dsh" => integrations::uninstall_dsh(dry_run, None),
         other => Err(format!("暂不支持的智能体：{other}")),
     }
@@ -725,6 +728,108 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
         "skill_removed": skill_removed,
         "action": "请新建一个 ZCode 会话使变更生效"
     }))
+}
+
+/// WorkBuddy 接入的多维自检：注册表、启用状态、市场、hooks、CLI、MCP、Skill。
+/// 只读取本机配置，不写入任何文件。
+fn workbuddy_health(home: &Path) -> Value {
+    let base = home.join(".workbuddy");
+    let plugins = base.join("plugins");
+    let plugin_root = plugins
+        .join("marketplaces")
+        .join("agentbell-local")
+        .join("plugins")
+        .join("agentbell");
+    let mut checks: Vec<(&str, bool, String)> = Vec::new();
+
+    let registry = plugins.join("installed_plugins.json");
+    let registered = std::fs::read_to_string(&registry)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| {
+            v.get("plugins")
+                .and_then(|p| p.get("agentbell@agentbell-local"))
+                .is_some()
+        })
+        .unwrap_or(false);
+    checks.push(("插件注册", registered, registry.to_string_lossy().to_string()));
+
+    let settings = base.join("settings.json");
+    let enabled = std::fs::read_to_string(&settings)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| {
+            v.get("enabledPlugins")
+                .and_then(|p| p.get("agentbell@agentbell-local"))
+                .and_then(|e| e.as_bool())
+                == Some(true)
+        })
+        .unwrap_or(false);
+    checks.push(("插件启用", enabled, "enabledPlugins".into()));
+
+    let known = plugins.join("known_marketplaces.json");
+    let market_ok = std::fs::read_to_string(&known)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| v.get("agentbell-local").is_some())
+        .unwrap_or(false);
+    checks.push(("本地市场", market_ok, "agentbell-local".into()));
+
+    let hooks_path = plugin_root.join("hooks").join("hooks.json");
+    let hook_count = std::fs::read_to_string(&hooks_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("hooks").and_then(|h| h.as_object()).map(|o| o.len()))
+        .unwrap_or(0);
+    checks.push(("Hook 事件", hook_count >= 6, format!("{hook_count} 个事件")));
+
+    let cli = plugin_root.join(paths::cli_exe_name());
+    let cli_ok = cli.exists();
+    checks.push(("Hook CLI", cli_ok, cli.to_string_lossy().to_string()));
+
+    let mcp_config = base.join("mcp.json");
+    let mcp_ok = std::fs::read_to_string(&mcp_config)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("mcpServers")
+                .and_then(|s| s.get("agentbell"))
+                .and_then(|e| e.get("command"))
+                .and_then(|c| c.as_str())
+                .map(|c| Path::new(c).exists())
+        })
+        .unwrap_or(false);
+    checks.push(("MCP 服务", mcp_ok, mcp_config.to_string_lossy().to_string()));
+
+    let skill = base
+        .join("skills")
+        .join("agentbell-notify")
+        .join("SKILL.md");
+    let skill_ok = skill.exists();
+    checks.push(("技能包", skill_ok, skill.to_string_lossy().to_string()));
+
+    let total = checks.len();
+    let passed = checks.iter().filter(|(_, ok, _)| *ok).count();
+    let missing: Vec<String> = checks
+        .iter()
+        .filter(|(_, ok, _)| !*ok)
+        .map(|(name, _, detail)| format!("{name}（{detail}）"))
+        .collect();
+    let detail = if missing.is_empty() {
+        format!("{passed}/{total} 项通过：插件已启用、{hook_count} 个 hook、MCP、Skill")
+    } else {
+        format!("{passed}/{total} 项通过；未通过：{}", missing.join("；"))
+    };
+    json!({
+        "item": "WorkBuddy 接入",
+        "status": if missing.is_empty() { "pass" } else { "warn" },
+        "detail": detail,
+        "checks": checks
+            .iter()
+            .map(|(name, ok, d)| json!({"item": name, "ok": ok, "detail": d}))
+            .collect::<Vec<_>>(),
+        "fix": if missing.is_empty() { "" } else { "运行 agentbell-cli install --agent workbuddy" },
+    })
 }
 
 fn doctor() -> Value {
@@ -857,51 +962,59 @@ fn doctor() -> Value {
             "fix": "运行 agentbell-cli install --agent qodercn",
         }));
 
-        let wb_registry = home
-            .join(".workbuddy")
-            .join("plugins")
-            .join("installed_plugins.json");
-        let wb_ok = std::fs::read_to_string(&wb_registry)
+        items.push(workbuddy_health(&home));
+
+        let trae_home = home.join(".trae-cn");
+        let trae_hooks = trae_home.join("hooks.json");
+        let trae_hook_count = std::fs::read_to_string(&trae_hooks)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|v| {
-                v.get("plugins")
-                    .and_then(|p| p.get("agentbell@agentbell-local"))
-                    .map(|_| ())
+            .and_then(|cfg| cfg.get("hooks").and_then(|h| h.as_object()).cloned())
+            .map(|events| {
+                events
+                    .values()
+                    .filter_map(|v| v.as_array())
+                    .flat_map(|arr| arr.iter())
+                    .filter(|entry| {
+                        entry
+                            .get("hooks")
+                            .and_then(|h| h.as_array())
+                            .map(|hooks| {
+                                hooks.iter().any(|hook| {
+                                    hook.get("command")
+                                        .and_then(|c| c.as_str())
+                                        .map(|c| c.contains("--managed-by agentbell"))
+                                        .unwrap_or(false)
+                                })
+                            })
+                            .unwrap_or(false)
+                    })
+                    .count()
             })
-            .is_some();
+            .unwrap_or(0);
+        let trae_skill = trae_home
+            .join("skills")
+            .join("agentbell-notify")
+            .join("SKILL.md")
+            .exists();
         items.push(json!({
-            "item": "WorkBuddy 接入（实验性）",
-            "status": if wb_ok {"pass"} else {"warn"},
-            "detail": wb_registry.to_string_lossy(),
-            "fix": "运行 agentbell-cli install --agent workbuddy",
-        }));
-
-        let codex_config = home.join(".codex").join("config.toml");
-        let codex_ok = std::fs::read_to_string(&codex_config)
-            .map(|raw| {
-                raw.contains("# agentbell:managed:begin")
-                    && raw.contains("[plugins.\"agentbell@agentbell-local\"]")
-            })
-            .unwrap_or(false);
-        items.push(json!({
-            "item": "Codex 接入",
-            "status": if codex_ok {"pass"} else {"warn"},
-            "detail": codex_config.to_string_lossy(),
-            "fix": "运行 agentbell-cli install --agent codex",
+            "item": "Trae 接入",
+            "status": if trae_hook_count >= 3 && trae_skill {"pass"} else {"warn"},
+            "detail": format!(
+                "{}（{trae_hook_count} 个托管 hook；技能包 {}；需在 Trae 设置 > Hooks 开启全局 Hook 并选「本地自动运行」）",
+                trae_hooks.to_string_lossy(),
+                if trae_skill {"已安装"} else {"未安装"}
+            ),
+            "fix": "运行 agentbell-cli install --agent trae",
         }));
     }
 
-    let dsh_root = paths::data_dir().join("plugins").join("dsh");
-    items.push(json!({
-        "item": "DSH 接入（实验性）",
-        "status": "warn",
-        "detail": if dsh_root.exists() {
-            format!("插件包已生成：{}，注册需按 DSH 版本手工确认", dsh_root.display())
-        } else {
-            "未生成插件包，可运行 agentbell-cli install --agent dsh --dry-run".to_string()
-        },
-    }));
+    items.push(match codex_health::config_path() {
+        Ok(config) => codex_health::check(&config),
+        Err(error) => json!({"item": "Codex 接入", "status": "warn", "detail": error}),
+    });
+
+    items.push(integrations::dsh_health());
 
     let writable = paths::ensure_dirs()
         .and_then(|_| std::fs::write(paths::data_dir().join("doctor.tmp"), b"ok"))
@@ -941,7 +1054,11 @@ fn print_doctor(report: &Value) {
                 .map(|d| d.to_string())
                 .unwrap_or_default();
             println!("[{mark}] {name}  {detail}");
-            if let Some(fix) = item.get("fix").and_then(|f| f.as_str()) {
+            if let Some(fix) = item
+                .get("fix")
+                .and_then(|f| f.as_str())
+                .filter(|f| !f.is_empty())
+            {
                 println!("       修复：{fix}");
             }
         }

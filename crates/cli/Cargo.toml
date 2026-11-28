@@ -16,3 +16,4 @@ chrono.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 clap.workspace = true
+toml = "0.8"

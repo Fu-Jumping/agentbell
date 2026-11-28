@@ -251,6 +251,23 @@
       </div>
     </div>
     <p class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</p>
+    <p class="hint" id="indicatorLabel">常驻提醒指示——还有几条没确认的提醒，常驻显示供组合：</p>
+    <label class="toggle">
+      <input type="checkbox" id="indTrayBadge" />
+      <span class="switch"></span>
+      <span>托盘角标（托盘小图标上的数字与颜色）</span>
+    </label>
+    <label class="toggle">
+      <input type="checkbox" id="indEdgeGlow" />
+      <span class="switch"></span>
+      <span>屏幕边缘光晕（四边彩色呼吸灯，不挡鼠标）</span>
+    </label>
+    <label class="toggle">
+      <input type="checkbox" id="indCapsule" />
+      <span class="switch"></span>
+      <span>悬浮胶囊（右下角迷你计数，点击看列表）</span>
+    </label>
+    <p class="hint">默认只开托盘角标。光晕贴屏幕四边缓缓呼吸、全部确认后渐隐；胶囊常驻右下角、新提醒到达时短暂展开标题。</p>
   </section>
 
   <section>
@@ -724,6 +741,9 @@
 
     document.getElementById("notifyErrors").checked = settings.notify_errors;
     document.getElementById("needsInputAutoHide").checked = settings.needs_input_auto_hide;
+    document.getElementById("indTrayBadge").checked = settings.indicator_tray_badge;
+    document.getElementById("indEdgeGlow").checked = settings.indicator_edge_glow;
+    document.getElementById("indCapsule").checked = settings.indicator_capsule;
     document.getElementById("sound").checked = settings.sound;
     document.getElementById("voice").checked = settings.voice;
     document.getElementById("voiceDetails").checked = settings.voice_details;
@@ -928,6 +948,19 @@
   });
   document.getElementById("needsInputAutoHide").addEventListener("change", (e) => {
     settings.needs_input_auto_hide = e.target.checked;
+    save();
+  });
+  // 常驻提醒指示三件套（4.1/4.2/4.5）：开关即时生效，关掉的窗口当场收起。
+  document.getElementById("indTrayBadge").addEventListener("change", (e) => {
+    settings.indicator_tray_badge = e.target.checked;
+    save();
+  });
+  document.getElementById("indEdgeGlow").addEventListener("change", (e) => {
+    settings.indicator_edge_glow = e.target.checked;
+    save();
+  });
+  document.getElementById("indCapsule").addEventListener("change", (e) => {
+    settings.indicator_capsule = e.target.checked;
     save();
   });
   document.getElementById("sound").addEventListener("change", (e) => {

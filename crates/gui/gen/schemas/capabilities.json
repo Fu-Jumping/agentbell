@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"AgentBell 卡片与设置窗口的最小权限","local":true,"windows":["card","settings"],"permissions":["core:default"]}}
+{"default":{"identifier":"default","description":"AgentBell 卡片、设置与常驻指示器窗口的最小权限","local":true,"windows":["card","settings","glow","capsule"],"permissions":["core:default"]}}

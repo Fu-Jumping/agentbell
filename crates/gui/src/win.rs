@@ -507,9 +507,9 @@ unsafe fn win32_scale_for(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> f64 
 
 /// Windows：Win32 精确控制「置顶显示但不抢焦点」，支持指定逻辑尺寸（单卡/列表）。
 /// 弹出位置取自用户设置（pos），默认仍是右下角；落点屏幕取自设置（screen，2.3）：
-/// 默认跟随鼠标所在的那块屏，也可固定在主屏。
+/// 默认跟随鼠标所在的那块屏，也可固定在主屏。常驻指示器（悬浮胶囊）也复用这里。
 #[cfg(windows)]
-fn anchor_and_show(
+pub fn anchor_and_show(
     window: &WebviewWindow,
     logical_w: f64,
     logical_h: f64,
@@ -589,7 +589,7 @@ fn anchor_and_show(
 /// macOS / Linux：用 Tauri 的窗口 API 定位到设置选定的屏幕（跟随鼠标或主屏）。
 /// 注意：此分支未在真机上验证，行为差异（是否抢焦点）见 docs/cross-platform-plan.md。
 #[cfg(not(windows))]
-fn anchor_and_show(
+pub fn anchor_and_show(
     window: &WebviewWindow,
     logical_w: f64,
     logical_h: f64,
@@ -630,6 +630,66 @@ fn anchor_and_show(
     let _ = window.set_always_on_top(true);
     let _ = window.set_position(PhysicalPosition::new(x, y));
     let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    let _ = window.show();
+}
+
+/// 把窗口盖满主屏的工作区（去掉任务栏后的可用区域），置顶且不抢焦点。
+/// 边缘光晕（4.2）专用：光带贴工作区四边，天然避开任务栏，不与它抢视觉。
+/// 第一版只做主屏；多屏扩展留待后续（每块屏各盖一个同款窗口即可）。
+/// 坐标直接用显示器信息的物理像素，无需按缩放比换算——盖满整块区域与缩放无关。
+#[cfg(windows)]
+pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+
+    let Some(hwnd) = hwnd_of(window) else {
+        crate::pipe::log("anchor_fullscreen_primary: no hwnd");
+        return;
+    };
+    unsafe {
+        // 主屏在 Windows 桌面坐标系里左上角恒为 (0,0)，拿这个点取主显示器，
+        // 取不到时回落标志也是主屏，两路都稳定命中。
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            crate::pipe::log("anchor_fullscreen_primary: GetMonitorInfoW failed");
+            return;
+        }
+        let work = info.rcWork;
+        let placed = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        if placed.is_err() {
+            crate::pipe::log("anchor_fullscreen_primary: SetWindowPos failed");
+        }
+    }
+}
+
+/// macOS / Linux：盖满主屏工作区（同上，Tauri 版写法）。未在真机验证。
+#[cfg(not(windows))]
+pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
+    let app = window.app_handle().clone();
+    let Some(monitor) = app.primary_monitor().ok().flatten() else {
+        return;
+    };
+    let work = monitor.work_area();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_position(PhysicalPosition::new(work.position.x, work.position.y));
+    let _ = window.set_size(tauri::PhysicalSize::new(work.size.width, work.size.height));
     let _ = window.show();
 }
 

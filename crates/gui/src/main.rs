@@ -2,6 +2,7 @@
 
 mod audio;
 mod history;
+mod indicators;
 mod pipe;
 mod settings;
 mod sound;
@@ -30,6 +31,7 @@ fn main() {
             win::open_session,
             win::open_history_entry,
             win::resize_card,
+            indicators::capsule_open_list,
             settings::get_settings,
             settings::save_settings,
             settings::screen_setup,
@@ -47,6 +49,9 @@ fn main() {
             let _ = state.app.set(app.handle().clone());
             app.manage(state.clone());
             win::create_card_window(app.handle())?;
+            // 常驻指示器窗口（边缘光晕 / 悬浮胶囊，4.2 / 4.5）：随启动创建并
+            // 隐藏待命，开关与状态变化时按需显示。
+            indicators::create_windows(app.handle());
             win::create_tray(app.handle(), state.clone())?;
             // 先补发后台未运行期间积压的提醒，再开始接收新事件。
             replay_spool(&state);

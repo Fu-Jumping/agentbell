@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentBell 边缘光晕</title>
+<style>
+  /* 窗口本体透明，只有四条光带可见；整窗鼠标穿透由宿主窗口设置（4.2）。 */
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  /* 四条约 8 像素的光带贴窗口四边（窗口盖满主屏工作区，即任务栏上方的可用区域）。
+     呼吸 = 低频透明度动画，缓缓明暗；颜色由 JS 按常驻档设定。 */
+  .strip {
+    position: fixed;
+    z-index: 1;
+    opacity: 0;
+    transition: opacity 0.7s ease;
+    will-change: opacity;
+  }
+  #top    { left: 0; top: 0; right: 0; height: 8px; }
+  #bottom { left: 0; bottom: 0; right: 0; height: 8px; }
+  #left   { left: 0; top: 0; bottom: 0; width: 8px; }
+  #right  { right: 0; top: 0; bottom: 0; width: 8px; }
+  /* 点亮：呼吸动画接管透明度（动画优先级高于内联样式），渐亮渐暗循环。 */
+  .strip.on {
+    animation: breathe 3.2s ease-in-out infinite;
+  }
+  /* 静音：变灰之外再压低亮度（与托盘角标「灰」同一语义，更安静的一档）。 */
+  .strip.muted {
+    animation: breathe-muted 3.2s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { opacity: 0.95; }
+    50%      { opacity: 0.45; }
+  }
+  @keyframes breathe-muted {
+    0%, 100% { opacity: 0.5; }
+    50%      { opacity: 0.22; }
+  }
+</style>
+</head>
+<body>
+  <div id="top" class="strip"></div>
+  <div id="bottom" class="strip"></div>
+  <div id="left" class="strip"></div>
+  <div id="right" class="strip"></div>
+  <script>
+    const STRIPS = document.querySelectorAll(".strip");
+    const COLORS = {
+      green: "#22c55e",
+      amber: "#f59e0b",
+      red: "#ef4444",
+      gray: "#9ca3af"
+    };
+
+    // 宿主在每次常驻状态变化时调用：tier = green | amber | red | gray | off。
+    // off 表示全部确认，走透明度过渡渐隐（宿主随后把窗口藏起来）。
+    window.agentbellGlow = function (state) {
+      const tier = state && state.tier ? state.tier : "off";
+      const color = COLORS[tier] || "transparent";
+      for (const strip of STRIPS) {
+        strip.style.background = color;
+        strip.classList.toggle("on", tier !== "off" && tier !== "gray");
+        strip.classList.toggle("muted", tier === "gray");
+        if (tier === "off") {
+          strip.style.opacity = "0";
+        } else {
+          // 动画期间透明度归动画管；清掉内联值避免下一轮残留。
+          strip.style.removeProperty("opacity");
+        }
+      }
+    };
+  </script>
+</body>
+</html>

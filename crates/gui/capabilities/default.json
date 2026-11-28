@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "AgentBell 卡片与设置窗口的最小权限",
-  "windows": ["card", "settings"],
+  "description": "AgentBell 卡片、设置与常驻指示器窗口的最小权限",
+  "windows": ["card", "settings", "glow", "capsule"],
   "permissions": ["core:default"]
 }

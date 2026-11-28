@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentBell 悬浮胶囊</title>
+<style>
+  /* 窗口本体透明，胶囊圆角外的部分透出桌面。 */
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 胶囊本体：填满窗口，圆角收成胶囊形。颜色档与角标/光晕同一套（琥珀/红/绿/灰）。 */
+  .pill {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 100%;
+    padding: 0 14px 0 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    user-select: none;
+    /* 深色底 + 级别色点缀：深浅桌面上都看得清，又不喧宾夺主。 */
+    background: light-dark(rgba(28, 30, 34, 0.94), rgba(22, 24, 28, 0.94));
+    border: 1px solid var(--accent-soft);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    color: #f5f5f7;
+    opacity: 1;
+    transition: opacity 0.35s ease;
+    color-scheme: light dark;
+  }
+  .pill.off {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* 级别色：琥珀=待确认（默认）、红=出错、绿=完成、灰=静音，与角标同源。 */
+  .pill { --accent: #f59e0b; --accent-soft: rgba(245, 158, 11, 0.35); }
+  .pill.tier-red   { --accent: #ef4444; --accent-soft: rgba(239, 68, 68, 0.4); }
+  .pill.tier-green { --accent: #22c55e; --accent-soft: rgba(34, 197, 94, 0.4); }
+  .pill.tier-gray  {
+    --accent: #9ca3af;
+    --accent-soft: rgba(156, 163, 175, 0.3);
+    filter: saturate(0.6);
+  }
+
+  .bell {
+    display: inline-flex;
+    width: 15px;
+    height: 15px;
+    color: var(--accent);
+    flex: none;
+  }
+  .bell svg { width: 15px; height: 15px; }
+
+  .count {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+    flex: none;
+    letter-spacing: 0.2px;
+  }
+
+  /* 新提醒到达时短暂展开的一行标题：超出省略，几秒后随宿主缩回隐藏。 */
+  .title {
+    font-size: 12px;
+    color: rgba(245, 245, 247, 0.86);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+    display: none;
+  }
+  .pill.expanded .title { display: block; }
+</style>
+</head>
+<body>
+  <div id="pill" class="pill tier-amber off" title="点击查看待处理提醒">
+    <span id="bell" class="bell"></span>
+    <span id="count" class="count">0</span>
+    <span id="title" class="title"></span>
+  </div>
+  <script>
+    document.getElementById("bell").innerHTML =
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M8 2.2a3.9 3.9 0 0 0-3.9 3.9v2c0 .8-.5 1.9-1 2.5-.4.5 0 1.2.6 1.2h8.6c.6 0 1-.7.6-1.2-.5-.6-1-1.7-1-2.5v-2A3.9 3.9 0 0 0 8 2.2z"/>' +
+      '<path d="M6.6 13.2a1.4 1.4 0 0 0 2.8 0"/></svg>';
+
+    function invoke(command, args) {
+      if (window.__TAURI__ && window.__TAURI__.core) {
+        window.__TAURI__.core.invoke(command, args || {}).catch(() => {});
+      }
+    }
+
+    const pill = document.getElementById("pill");
+
+    // 点击胶囊：打开现有待处理列表视图（与托盘「待处理列表」同一入口，4.5）。
+    pill.addEventListener("click", () => invoke("capsule_open_list"));
+
+    // 宿主在每次常驻状态变化时调用：
+    // tier = amber | red | green | gray | off；count = 数字文案；flash = 展开的标题（可空）。
+    window.agentbellCapsule = function (state) {
+      const tier = state && state.tier ? state.tier : "off";
+      if (tier === "off") {
+        // 全部确认：淡出（宿主随后把窗口藏起来）。
+        pill.classList.add("off");
+        return;
+      }
+      pill.classList.remove("off");
+      pill.classList.toggle("tier-amber", tier === "amber");
+      pill.classList.toggle("tier-red", tier === "red");
+      pill.classList.toggle("tier-green", tier === "green");
+      pill.classList.toggle("tier-gray", tier === "gray");
+      document.getElementById("count").textContent = state.count || "";
+      const title = document.getElementById("title");
+      const flash = state.flash || "";
+      title.textContent = flash;
+      title.title = flash;
+      pill.classList.toggle("expanded", Boolean(flash));
+    };
+  </script>
+</body>
+</html>

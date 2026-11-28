@@ -299,6 +299,15 @@ pub struct Settings {
     /// 离席感知的空闲阈值分钟数（1.3-2）：固定档 1/3/5/10，界外的值在保存时
     /// 回到默认 3。
     pub presence_idle_mins: u32,
+    /// 常驻提醒指示三件套（4.1/4.2/4.5）：有未确认提醒时常驻可见的三个部件，
+    /// 可任意组合——托盘角标最轻、边缘光晕居中、悬浮胶囊最重。默认只开托盘
+    /// 角标（沿用既有行为），光晕与胶囊按需打开。
+    /// 托盘角标：托盘小图标上的数字与颜色（4.1）。
+    pub indicator_tray_badge: bool,
+    /// 屏幕边缘光晕：四边一圈级别色呼吸灯（4.2），鼠标穿透不可点。
+    pub indicator_edge_glow: bool,
+    /// 悬浮胶囊：屏幕右下角的迷你计数，点击打开待处理列表（4.5）。
+    pub indicator_capsule: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -355,6 +364,11 @@ impl Default for Settings {
             fullscreen_mute: false,
             presence_voice_suppress: false,
             presence_idle_mins: 3,
+            // 常驻提醒指示默认只开托盘角标（现状行为不变）；光晕与胶囊是更重的
+            // 两档，谁需要谁打开。
+            indicator_tray_badge: true,
+            indicator_edge_glow: false,
+            indicator_capsule: false,
         }
     }
 }
@@ -554,9 +568,17 @@ pub fn save_settings(
     let position_changed = next.position != previous.position;
     // 换了落点屏幕（2.3）时同样立刻把挂着的卡片挪过去，与换位置同一体验。
     let screen_changed = next.card_screen != previous.card_screen;
+    // 常驻提醒指示三件套（4.1/4.2/4.5）的开关变化：立即生效——关掉的窗口当场
+    // 收起不留幽灵，开着的当场按当前状态点亮。
+    let indicators_changed = next.indicator_tray_badge != previous.indicator_tray_badge
+        || next.indicator_edge_glow != previous.indicator_edge_glow
+        || next.indicator_capsule != previous.indicator_capsule;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state.inner().as_ref());
+    }
+    if indicators_changed {
+        crate::indicators::sync(state.inner().as_ref());
     }
     save_async(next);
 
@@ -1056,5 +1078,40 @@ mod tests {
         assert_eq!(clamp_presence_idle_mins(0), 3, "界外的值回到默认 3 分钟");
         assert_eq!(clamp_presence_idle_mins(2), 3);
         assert_eq!(clamp_presence_idle_mins(60), 3);
+    }
+
+    // ---------------- 常驻提醒指示三件套（4.1 / 4.2 / 4.5） ----------------
+
+    #[test]
+    fn indicator_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert!(settings.indicator_tray_badge, "托盘角标默认开（现状行为不变）");
+        assert!(!settings.indicator_edge_glow, "边缘光晕默认关");
+        assert!(!settings.indicator_capsule, "悬浮胶囊默认关");
+    }
+
+    #[test]
+    fn indicator_switches_roundtrip() {
+        let mut settings = Settings::default();
+        settings.indicator_tray_badge = false;
+        settings.indicator_edge_glow = true;
+        settings.indicator_capsule = true;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(!parsed.indicator_tray_badge);
+        assert!(parsed.indicator_edge_glow);
+        assert!(parsed.indicator_capsule);
+        assert!(raw.contains("indicator_edge_glow") && raw.contains("indicator_capsule"));
+    }
+
+    /// 旧版 settings.json 缺这三个字段时各取默认：角标开、光晕与胶囊关，
+    /// 与「默认只开托盘角标」的现状行为一致。
+    #[test]
+    fn old_settings_file_gets_indicator_defaults() {
+        let raw = r#"{ "position": "bottom_right", "sound": true, "voice": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert!(settings.indicator_tray_badge);
+        assert!(!settings.indicator_edge_glow);
+        assert!(!settings.indicator_capsule);
     }
 }

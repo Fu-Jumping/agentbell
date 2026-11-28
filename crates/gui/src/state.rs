@@ -135,6 +135,11 @@ pub struct AppState {
     /// 历史留底文件（4.6 第一步）：提醒入账时同步追加。
     /// 测试里指到临时文件，避免把测试提醒混进真实历史。
     pub history_file: Mutex<PathBuf>,
+    /// 边缘光晕（4.2）的定时器代数：每次状态同步都作废旧定时，
+    /// 「渐隐后隐藏窗口」「重新点亮」不会互相打架。
+    pub glow_epoch: Mutex<u64>,
+    /// 悬浮胶囊（4.5）的定时器代数：展开缩回、淡出隐藏共用，逻辑同上。
+    pub capsule_epoch: Mutex<u64>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -159,10 +164,18 @@ impl AppState {
             bar_epoch: Mutex::new(0),
             session_seq: Mutex::new(HashMap::new()),
             history_file: Mutex::new(crate::history::history_file()),
+            glow_epoch: Mutex::new(0),
+            capsule_epoch: Mutex::new(0),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
         state
+    }
+
+    /// 自身的强引用：常驻指示器的到点定时（胶囊缩回、淡出后隐藏窗口）需要
+    /// 跨等待持有状态，拿不到（启动极早期）时调用方直接放弃。
+    pub fn self_arc(&self) -> Option<Arc<AppState>> {
+        self.self_ref.get().and_then(|w| w.upgrade())
     }
 
     // ---------------- 静音、一键暂停与会议模式 ----------------
@@ -180,7 +193,7 @@ impl AppState {
             }
         };
         if expired {
-            self.refresh_tray();
+            self.refresh_indicators();
         }
         if self.paused_active() {
             return true;
@@ -207,7 +220,7 @@ impl AppState {
         if minutes == 0 {
             *self.paused.lock().unwrap() = false;
         }
-        self.refresh_tray();
+        self.refresh_indicators();
         remaining
     }
 
@@ -242,7 +255,7 @@ impl AppState {
         *paused = !*paused;
         let on = *paused;
         drop(paused);
-        self.refresh_tray();
+        self.refresh_indicators();
         on
     }
 
@@ -260,7 +273,7 @@ impl AppState {
             }
         };
         if expired {
-            self.refresh_tray();
+            self.refresh_indicators();
         }
         self.meeting_until.lock().unwrap().is_some()
     }
@@ -280,12 +293,12 @@ impl AppState {
     pub fn toggle_meeting_mode(&self) {
         if self.meeting_active() {
             *self.meeting_until.lock().unwrap() = None;
-            self.refresh_tray();
+            self.refresh_indicators();
             return;
         }
         let until = Instant::now() + MEETING_MODE_DURATION;
         *self.meeting_until.lock().unwrap() = Some(until);
-        self.refresh_tray();
+        self.refresh_indicators();
         let Some(state) = self.self_ref.get().and_then(|w| w.upgrade()) else {
             return;
         };
@@ -300,7 +313,7 @@ impl AppState {
                 return;
             }
             *state.meeting_until.lock().unwrap() = None;
-            state.refresh_tray();
+            state.refresh_indicators();
         });
     }
 
@@ -673,7 +686,38 @@ impl AppState {
         });
     }
 
-    // ---------------- 托盘角标与悬停文字（4.1） ----------------
+    // ---------------- 常驻指示器三件套的统一刷新点（4.1 / 4.2 / 4.5） ----------------
+
+    /// 托盘角标、边缘光晕、悬浮胶囊一起刷新：三者共用同一份常驻状态
+    /// （待处理数、最高级别档、是否静音），在提醒入账与确认、静音/暂停/
+    /// 会议模式切换的所有状态变化点调用。无界面句柄时各部件自动跳过，
+    /// 单元测试与启动极早期都是纯状态变化、不受影响。
+    pub fn refresh_indicators(&self) {
+        self.refresh_tray();
+        crate::indicators::sync(self);
+    }
+
+    /// 带新提醒闪烁的版本（入账专用）：悬浮胶囊短暂展开一行标题再缩回（4.5）。
+    fn refresh_indicators_flashing(&self, title: &str) {
+        self.refresh_tray();
+        crate::indicators::sync_flash(self, title);
+    }
+
+    /// 静音/一键暂停是否正生效（不含会议模式）：常驻指示三件套共用同一口径——
+    /// 角标「灰」、光晕变灰压暗、胶囊变灰都看它。
+    pub fn muted_now(&self) -> bool {
+        self.paused_active() || self.mute_remaining_secs().is_some()
+    }
+
+    /// 待处理清单里有没有出错档的提醒（事件为出错或级别 ≥3）：
+    /// 角标转红、光晕转红、胶囊转红的依据。
+    pub fn pending_has_error(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.event == "error" || r.level >= 3)
+    }
 
     /// 重画托盘：悬停文字（待处理数量、静音/暂停/会议模式的剩余时间）与角标图标
     /// 一起刷新。提醒入账与确认、静音/暂停/会议模式切换时调用。
@@ -719,24 +763,29 @@ impl AppState {
 
     /// 当前角标着色：无待处理返回 None（还原默认图标）；
     /// 静音/一键暂停 → 灰；有待处理的出错提醒 → 红；只有待确认 → 琥珀。
+    /// 判定委托给常驻指示器的唯一判定源（indicators::resident_tier），
+    /// 三件套的颜色口径天然一致；设置里关掉角标则还原默认图标。
     fn tray_badge_kind(&self) -> Option<TrayBadge> {
-        if self.pending() == 0 {
-            return None;
-        }
-        let muted = self.paused_active() || self.mute_remaining_secs().is_some();
-        if muted {
-            return Some(TrayBadge::Muted);
-        }
-        let has_error = self
-            .pending
+        if !self
+            .settings
             .lock()
             .unwrap()
-            .iter()
-            .any(|r| r.event == "error" || r.level >= 3);
-        if has_error {
-            Some(TrayBadge::Error)
-        } else {
-            Some(TrayBadge::NeedsInput)
+            .indicator_tray_badge
+        {
+            return None;
+        }
+        crate::indicators::resident_tier(self.pending(), self.pending_has_error(), self.muted_now())
+            .map(Self::badge_of)
+    }
+
+    /// 常驻档 → 角标档：两者一一对应，完成档（绿）在当前口径下不会出现
+    /// （完成通报不进待处理清单），映射兜到琥珀以防万一。
+    fn badge_of(tier: crate::indicators::ResidentTier) -> TrayBadge {
+        match tier {
+            crate::indicators::ResidentTier::Completed => TrayBadge::NeedsInput,
+            crate::indicators::ResidentTier::NeedsInput => TrayBadge::NeedsInput,
+            crate::indicators::ResidentTier::Error => TrayBadge::Error,
+            crate::indicators::ResidentTier::Muted => TrayBadge::Muted,
         }
     }
 
@@ -1087,14 +1136,16 @@ impl AppState {
             }
         }
         pending.retain(|r| !same(r));
+        // 提醒入账即刷新常驻指示三件套（4.1/4.2/4.5）；悬浮胶囊顺带短暂
+        // 展开这条提醒的标题再缩回——标题先进栈里留一份，reminder 马上要入清单。
+        let flash_title = reminder.title.clone();
         pending.push(reminder);
         let overflow = pending.len().saturating_sub(50);
         if overflow > 0 {
             pending.drain(..overflow);
         }
         drop(pending);
-        // 提醒入账即刷新托盘角标与悬停文字（4.1）。
-        self.refresh_tray();
+        self.refresh_indicators_flashing(&flash_title);
     }
 
     pub fn ack_all(&self, reason: &str) {
@@ -1112,8 +1163,8 @@ impl AppState {
         crate::win::hide_card(self);
         *self.current.lock().unwrap() = None;
         self.pending.lock().unwrap().clear();
-        // 确认清零即还原默认图标并更新悬停文字（4.1）。
-        self.refresh_tray();
+        // 确认清零即还原默认图标、更新悬停文字，光晕渐隐、胶囊淡出（4.1/4.2/4.5）。
+        self.refresh_indicators();
     }
 
     /// 撤销单条提醒（自动收起 / 列表行内 ×）：只处理这一条，其他待处理保持不变。
@@ -1125,8 +1176,8 @@ impl AppState {
         drop(pending);
         if removed {
             crate::pipe::log(&format!("dismiss reason={reason} id={id}"));
-            // 撤掉一条也同步刷新托盘角标与悬停文字（4.1）。
-            self.refresh_tray();
+            // 撤掉一条也同步刷新常驻指示三件套（4.1/4.2/4.5）。
+            self.refresh_indicators();
         }
         let is_current = self
             .current
@@ -1239,6 +1290,8 @@ pub fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// 托盘角标的着色档：琥珀=待确认、红=出错、灰=静音（含一键暂停）。
+/// 判定统一走 indicators::resident_tier（4.2/4.5 与角标共用同一份口径），
+/// 这里只保留「画到托盘图标上」所需的档位与颜色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayBadge {
     Muted,
@@ -1247,12 +1300,17 @@ enum TrayBadge {
 }
 
 impl TrayBadge {
-    /// 角标圆点的颜色（琥珀 / 红 / 灰）。
+    /// 角标圆点的颜色（琥珀 / 红 / 灰），与常驻档配色同源。
     fn color(self) -> [u8; 3] {
+        self.resident_tier().color()
+    }
+
+    /// 对应的常驻档（颜色由此而来）。
+    fn resident_tier(self) -> crate::indicators::ResidentTier {
         match self {
-            Self::NeedsInput => [245, 158, 11],
-            Self::Error => [239, 68, 68],
-            Self::Muted => [156, 163, 175],
+            Self::NeedsInput => crate::indicators::ResidentTier::NeedsInput,
+            Self::Error => crate::indicators::ResidentTier::Error,
+            Self::Muted => crate::indicators::ResidentTier::Muted,
         }
     }
 }

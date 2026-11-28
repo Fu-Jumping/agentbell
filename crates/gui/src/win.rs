@@ -90,10 +90,30 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let m30 = MenuItem::with_id(app, "mute30", "静音 30 分钟", true, None::<&str>)?;
     let m60 = MenuItem::with_id(app, "mute60", "静音 1 小时", true, None::<&str>)?;
     let m180 = MenuItem::with_id(app, "mute180", "静音 3 小时", true, None::<&str>)?;
-    let mute_menu = Submenu::with_items(app, "静音", true, &[&m30, &m60, &m180, &unmute])?;
+    // 一键暂停（不限时）：点一下静音、再点一下恢复，不受固定时长约束（2.6）。
+    let pause = MenuItem::with_id(app, "pause", "暂停/恢复（不限时）", true, None::<&str>)?;
+    let mute_menu = Submenu::with_items(
+        app,
+        "静音",
+        true,
+        &[&m30, &m60, &m180, &pause, &unmute],
+    )?;
+    // 会议模式（本次 1 小时）：不出语音、提示音最轻、卡片照弹，到点自动恢复（3.7）。
+    let meeting = MenuItem::with_id(app, "meeting", "会议模式（本次 1 小时）", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 AgentBell", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&test, &show, &list, &mute_menu, &settings_item, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &test,
+            &show,
+            &list,
+            &mute_menu,
+            &meeting,
+            &settings_item,
+            &quit,
+        ],
+    )?;
 
     let tray_state = state.clone();
     let mut builder = TrayIconBuilder::new()
@@ -116,6 +136,12 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             }
             "unmute" => {
                 tray_state.mute_for_minutes(0);
+            }
+            "pause" => {
+                tray_state.toggle_pause();
+            }
+            "meeting" => {
+                tray_state.toggle_meeting_mode();
             }
             "settings" => open_settings(app),
             _ => {}
@@ -140,6 +166,10 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
 
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
+        // 缓存默认图标的像素副本：托盘角标（4.1）在它上面叠加重画后换图。
+        let _ = state
+            .tray_base_icon
+            .set((icon.rgba().to_vec(), icon.width(), icon.height()));
     }
 
     let tray = builder.build(app)?;

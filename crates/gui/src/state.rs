@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+use tauri::image::Image;
 use tauri::AppHandle;
 
 use crate::audio::AudioJob;
@@ -53,6 +54,8 @@ const REALERT_ROUND_SECS: Duration = Duration::from_secs(2 * 60);
 const REALERT_MAX_ROUNDS: u32 = 3;
 /// 会话动态序号的保留时长：超过没再动的会话条目清掉，避免表越长越大。
 const SESSION_SEQ_TTL: Duration = Duration::from_secs(60 * 60);
+/// 会议模式时长：托盘一键开启，本次 1 小时，到点自动恢复。
+const MEETING_MODE_DURATION: Duration = Duration::from_secs(60 * 60);
 
 /// 解析事件的发生时间，返回距今的秒数；解析不了按刚发生处理（返回 0）。
 pub fn occurred_age_secs(occurred_at: &str) -> i64 {
@@ -100,6 +103,12 @@ pub struct AppState {
     pub audio: mpsc::Sender<AudioJob>,
     /// 定时静音的截止时刻；None 表示未静音。
     pub mute_until: Mutex<Option<Instant>>,
+    /// 一键暂停（不限时）：与限时静音独立，任一生效都算「静音中」。
+    pub paused: Mutex<bool>,
+    /// 会议模式截止时刻（本次 1 小时）；None 表示未开启。
+    pub meeting_until: Mutex<Option<Instant>>,
+    /// 托盘默认图标的像素副本：角标在它上面叠加重画后交给托盘换图。
+    pub tray_base_icon: OnceLock<(Vec<u8>, u32, u32)>,
     /// 用户设置（弹窗位置、提示音/语音开关、音量、错误提醒开关），改动即落盘。
     pub settings: Mutex<Settings>,
     /// 卡片最近一次锚定用的逻辑尺寸（宽, 高）：设置里换位置时按它重新摆放。
@@ -122,6 +131,9 @@ impl AppState {
             completion_fingerprints: Mutex::new(HashMap::new()),
             audio,
             mute_until: Mutex::new(None),
+            paused: Mutex::new(false),
+            meeting_until: Mutex::new(None),
+            tray_base_icon: OnceLock::new(),
             settings: Mutex::new(crate::settings::load()),
             card_size: Mutex::new((380.0, 178.0)),
             session_seq: Mutex::new(HashMap::new()),
@@ -131,32 +143,49 @@ impl AppState {
         state
     }
 
-    // ---------------- 静音 ----------------
+    // ---------------- 静音、一键暂停与会议模式 ----------------
 
+    /// 静音（限时或一键暂停）是否生效中；到点的限时静音顺手清掉并刷新托盘。
     pub fn is_muted(&self) -> bool {
-        let mut mute = self.mute_until.lock().unwrap();
-        let muted = mute.map(|until| Instant::now() < until).unwrap_or(false);
-        if !muted && mute.is_some() {
-            *mute = None;
-            drop(mute);
-            self.update_tray_tooltip();
+        let expired = {
+            let mut mute = self.mute_until.lock().unwrap();
+            let muted = mute.map(|until| Instant::now() < until).unwrap_or(false);
+            if !muted && mute.is_some() {
+                *mute = None;
+                true
+            } else {
+                false
+            }
+        };
+        if expired {
+            self.refresh_tray();
         }
-        muted
+        if self.paused_active() {
+            return true;
+        }
+        self.mute_until
+            .lock()
+            .unwrap()
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false)
     }
 
-    /// 静音指定分钟；0 表示取消静音。返回剩余秒数。
+    /// 静音指定分钟；0 表示取消静音与一键暂停。返回限时静音剩余秒数。
     pub fn mute_for_minutes(&self, minutes: u64) -> u64 {
-        let mut mute = self.mute_until.lock().unwrap();
-        *mute = if minutes == 0 {
-            None
-        } else {
-            Some(Instant::now() + Duration::from_secs(minutes * 60))
+        let remaining = {
+            let mut mute = self.mute_until.lock().unwrap();
+            *mute = if minutes == 0 {
+                None
+            } else {
+                Some(Instant::now() + Duration::from_secs(minutes * 60))
+            };
+            mute.map(|until| until.duration_since(Instant::now()).as_secs())
+                .unwrap_or(0)
         };
-        let remaining = mute
-            .map(|until| until.duration_since(Instant::now()).as_secs())
-            .unwrap_or(0);
-        drop(mute);
-        self.update_tray_tooltip();
+        if minutes == 0 {
+            *self.paused.lock().unwrap() = false;
+        }
+        self.refresh_tray();
         remaining
     }
 
@@ -179,6 +208,80 @@ impl AppState {
             .filter(|s| *s > 0)
     }
 
+    /// 一键暂停（不限时）当前是否开启。
+    pub fn paused_active(&self) -> bool {
+        *self.paused.lock().unwrap()
+    }
+
+    /// 托盘「暂停/恢复（不限时）」总开关：切换一键暂停（不出声、不念话，
+    /// 卡片照常弹出并照常计数）；返回切换后的状态。
+    pub fn toggle_pause(&self) -> bool {
+        let mut paused = self.paused.lock().unwrap();
+        *paused = !*paused;
+        let on = *paused;
+        drop(paused);
+        self.refresh_tray();
+        on
+    }
+
+    /// 会议模式是否生效中；已到点的顺手清掉并刷新托盘。
+    pub fn meeting_active(&self) -> bool {
+        let expired = {
+            let mut meeting = self.meeting_until.lock().unwrap();
+            match *meeting {
+                Some(until) if Instant::now() < until => false,
+                Some(_) => {
+                    *meeting = None;
+                    true
+                }
+                None => false,
+            }
+        };
+        if expired {
+            self.refresh_tray();
+        }
+        self.meeting_until.lock().unwrap().is_some()
+    }
+
+    /// 会议模式剩余秒数；未开启或已到点返回 None。
+    pub fn meeting_remaining_secs(&self) -> Option<u64> {
+        self.meeting_until
+            .lock()
+            .unwrap()
+            .map(|until| until.saturating_duration_since(Instant::now()).as_secs())
+            .filter(|s| *s > 0)
+    }
+
+    /// 托盘「会议模式（本次 1 小时）」：未开启则开启——不出语音、提示音一律换成
+    /// 最轻一档、卡片照常弹出（设置本体不动，「恢复」只是恢复发声行为）；
+    /// 开启中再点则提前恢复；到点由定时任务自动恢复。
+    pub fn toggle_meeting_mode(&self) {
+        if self.meeting_active() {
+            *self.meeting_until.lock().unwrap() = None;
+            self.refresh_tray();
+            return;
+        }
+        let until = Instant::now() + MEETING_MODE_DURATION;
+        *self.meeting_until.lock().unwrap() = Some(until);
+        self.refresh_tray();
+        let Some(state) = self.self_ref.get().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(until.saturating_duration_since(Instant::now())).await;
+            // 到点了。期间又被开关过（截止时刻对不上）就不动作，以最新状态为准。
+            let unchanged = {
+                let meeting = state.meeting_until.lock().unwrap();
+                matches!(*meeting, Some(t) if t == until)
+            };
+            if !unchanged {
+                return;
+            }
+            *state.meeting_until.lock().unwrap() = None;
+            state.refresh_tray();
+        });
+    }
+
     /// 免打扰时段是否生效中：设置开启且当前时间落在时段内。
     /// 时段内不出声、不念话，卡片照常弹出并照常计数（静音优先级仍在其上）。
     fn in_dnd_window(&self) -> bool {
@@ -193,21 +296,25 @@ impl AppState {
     }
 
     /// 按当前设置发出提示音与语音播报。优先级从高到低：
-    /// 静音 / 免打扰时段（完全无声不念话）→ 夜间轻声（换最轻星号音、语音音量减半）。
+    /// 静音 / 免打扰时段（完全无声不念话）→ 会议模式（不出语音、提示音一律最轻）
+    /// → 夜间轻声（换最轻星号音、语音音量减半）。
     /// 提示音按提醒级别取当档配置（三档分事件音），某档没配退回全局提示音，再退回系统默认音。
     fn play_alert(&self, level: u8, speech: String) {
         if self.is_muted() || self.in_dnd_window() {
             return;
         }
+        let meeting = self.meeting_active();
         let quiet = self.in_quiet_window();
+        // 会议模式与夜间轻声都把提示音换成最轻一档；会议模式额外不出语音。
+        let light = meeting || quiet;
         let (sound, voice, scope) = {
             let s = self.settings.lock().unwrap();
             (s.sound, s.voice, s.voice_scope)
         };
         if sound {
-            let _ = self.audio.send(self.alert_sound_job(level, quiet));
+            let _ = self.audio.send(self.alert_sound_job(level, light));
         }
-        if voice && (scope == VoiceScope::All || level >= 2) {
+        if voice && !meeting && (scope == VoiceScope::All || level >= 2) {
             let (volume, voice_id, rate) = {
                 let s = self.settings.lock().unwrap();
                 // 夜间轻声：语音音量压到设置值的一半。
@@ -227,10 +334,11 @@ impl AppState {
         }
     }
 
-    /// 组装一条提示音任务。夜间轻声时段一律换成最轻的星号音（系统默认音的轻档）；
-    /// 否则按级别取当档自定义音频，没配的档退回全局音频，再退回系统默认音。
-    fn alert_sound_job(&self, level: u8, quiet: bool) -> AudioJob {
-        if quiet {
+    /// 组装一条提示音任务。会议模式与夜间轻声时段一律换成最轻的星号音
+    /// （系统默认音的轻档）；否则按级别取当档自定义音频，没配的档退回全局音频，
+    /// 再退回系统默认音。
+    fn alert_sound_job(&self, level: u8, light: bool) -> AudioJob {
+        if light {
             return AudioJob::Sound { level: 1, file: None };
         }
         let file = {
@@ -246,7 +354,7 @@ impl AppState {
     }
 
     /// 连响报警：同一提醒短时间重复太多时额外放一声急促的双响。
-    /// 与普通提醒同样受静音、免打扰时段约束；夜间轻声时段降到最轻一档。
+    /// 与普通提醒同样受静音、免打扰时段约束；会议模式与夜间轻声降到最轻一档。
     fn play_repeat_alarm(&self, level: u8) {
         if self.is_muted() || self.in_dnd_window() {
             return;
@@ -255,25 +363,26 @@ impl AppState {
         if !sound_on {
             return;
         }
-        let level = if self.in_quiet_window() { 1 } else { level };
+        let light = self.meeting_active() || self.in_quiet_window();
+        let level = if light { 1 } else { level };
         let _ = self.audio.send(AudioJob::Alarm { level });
     }
 
     /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则），
-    /// `heavy=true` 换成最重的错误档系统警告音。夜间轻声时段一并降到最轻档；
-    /// 静音与免打扰时段内不出声（重呼只有声、不念话）。
+    /// `heavy=true` 换成最重的错误档系统警告音。会议模式与夜间轻声时段一并降到
+    /// 最轻档；静音与免打扰时段内不出声（重呼只有声、不念话）。
     fn play_realert_sound(&self, level: u8, heavy: bool) {
         if self.is_muted() || self.in_dnd_window() {
             return;
         }
-        let quiet = self.in_quiet_window();
+        let light = self.meeting_active() || self.in_quiet_window();
         if heavy {
             let _ = self.audio.send(AudioJob::Sound {
-                level: if quiet { 1 } else { 3 },
+                level: if light { 1 } else { 3 },
                 file: None,
             });
         } else {
-            let _ = self.audio.send(self.alert_sound_job(level, quiet));
+            let _ = self.audio.send(self.alert_sound_job(level, light));
         }
     }
 
@@ -384,13 +493,70 @@ impl AppState {
         speech
     }
 
-    fn update_tray_tooltip(&self) {
-        if let Some(tray) = self.tray.get() {
-            let text = match self.mute_remaining_secs() {
-                Some(secs) => format!("AgentBell（静音中，剩余约 {} 分钟）", (secs + 59) / 60),
-                None => "AgentBell".to_string(),
-            };
-            let _ = tray.set_tooltip(Some(text));
+    // ---------------- 托盘角标与悬停文字（4.1） ----------------
+
+    /// 重画托盘：悬停文字（待处理数量、静音/暂停/会议模式的剩余时间）与角标图标
+    /// 一起刷新。提醒入账与确认、静音/暂停/会议模式切换时调用。
+    pub fn refresh_tray(&self) {
+        let Some(tray) = self.tray.get() else {
+            return;
+        };
+        let _ = tray.set_tooltip(Some(self.tray_status_text()));
+        let Some((rgba, width, height)) = self.tray_base_icon.get() else {
+            return;
+        };
+        let image = match self.tray_badge_kind() {
+            None => Image::new_owned(rgba.clone(), *width, *height),
+            Some(badge) => {
+                let drawn = draw_tray_badge(rgba, *width, *height, badge, self.pending());
+                Image::new_owned(drawn, *width, *height)
+            }
+        };
+        let _ = tray.set_icon(Some(image));
+    }
+
+    /// 托盘悬停文字：待处理数量常驻可见；静音/一键暂停/会议模式显示各自的剩余时间
+    /// （静音与暂停优先于会议模式——它们是完全无声的更强一档）。
+    fn tray_status_text(&self) -> String {
+        let pending = self.pending();
+        let count = if pending > 0 {
+            format!("，{pending} 条待处理")
+        } else {
+            String::new()
+        };
+        if self.paused_active() {
+            format!("AgentBell（已暂停提醒，不限时{count}）")
+        } else if let Some(secs) = self.mute_remaining_secs() {
+            format!("AgentBell（静音中，剩余约 {} 分钟{count}）", (secs + 59) / 60)
+        } else if let Some(secs) = self.meeting_remaining_secs() {
+            format!("AgentBell（会议模式，剩余约 {} 分钟{count}）", (secs + 59) / 60)
+        } else if pending > 0 {
+            format!("AgentBell（{pending} 条待处理）")
+        } else {
+            "AgentBell".to_string()
+        }
+    }
+
+    /// 当前角标着色：无待处理返回 None（还原默认图标）；
+    /// 静音/一键暂停 → 灰；有待处理的出错提醒 → 红；只有待确认 → 琥珀。
+    fn tray_badge_kind(&self) -> Option<TrayBadge> {
+        if self.pending() == 0 {
+            return None;
+        }
+        let muted = self.paused_active() || self.mute_remaining_secs().is_some();
+        if muted {
+            return Some(TrayBadge::Muted);
+        }
+        let has_error = self
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.event == "error" || r.level >= 3);
+        if has_error {
+            Some(TrayBadge::Error)
+        } else {
+            Some(TrayBadge::NeedsInput)
         }
     }
 
@@ -683,6 +849,9 @@ impl AppState {
         if overflow > 0 {
             pending.drain(..overflow);
         }
+        drop(pending);
+        // 提醒入账即刷新托盘角标与悬停文字（4.1）。
+        self.refresh_tray();
     }
 
     pub fn ack_all(&self, reason: &str) {
@@ -700,6 +869,8 @@ impl AppState {
         crate::win::hide_card(self);
         *self.current.lock().unwrap() = None;
         self.pending.lock().unwrap().clear();
+        // 确认清零即还原默认图标并更新悬停文字（4.1）。
+        self.refresh_tray();
     }
 
     /// 撤销单条提醒（自动收起 / 列表行内 ×）：只处理这一条，其他待处理保持不变。
@@ -711,6 +882,8 @@ impl AppState {
         drop(pending);
         if removed {
             crate::pipe::log(&format!("dismiss reason={reason} id={id}"));
+            // 撤掉一条也同步刷新托盘角标与悬停文字（4.1）。
+            self.refresh_tray();
         }
         let is_current = self
             .current
@@ -819,6 +992,117 @@ impl AppState {
 
 pub fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(|v| v.as_str())
+}
+
+/// 托盘角标的着色档：琥珀=待确认、红=出错、灰=静音（含一键暂停）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayBadge {
+    Muted,
+    Error,
+    NeedsInput,
+}
+
+impl TrayBadge {
+    /// 角标圆点的颜色（琥珀 / 红 / 灰）。
+    fn color(self) -> [u8; 3] {
+        match self {
+            Self::NeedsInput => [245, 158, 11],
+            Self::Error => [239, 68, 68],
+            Self::Muted => [156, 163, 175],
+        }
+    }
+}
+
+/// 角标数字的点阵字形：每个数字 5 行、每行 3 位（1 为实心），最高位在最左。
+const BADGE_DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111], // 0
+    [0b010, 0b110, 0b010, 0b010, 0b111], // 1
+    [0b111, 0b001, 0b111, 0b100, 0b111], // 2
+    [0b111, 0b001, 0b111, 0b001, 0b111], // 3
+    [0b101, 0b101, 0b111, 0b001, 0b001], // 4
+    [0b111, 0b100, 0b111, 0b001, 0b111], // 5
+    [0b111, 0b100, 0b111, 0b101, 0b111], // 6
+    [0b111, 0b001, 0b001, 0b001, 0b001], // 7
+    [0b111, 0b101, 0b111, 0b101, 0b111], // 8
+    [0b111, 0b101, 0b111, 0b001, 0b111], // 9
+];
+
+/// 把待处理数量拆成点阵数字序列；超过 99 条按 99 显示。
+fn badge_digits(count: usize) -> Vec<usize> {
+    let shown = count.min(99);
+    if shown < 10 {
+        vec![shown]
+    } else {
+        vec![shown / 10, shown % 10]
+    }
+}
+
+/// 在默认托盘图标副本上叠加角标：右下角一枚实色圆点加白色描边，圆心画待处理数量
+/// （单位数放得下就放大一倍，保证能看清）。返回新的像素数据
+/// （每像素 4 字节 RGBA，逐行自上而下排列）。
+fn draw_tray_badge(base_rgba: &[u8], width: u32, height: u32, badge: TrayBadge, count: usize) -> Vec<u8> {
+    let mut px = base_rgba.to_vec();
+    let digits = badge_digits(count);
+    // 圆点半径约取图标边长的四分之一（最小 6），贴右下角、留 2 像素边距。
+    let r = (width.min(height) / 4).max(6) as f64;
+    let cx = width as f64 - 2.0 - r;
+    let cy = height as f64 - 2.0 - r;
+    let scale = if digits.len() == 1 && (3.0f64).hypot(5.0) <= r - 1.0 {
+        2
+    } else {
+        1
+    };
+    // 数字点阵（每字宽 3 格 + 间隔 1 格，末字不留间隔）在圆心居中。
+    let glyph_w = (digits.len() * 4 - 1) as f64 * scale as f64;
+    let glyph_h = 5.0 * scale as f64;
+    let gx = cx - glyph_w / 2.0;
+    let gy = cy - glyph_h / 2.0;
+    let [cr, cg, cb] = badge.color();
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as f64 + 0.5 - cx;
+            let dy = y as f64 + 0.5 - cy;
+            let d2 = dx * dx + dy * dy;
+            if d2 > r * r {
+                continue; // 圆外：保持原图标像素。
+            }
+            let offset = (y as usize * width as usize + x as usize) * 4;
+            let (pr, pg, pb) = if d2 <= (r - 1.0) * (r - 1.0) {
+                // 圆心区域：数字笔画画白，其余是角标底色。
+                if glyph_contains(x as f64 - gx, y as f64 - gy, &digits, scale) {
+                    (255, 255, 255)
+                } else {
+                    (cr, cg, cb)
+                }
+            } else {
+                (255, 255, 255) // 白色描边，深浅任务栏上都看得清。
+            };
+            px[offset] = pr;
+            px[offset + 1] = pg;
+            px[offset + 2] = pb;
+            px[offset + 3] = 255;
+        }
+    }
+    px
+}
+
+/// 局部坐标（相对数字点阵左上角）是否落在某个数字的实心格上。
+fn glyph_contains(gx: f64, gy: f64, digits: &[usize], scale: i32) -> bool {
+    let s = scale as f64;
+    if gy < 0.0 || gy >= 5.0 * s {
+        return false;
+    }
+    let mut offset = 0.0;
+    for &digit in digits {
+        let start = offset;
+        offset = start + 4.0 * s; // 数字宽 3 格 + 间隔 1 格
+        if gx >= start && gx < start + 3.0 * s {
+            let row = (gy / s) as usize;
+            let col = ((gx - start) / s) as usize;
+            return BADGE_DIGITS[digit][row] & (1 << (2 - col)) != 0;
+        }
+    }
+    false
 }
 
 /// 设置里存的是字符串路径；文件被删掉时返回 None，播放端据此回落系统默认音。
@@ -1442,5 +1726,197 @@ mod tests {
         assert_eq!(speech_excerpt("一二三四五", 3), "一二三");
         assert_eq!(speech_excerpt("短", 30), "短");
         assert_eq!(speech_excerpt("", 30), "");
+    }
+
+    // ---------------- 一键暂停（2.6） ----------------
+
+    #[test]
+    fn pause_toggles_mute_state_and_blocks_audio() {
+        let (st, audio_rx) = state();
+        assert!(!st.paused_active());
+        assert!(!st.is_muted());
+
+        assert!(st.toggle_pause(), "第一次切换应进入暂停");
+        assert!(st.is_muted(), "一键暂停应算静音中");
+
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-pause", "title_hint": "暂停验收"
+            }),
+            EventOrigin::Live,
+        );
+        // 完全无声不念话，但卡片照常入账计数。
+        assert_eq!(st.pending(), 1);
+        assert!(matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        assert!(!st.toggle_pause(), "再点一次应恢复");
+        assert!(!st.is_muted());
+    }
+
+    #[test]
+    fn unmuting_clears_pause_too() {
+        let (st, _audio_rx) = state();
+        st.toggle_pause();
+        assert!(st.is_muted());
+        // 「取消静音」与命令行的 unmute 都走这里：应一并恢复一键暂停。
+        st.mute_for_minutes(0);
+        assert!(!st.paused_active());
+        assert!(!st.is_muted());
+    }
+
+    // ---------------- 会议模式（3.7） ----------------
+
+    #[test]
+    fn meeting_mode_mutes_voice_and_lightens_sound() {
+        let (st, audio_rx) = state();
+        let tier = temp_wav("meeting", b"RIFF\x20\x00\x00\x00WAVEfmt ");
+        let mut settings = Settings::default();
+        settings.sound_file_needs_input = Some(tier.to_string_lossy().into_owned());
+        *st.settings.lock().unwrap() = settings;
+
+        st.toggle_meeting_mode();
+        assert!(st.meeting_active());
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-meet", "title_hint": "会议模式验收"
+            }),
+            EventOrigin::Live,
+        );
+        // 提示音一律换成最轻的系统星号音；自定义音与语音都跳过，卡片照常入账。
+        assert_eq!(st.pending(), 1);
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound {
+                level: 1,
+                file: None
+            }
+        ));
+        assert!(matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        // 再点一次：提前恢复，行为回到原设置（当档自定义音 + 语音照念）。
+        st.toggle_meeting_mode();
+        assert!(!st.meeting_active());
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-meet2", "title_hint": "会议模式验收二"
+            }),
+            EventOrigin::Live,
+        );
+        let AudioJob::Sound { level, file } = audio_rx.try_recv().unwrap() else {
+            panic!("恢复后应有提示音");
+        };
+        assert_eq!(level, 2);
+        assert_eq!(file.as_deref(), Some(tier.as_path()), "恢复后用回当档自定义音");
+        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }));
+        let _ = std::fs::remove_dir_all(tier.parent().unwrap());
+    }
+
+    // ---------------- 托盘角标与悬停文字（4.1） ----------------
+
+    #[test]
+    fn badge_kind_follows_pending_mute_and_ack() {
+        let (st, _audio_rx) = state();
+        assert_eq!(st.tray_badge_kind(), None, "清零还原默认图标");
+
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-badge", "title_hint": "角标验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.tray_badge_kind(), Some(TrayBadge::NeedsInput));
+
+        // 出错提醒进入待处理清单后角标转红。
+        *st.settings.lock().unwrap() = Settings {
+            notify_errors: true,
+            ..Settings::default()
+        };
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "error",
+                "session_id": "s-badge-err", "title_hint": "角标验收出错"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.tray_badge_kind(), Some(TrayBadge::Error));
+
+        // 限时静音显示灰色。
+        st.mute_for_minutes(30);
+        assert_eq!(st.tray_badge_kind(), Some(TrayBadge::Muted));
+        // 一键暂停同样显示灰色。
+        st.mute_for_minutes(0);
+        st.toggle_pause();
+        assert_eq!(st.tray_badge_kind(), Some(TrayBadge::Muted));
+        st.toggle_pause();
+
+        // 确认清零还原默认。
+        st.ack_all("test:badge-clear");
+        assert_eq!(st.tray_badge_kind(), None);
+    }
+
+    #[test]
+    fn tray_text_mentions_count_and_modes() {
+        let (st, _audio_rx) = state();
+        assert_eq!(st.tray_status_text(), "AgentBell");
+
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-text", "title_hint": "文字验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.tray_status_text(), "AgentBell（1 条待处理）");
+
+        st.toggle_meeting_mode();
+        let text = st.tray_status_text();
+        assert!(text.contains("会议模式"), "{text}");
+        assert!(text.contains("剩余约 60 分钟"), "{text}");
+        assert!(text.contains("1 条待处理"), "{text}");
+
+        // 暂停优先于会议模式显示（完全无声是更强一档）。
+        st.toggle_pause();
+        let text = st.tray_status_text();
+        assert!(text.contains("已暂停提醒"), "{text}");
+        st.toggle_pause();
+        st.toggle_meeting_mode();
+        assert_eq!(st.tray_status_text(), "AgentBell（1 条待处理）");
+    }
+
+    #[test]
+    fn badge_digits_cap_at_99() {
+        assert_eq!(badge_digits(0), vec![0]);
+        assert_eq!(badge_digits(3), vec![3]);
+        assert_eq!(badge_digits(12), vec![1, 2]);
+        assert_eq!(badge_digits(100), vec![9, 9]);
+    }
+
+    #[test]
+    fn draw_tray_badge_paints_color_digit_and_ring() {
+        let (w, h) = (32u32, 32u32);
+        let base = vec![0u8; (w * h * 4) as usize];
+        let drawn = draw_tray_badge(&base, w, h, TrayBadge::NeedsInput, 3);
+
+        let px = |img: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let o = ((y * w + x) * 4) as usize;
+            [img[o], img[o + 1], img[o + 2], img[o + 3]]
+        };
+        // r = 32/4 = 8，圆心 (22,22)。(22,16) 在圆内、数字之外：琥珀底色。
+        assert_eq!(px(&drawn, 22, 16), [245, 158, 11, 255]);
+        // 数字「3」的中段横笔：白色。
+        assert_eq!(px(&drawn, 22, 22), [255, 255, 255, 255]);
+        // 描边圈：白色。
+        assert_eq!(px(&drawn, 29, 22), [255, 255, 255, 255]);
+        // 圆外保持原图（透明）。
+        assert_eq!(px(&drawn, 2, 2), [0, 0, 0, 0]);
+
+        // 两位数字仍画得进圆里：计数 100 按 99 显示，「9」的顶横笔为白色。
+        let drawn99 = draw_tray_badge(&base, w, h, TrayBadge::Error, 100);
+        assert_eq!(px(&drawn99, 20, 20), [255, 255, 255, 255]);
+        assert_eq!(px(&drawn99, 22, 16), [239, 68, 68, 255]);
     }
 }

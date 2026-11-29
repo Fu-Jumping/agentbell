@@ -362,7 +362,15 @@
       <span class="switch"></span>
       <span>无人回应时再喊一声</span>
     </label>
-    <p class="hint">重要提醒 30 秒没人理就重放提示音，2 分钟后换更重的警告音，约 6 分钟后停止。</p>
+    <div class="row sub" id="realertPaceRow">
+      <span>节奏</span>
+      <div class="seg" id="realertPaceSeg" role="radiogroup" aria-label="无人回应重呼的节奏">
+        <button type="button" role="radio" data-v="gentle">温和</button>
+        <button type="button" role="radio" data-v="standard">标准</button>
+        <button type="button" role="radio" data-v="persistent">执着</button>
+      </div>
+    </div>
+    <p class="hint">重要提醒没人理就隔一阵再喊一声、再升级成更重的警告音，跑满轮数停止：温和＝60 秒首呼、3 分钟升级、共 2 轮；标准（默认）＝30 秒、2 分钟、3 轮；执着＝30 秒、90 秒、5 轮。点了「知道了」或该对话有新动静就停。</p>
   </section>
 
   <section>
@@ -383,6 +391,11 @@
       <span class="switch"></span>
       <span>时段内连卡片也不弹</span>
     </label>
+    <label class="toggle" id="dndImportantToggle">
+      <input type="checkbox" id="dndImportantBypass" />
+      <span class="switch"></span>
+      <span>时段内重要提醒照常响</span>
+    </label>
     <label class="toggle">
       <input type="checkbox" id="quietEnabled" />
       <span class="switch"></span>
@@ -394,13 +407,18 @@
       <span>到</span>
       <input type="time" id="quietEnd" aria-label="安静时段结束时间" />
     </div>
-    <p class="hint">免打扰时段不出声也不念话，卡片照弹、照常计数；安静时段提示音换最轻一档、语音音量减半。起止可以跨零点；托盘里的临时静音随时可用。</p>
+    <p class="hint">免打扰时段不出声也不念话，卡片照弹、照常计数；安静时段提示音换最轻一档、语音音量减半。开着「时段内重要提醒照常响」时，待确认与出错的提醒在这两个时段照常出声念话，完成与普通通报仍静音。起止可以跨零点；托盘里的临时静音随时可用。</p>
     <label class="toggle">
       <input type="checkbox" id="fullscreenMute" />
       <span class="switch"></span>
       <span>全屏时自动静音</span>
     </label>
-    <p class="hint">最前面的窗口铺满整块屏幕（共享屏幕的会议、全屏视频、游戏）时不出声也不念话，卡片照常弹出；个别游戏或无边框全屏可能探不准，探不准时照常出声。</p>
+    <label class="toggle" id="fullscreenImportantToggle">
+      <input type="checkbox" id="fullscreenImportantBypass" />
+      <span class="switch"></span>
+      <span>全屏时重要提醒照常响</span>
+    </label>
+    <p class="hint">最前面的窗口铺满整块屏幕（共享屏幕的会议、全屏视频、游戏）时不出声也不念话，卡片照常弹出。开着「全屏时重要提醒照常响」时只压住完成与普通通报的轻级别，待确认与出错照常出声。个别游戏或无边框全屏可能探不准，探不准时照常出声。</p>
     <label class="toggle">
       <input type="checkbox" id="presenceVoice" />
       <span class="switch"></span>
@@ -425,6 +443,15 @@
       </div>
     </div>
     <p class="hint">助手的同一件事反复触发时，冷却期内不再重复弹卡、只在原卡片上累计次数（×2、×3…）；反复太多次仍会响一声急促音提醒「情况不对劲」。默认关：5 秒内的连发照常合并。</p>
+    <div class="row" id="rapidRepeatRow">
+      <span>连响报警</span>
+      <div class="seg" id="rapidRepeatSeg" role="radiogroup" aria-label="重复多少次后响一声报警">
+        <button type="button" role="radio" data-v="3">3 次</button>
+        <button type="button" role="radio" data-v="5">5 次</button>
+        <button type="button" role="radio" data-v="10">10 次</button>
+      </div>
+    </div>
+    <p class="hint">同一件事的重复计数达到这次数时，额外响一声急促的双响提醒「情况不对劲」；报警不受上面的冷却窗口压制，默认 5 次。</p>
   </section>
 
   <section>
@@ -758,7 +785,11 @@
   function paintTimesOff() {
     document.getElementById("dndTimes").classList.toggle("off", !settings.dnd_enabled);
     document.getElementById("dndHideToggle").classList.toggle("off", !settings.dnd_enabled);
+    // 时段内重要例外只对免打扰时段有意义：主开关关着整行变灰。
+    document.getElementById("dndImportantToggle").classList.toggle("off", !settings.dnd_enabled);
     document.getElementById("quietTimes").classList.toggle("off", !settings.quiet_enabled);
+    // 全屏重要例外只对「全屏时自动静音」有意义：主开关关着整行变灰。
+    document.getElementById("fullscreenImportantToggle").classList.toggle("off", !settings.fullscreen_mute);
     // 离席阈值只对「有人敲键盘时不出语音」生效：开关关着就整行变灰。
     document.getElementById("presenceIdleRow").classList.toggle("off", !settings.presence_voice_suppress);
     // 超时档只对「超时全屏提醒」生效：开关关着就整行变灰。
@@ -767,6 +798,8 @@
     document.getElementById("smallTaskRow").classList.toggle("off", !settings.small_task_skip);
     // 检查间隔只对「配额用量告警」生效：开关关着就整行变灰。
     document.getElementById("usagePollRow").classList.toggle("off", !settings.usage_alert);
+    // 重呼节奏只对「无人回应时再喊一声」生效：开关关着就整行变灰。
+    document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
   }
 
   function paintVoiceExtras() {
@@ -832,8 +865,10 @@
     document.getElementById("realert").checked = settings.realert;
     document.getElementById("dndEnabled").checked = settings.dnd_enabled;
     document.getElementById("dndHideCards").checked = settings.dnd_hide_cards;
+    document.getElementById("dndImportantBypass").checked = settings.dnd_important_bypass;
     document.getElementById("quietEnabled").checked = settings.quiet_enabled;
     document.getElementById("fullscreenMute").checked = settings.fullscreen_mute;
+    document.getElementById("fullscreenImportantBypass").checked = settings.fullscreen_important_bypass;
     document.getElementById("presenceVoice").checked = settings.presence_voice_suppress;
     document.getElementById("autostart").checked = settings.autostart;
 
@@ -848,8 +883,10 @@
     paintSeg(document.getElementById("screenSeg"), settings.card_screen);
     paintSeg(document.getElementById("soundVolSeg"), settings.sound_volume_mode);
     paintSeg(document.getElementById("cooldownSeg"), settings.repeat_cooldown);
+    paintSeg(document.getElementById("rapidRepeatSeg"), settings.rapid_repeat_threshold);
     paintSeg(document.getElementById("smallTaskSeg"), settings.small_task_threshold_secs);
     paintSeg(document.getElementById("usagePollSeg"), settings.usage_poll_mins);
+    paintSeg(document.getElementById("realertPaceSeg"), settings.realert_pace);
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -1096,6 +1133,7 @@
   });
   document.getElementById("realert").addEventListener("change", (e) => {
     settings.realert = e.target.checked;
+    paintTimesOff();
     save();
   });
   document.getElementById("dndEnabled").addEventListener("change", (e) => {
@@ -1107,6 +1145,11 @@
     settings.dnd_hide_cards = e.target.checked;
     save();
   });
+  // 时段内重要提醒照常响（本次任务 1）：开关即时生效。
+  document.getElementById("dndImportantBypass").addEventListener("change", (e) => {
+    settings.dnd_important_bypass = e.target.checked;
+    save();
+  });
   document.getElementById("quietEnabled").addEventListener("change", (e) => {
     settings.quiet_enabled = e.target.checked;
     paintTimesOff();
@@ -1114,6 +1157,12 @@
   });
   document.getElementById("fullscreenMute").addEventListener("change", (e) => {
     settings.fullscreen_mute = e.target.checked;
+    paintTimesOff();
+    save();
+  });
+  // 全屏时重要提醒照常响（本次任务 2）：开关即时生效。
+  document.getElementById("fullscreenImportantBypass").addEventListener("change", (e) => {
+    settings.fullscreen_important_bypass = e.target.checked;
     save();
   });
   document.getElementById("presenceVoice").addEventListener("change", (e) => {
@@ -1173,6 +1222,14 @@
   bindSeg(document.getElementById("cooldownSeg"), {
     current: () => settings.repeat_cooldown,
     set: (v) => { settings.repeat_cooldown = v; }
+  });
+  bindSeg(document.getElementById("rapidRepeatSeg"), {
+    current: () => settings.rapid_repeat_threshold,
+    set: (v) => { settings.rapid_repeat_threshold = Number(v); }
+  });
+  bindSeg(document.getElementById("realertPaceSeg"), {
+    current: () => settings.realert_pace,
+    set: (v) => { settings.realert_pace = v; }
   });
   bindSeg(document.getElementById("smallTaskSeg"), {
     current: () => settings.small_task_threshold_secs,

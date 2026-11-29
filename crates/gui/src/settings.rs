@@ -242,6 +242,19 @@ pub enum RepeatCooldown {
     FiveMinutes,
 }
 
+/// 无人回应重呼的节奏档（本次任务 3）：首呼延时、每轮升级时刻与轮数三件套。
+/// 「标准」就是原有写死的行为，作为默认档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RealertPace {
+    /// 温和：60 秒首呼，3 分钟升级最重警告音，共 2 轮。
+    Gentle,
+    /// 标准（默认，现状）：30 秒首呼，2 分钟升级，共 3 轮（约 6 分钟停止）。
+    Standard,
+    /// 执着：30 秒首呼，90 秒升级，共 5 轮（约 7 分半停止）。
+    Persistent,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -288,9 +301,15 @@ pub struct Settings {
     pub dnd_end_min: u32,
     /// 免打扰时段内连卡片也不弹（想彻底清净的人用；提醒仍计入待处理清单）。
     pub dnd_hide_cards: bool,
-    /// 无人回应时再喊一声：重要提醒弹卡后 30 秒重放原音、2 分钟换最重警告音，
-    /// 满 3 轮（约 6 分钟）停止；用户点「知道了」或该会话有新动态即停。
+    /// 时段内重要提醒照常响（本次任务 1）：开着时，免打扰时段与夜间轻声时段内，
+    /// 待确认与出错提醒照常出声念话，轻级别仍静音；卡片弹出行为不变。默认关。
+    pub dnd_important_bypass: bool,
+    /// 无人回应时再喊一声：重要提醒弹卡后按「节奏」档隔一阵重放提示音再升级
+    /// 警告音（首呼延时/升级时刻/轮数见 `realert_pace`）；用户点「知道了」
+    /// 或该会话有新动态即停。
     pub realert: bool,
+    /// 无人回应重呼的节奏档（本次任务 3）：温和 / 标准（默认，现状）/ 执着。
+    pub realert_pace: RealertPace,
     /// 普通提醒（已完成/普通通报）与临时卡片自动收起的秒数（2.1）。
     /// 可选 5/8/15/30 秒；0 表示不自动收起，点掉才走。默认 8 秒。
     pub auto_hide_secs: u32,
@@ -321,6 +340,9 @@ pub struct Settings {
     /// 全屏时自动静音（3.5）：最前面的窗口铺满整块显示器（会议共享屏幕、全屏
     /// 视频、游戏）时提示音与语音全部跳过，卡片照常弹出。默认关。
     pub fullscreen_mute: bool,
+    /// 全屏时重要提醒照常响（本次任务 2）：开着时全屏静音只压轻级别（已完成/
+    /// 普通通报），待确认与出错照常出声念话。默认关（保持全屏一律无声的现状）。
+    pub fullscreen_important_bypass: bool,
     /// 有人敲键盘时不出语音（1.3-2 离席感知）：最近几分钟内有键鼠活动（人在场）
     /// 只弹卡加提示音、不念话；键鼠空闲超过阈值（视为离席）恢复照常念。默认关。
     pub presence_voice_suppress: bool,
@@ -349,6 +371,10 @@ pub struct Settings {
     /// 同类提醒冷却（1.3 第 9 条）：冷却期内同类事件不重复弹卡、只累计次数。
     /// 默认关，保持 5 秒连发合并的现状行为。
     pub repeat_cooldown: RepeatCooldown,
+    /// 连响报警阈值档（本次任务 4）：同一提醒短时间重复累计到这次数时，额外
+    /// 放一声急促的双响。固定档 3/5/10 次，界外的值在保存时回到默认 5
+    /// （与原有写死的阈值一致）。
+    pub rapid_repeat_threshold: u32,
     /// 小任务不弹卡（1.3 第 1 条忙碌阈值）：开着时，从「用户发新指令」（开始信号）
     /// 到提醒不足阈值的轻级别提醒（已完成/普通通报）整体跳过——不弹卡、不出声、
     /// 不计入待处理，历史留底照写。待确认与出错永远不受影响；探不到开始信号的
@@ -409,8 +435,12 @@ impl Default for Settings {
             dnd_start_min: 22 * 60,
             dnd_end_min: 7 * 60,
             dnd_hide_cards: false,
+            // 时段内重要例外默认关：免打扰时段内一律无声是现状，例外由用户显式打开。
+            dnd_important_bypass: false,
             // 重呼是「强提醒」的核心承诺：第一次没听到，重要确认不该永远干等。
             realert: true,
+            // 重呼节奏默认「标准」档，与原有写死的 30 秒/2 分钟/3 轮完全一致。
+            realert_pace: RealertPace::Standard,
             // 停留时长沿用此前写死的 8 秒；待确认卡片默认常驻；普通级别默认弹完整卡片。
             auto_hide_secs: 8,
             needs_input_auto_hide: false,
@@ -429,6 +459,8 @@ impl Default for Settings {
             // 全屏自动静音与「有人敲键盘时不出语音」都是锦上添花的可选设置，
             // 默认关：探不准的时候宁可照常响，也不让用户莫名听不到提醒。
             fullscreen_mute: false,
+            // 全屏重要例外同样默认关：全屏一律无声是现状，例外由用户显式打开。
+            fullscreen_important_bypass: false,
             presence_voice_suppress: false,
             presence_idle_mins: 3,
             // 常驻提醒指示默认只开托盘角标（现状行为不变）；光晕与胶囊是更重的
@@ -442,6 +474,8 @@ impl Default for Settings {
             // 提醒形式沿用现状：弹自绘卡片；同类提醒冷却默认关（5 秒连发合并不变）。
             alert_style: AlertStyle::Card,
             repeat_cooldown: RepeatCooldown::Off,
+            // 连响报警阈值默认 5 次，与原有写死的阈值一致。
+            rapid_repeat_threshold: 5,
             // 忙碌阈值与回到对话清卡都是「聪明时机」类可选增强，默认关：
             // 开着的行为改变提醒的出现与消失方式，让用户显式选择。
             small_task_skip: false,
@@ -619,6 +653,16 @@ fn clamp_usage_poll_mins(mins: u32) -> u32 {
     }
 }
 
+/// 「连响报警」的阈值档只认这几档（本次任务 4）：3/5/10 次。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 5 次
+/// （与原有写死的阈值一致）。
+fn clamp_rapid_repeat_threshold(count: u32) -> u32 {
+    match count {
+        3 | 5 | 10 => count,
+        _ => 5,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
@@ -640,6 +684,7 @@ pub fn save_settings(
     next.mask_timeout_mins = clamp_mask_timeout_mins(next.mask_timeout_mins);
     next.small_task_threshold_secs = clamp_small_task_threshold_secs(next.small_task_threshold_secs);
     next.usage_poll_mins = clamp_usage_poll_mins(next.usage_poll_mins);
+    next.rapid_repeat_threshold = clamp_rapid_repeat_threshold(next.rapid_repeat_threshold);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -1400,5 +1445,73 @@ mod tests {
             serde_json::from_str(r#"{ "position": "top_left", "sound": true }"#)
                 .expect("旧版设置文件应能解析");
         assert!(settings.auto_detect_terminal);
+    }
+
+    // ---------------- 时段/全屏重要例外、重呼节奏、连响报警阈值（本次任务 1–4） ----------------
+
+    #[test]
+    fn bypass_and_threshold_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        // 两个例外开关都默认关：免打扰/全屏时段内一律无声是现状行为。
+        assert!(!settings.dnd_important_bypass, "时段内重要例外默认关");
+        assert!(!settings.fullscreen_important_bypass, "全屏重要例外默认关");
+        // 重呼节奏默认「标准」＝现状写死的 30 秒/2 分钟/3 轮。
+        assert_eq!(settings.realert_pace, RealertPace::Standard);
+        // 连响报警阈值默认 5 次＝现状写死的阈值。
+        assert_eq!(settings.rapid_repeat_threshold, 5);
+    }
+
+    #[test]
+    fn bypass_and_realert_pace_roundtrip() {
+        let mut settings = Settings::default();
+        settings.dnd_important_bypass = true;
+        settings.fullscreen_important_bypass = true;
+        settings.realert_pace = RealertPace::Persistent;
+        settings.rapid_repeat_threshold = 3;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.dnd_important_bypass);
+        assert!(parsed.fullscreen_important_bypass);
+        assert_eq!(parsed.realert_pace, RealertPace::Persistent);
+        assert_eq!(parsed.rapid_repeat_threshold, 3);
+        assert!(
+            raw.contains("dnd_important_bypass")
+                && raw.contains("fullscreen_important_bypass")
+                && raw.contains("realert_pace")
+                && raw.contains("rapid_repeat_threshold")
+        );
+    }
+
+    #[test]
+    fn rapid_repeat_threshold_accepts_only_known_steps() {
+        for count in [3, 5, 10] {
+            assert_eq!(clamp_rapid_repeat_threshold(count), count);
+        }
+        assert_eq!(clamp_rapid_repeat_threshold(0), 5, "界外的值回到默认 5 次");
+        assert_eq!(clamp_rapid_repeat_threshold(4), 5);
+        assert_eq!(clamp_rapid_repeat_threshold(20), 5);
+    }
+
+    #[test]
+    fn old_settings_file_gets_bypass_and_pace_defaults() {
+        // 旧版 settings.json 缺这几个字段时各取默认：例外全关、节奏标准、阈值 5。
+        let raw = r#"{ "position": "center", "sound": true, "voice": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert!(!settings.dnd_important_bypass);
+        assert!(!settings.fullscreen_important_bypass);
+        assert_eq!(settings.realert_pace, RealertPace::Standard);
+        assert_eq!(settings.rapid_repeat_threshold, 5);
+    }
+
+    /// 手改设置文件写进不认识的节奏档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底（标准档）。
+    #[test]
+    fn unknown_realert_pace_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "realert_pace": "aggressive" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().realert_pace, RealertPace::Standard);
     }
 }

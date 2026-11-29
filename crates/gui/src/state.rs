@@ -10,7 +10,7 @@ use tauri::image::Image;
 use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
-use crate::settings::{AlertStyle, NormalStyle, RepeatCooldown, Settings, VoiceScope};
+use crate::settings::{AlertStyle, NormalStyle, RealertPace, RepeatCooldown, Settings, VoiceScope};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reminder {
@@ -44,18 +44,11 @@ const COMPLETION_FINGERPRINT_MIN_CHARS: usize = 24;
 /// 正常送达都在数秒内，迟到几分钟的多半是积压补投，读出来已是旧闻。
 pub const LIVE_VOICE_MAX_AGE_SECS: i64 = 5 * 60;
 
-/// 连响报警阈值：同一提醒 5 秒内重复累计到这次数时，额外放一声急促的双响。
-const RAPID_REPEAT_ALERT_THRESHOLD: u32 = 5;
-/// 无人回应重呼：每轮开始 30 秒后重放一次原提示音。
-const REALERT_FIRST_DELAY: Duration = Duration::from_secs(30);
-/// 无人回应重呼：每轮长 2 分钟，第 2 分钟整换成最重的错误档警告音（即本轮结束前）。
-const REALERT_ROUND_SECS: Duration = Duration::from_secs(2 * 60);
-/// 无人回应重呼：满 3 轮（约 6 分钟）后停止，卡片继续挂着。
-const REALERT_MAX_ROUNDS: u32 = 3;
 /// 会话动态序号的保留时长：超过没再动的会话条目清掉，避免表越长越大。
 const SESSION_SEQ_TTL: Duration = Duration::from_secs(60 * 60);
-/// 会议模式时长：托盘一键开启，本次 1 小时，到点自动恢复。
-const MEETING_MODE_DURATION: Duration = Duration::from_secs(60 * 60);
+/// 会议模式时长的默认档（分钟）：托盘菜单出 30 分钟/1 小时/2 小时三项，
+/// 旁路送来的非法值回落到这一档（现状 1 小时）。校验见 `clamp_meeting_mins`。
+const MEETING_MODE_DEFAULT_MINS: u64 = 60;
 /// 轻量提示条（4.4）的停留时长：弹出一行通报后自动滑走，报告口径 4–6 秒，取中 5 秒。
 /// 与「停留时长」设置无关——细条是「路过瞥一眼」的形态，不提供常驻档。
 const BAR_LINGER: Duration = Duration::from_secs(5);
@@ -129,7 +122,7 @@ pub struct AppState {
     pub mute_until: Mutex<Option<Instant>>,
     /// 一键暂停（不限时）：与限时静音独立，任一生效都算「静音中」。
     pub paused: Mutex<bool>,
-    /// 会议模式截止时刻（本次 1 小时）；None 表示未开启。
+    /// 会议模式截止时刻（时长由托盘菜单选定：30 分钟/1 小时/2 小时）；None 表示未开启。
     pub meeting_until: Mutex<Option<Instant>>,
     /// 托盘默认图标的像素副本：角标在它上面叠加重画后交给托盘换图。
     pub tray_base_icon: OnceLock<(Vec<u8>, u32, u32)>,
@@ -326,16 +319,13 @@ impl AppState {
             .filter(|s| *s > 0)
     }
 
-    /// 托盘「会议模式（本次 1 小时）」：未开启则开启——不出语音、提示音一律换成
-    /// 最轻一档、卡片照常弹出（设置本体不动，「恢复」只是恢复发声行为）；
-    /// 开启中再点则提前恢复；到点由定时任务自动恢复。
-    pub fn toggle_meeting_mode(&self) {
-        if self.meeting_active() {
-            *self.meeting_until.lock().unwrap() = None;
-            self.refresh_indicators();
-            return;
-        }
-        let until = Instant::now() + MEETING_MODE_DURATION;
+    /// 托盘「会议模式」按选定时长开启（本次任务 5：30 分钟/1 小时/2 小时三档）：
+    /// 不出语音、提示音一律换成最轻一档、卡片照常弹出（设置本体不动，「恢复」
+    /// 只是恢复发声行为）。开启中点别的时长就换时长重新计时；提前结束走
+    /// 菜单里的「关闭会议模式」；到点由定时任务自动恢复。
+    pub fn start_meeting_mode(&self, minutes: u64) {
+        let mins = clamp_meeting_mins(minutes);
+        let until = Instant::now() + Duration::from_secs(mins * 60);
         *self.meeting_until.lock().unwrap() = Some(until);
         self.refresh_indicators();
         let Some(state) = self.self_ref.get().and_then(|w| w.upgrade()) else {
@@ -356,6 +346,13 @@ impl AppState {
         });
     }
 
+    /// 提前结束会议模式（托盘菜单「关闭会议模式」；未开启时点了只是空动作）。
+    pub fn cancel_meeting_mode(&self) {
+        if self.meeting_until.lock().unwrap().take().is_some() {
+            self.refresh_indicators();
+        }
+    }
+
     /// 免打扰时段是否生效中：设置开启且当前时间落在时段内。
     /// 时段内不出声、不念话，卡片照常弹出并照常计数（静音优先级仍在其上）。
     fn in_dnd_window(&self) -> bool {
@@ -369,27 +366,37 @@ impl AppState {
         s.quiet_enabled && minute_in_window(local_minute_now(), s.quiet_start_min, s.quiet_end_min)
     }
 
-    /// 发声前的公共判断链前段，按优先级从高到低：
-    /// 静音/一键暂停 → 免打扰时段 → 全屏感知（3.5）。返回 true 表示到这里
-    /// 已经决定「提示音与语音全部跳过」：
-    /// - 静音与免打扰时段是完全无声的最高级别；
+    /// 发声前的公共判断链前段，按优先级从高到低（本次任务 1/2 加入了两个重要例外）：
+    /// 静音/一键暂停 → 免打扰时段（带重要例外）→ 全屏感知（带重要例外，3.5）。
+    /// 返回 true 表示到这里已经决定「提示音与语音全部跳过」：
+    /// - 静音与一键暂停是完全无声的最高级别，无例外；
+    /// - 免打扰时段是完全无声的次高级；「时段内重要提醒照常响」开着时，
+    ///   待确认与出错（级别 ≥2）放行往下走，轻级别仍在这里静音；
     /// - 全屏感知在「最前面的窗口铺满整块显示器」（会议共享屏幕、全屏视频、
     ///   游戏）时把声音一并跳过——卡片照常弹出，本就不抢焦点，语音绝不在
-    ///   会议里念出来。只在提醒到达时查一次，不做后台常盯；探不准一律按
-    ///   非全屏处理，宁可不静音也不误静音。
-    fn sound_fully_suppressed(&self) -> bool {
-        if self.is_muted() || self.in_dnd_window() {
+    ///   会议里念出来；「全屏时重要提醒照常响」开着时同样只压轻级别。
+    /// 只在提醒到达时查一次，不做后台常盯；探不准一律按非全屏处理，
+    /// 宁可不静音也不误静音。
+    fn sound_fully_suppressed(&self, level: u8) -> bool {
+        if self.is_muted() {
             return true;
         }
-        let enabled = self.settings.lock().unwrap().fullscreen_mute;
-        if !enabled {
-            return false;
+        let (dnd_bypass, fullscreen_enabled) = {
+            let s = self.settings.lock().unwrap();
+            (s.dnd_important_bypass, s.fullscreen_mute)
+        };
+        if self.in_dnd_window() && !important_bypass_passes(dnd_bypass, level) {
+            return true;
         }
-        let fullscreen = crate::win::fullscreen_window_detected();
-        if fullscreen {
-            crate::pipe::log("suppress sound reason=fullscreen");
+        if fullscreen_enabled {
+            let fullscreen = crate::win::fullscreen_window_detected();
+            let bypass = self.settings.lock().unwrap().fullscreen_important_bypass;
+            if crate::win::fullscreen_suppresses(fullscreen_enabled, fullscreen, bypass, level) {
+                crate::pipe::log("suppress sound reason=fullscreen");
+                return true;
+            }
         }
-        fullscreen
+        false
     }
 
     /// 离席语音抑制（1.3-2）是否生效：设置开启且最近 N 分钟内有键鼠活动
@@ -413,16 +420,25 @@ impl AppState {
     }
 
     /// 按当前设置发出提示音与语音播报。优先级从高到低：
-    /// 静音 / 免打扰时段（完全无声不念话）→ 全屏感知（提示音与语音全跳过，3.5）
-    /// → 会议模式（不出语音、提示音一律最轻）→ 夜间轻声（换最轻星号音、语音音量
-    /// 减半）→ 离席语音抑制（只跳过语音，1.3-2）→ 正常发声。
+    /// 静音/一键暂停（完全无声，无例外）→ 免打扰时段（完全无声；「时段内重要
+    /// 提醒照常响」开着时待确认/出错放行）→ 全屏感知（提示音与语音全跳过，
+    /// 3.5；「全屏时重要提醒照常响」开着时同样只压轻级别）→ 会议模式（不出语音、
+    /// 提示音一律最轻）→ 夜间轻声（换最轻星号音、语音音量减半；「时段内重要
+    /// 提醒照常响」开着时待确认/出错恢复原声原量）→ 离席语音抑制（只跳过语音，
+    /// 1.3-2）→ 正常发声。
     /// 提示音按「助手专属 → 事件档位 → 全局 → 系统默认」的顺序取音（3.4）。
     fn play_alert(&self, agent: &str, level: u8, speech: String) {
-        if self.sound_fully_suppressed() {
+        if self.sound_fully_suppressed(level) {
             return;
         }
         let meeting = self.meeting_active();
-        let quiet = self.in_quiet_window();
+        // 夜间轻声的重要例外（本次任务 1）：例外开着且级别 ≥2 时恢复原声原量，
+        // 不换轻音、不减音量；轻级别仍按轻声处理。
+        let quiet = self.in_quiet_window()
+            && !important_bypass_passes(
+                self.settings.lock().unwrap().dnd_important_bypass,
+                level,
+            );
         // 会议模式与夜间轻声都把提示音换成最轻一档；会议模式额外不出语音。
         let light = meeting || quiet;
         let (sound, voice, scope) = {
@@ -489,30 +505,34 @@ impl AppState {
     }
 
     /// 连响报警：同一提醒短时间重复太多时额外放一声急促的双响。
-    /// 与普通提醒同样受静音、免打扰时段、全屏感知约束；会议模式与夜间轻声
-    /// 降到最轻一档。
+    /// 与普通提醒同样受静音、免打扰时段、全屏感知约束（重要例外同样按级别
+    /// ≥2 放行）；会议模式与夜间轻声降到最轻一档。
     fn play_repeat_alarm(&self, level: u8) {
-        if self.sound_fully_suppressed() {
+        if self.sound_fully_suppressed(level) {
             return;
         }
         let sound_on = self.settings.lock().unwrap().sound;
         if !sound_on {
             return;
         }
-        let light = self.meeting_active() || self.in_quiet_window();
+        let bypass = self.settings.lock().unwrap().dnd_important_bypass;
+        let light = (self.meeting_active() || self.in_quiet_window())
+            && !important_bypass_passes(bypass, level);
         let level = if light { 1 } else { level };
         let _ = self.audio.send(AudioJob::Alarm { level });
     }
 
     /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则，
     /// 含助手专属音），`heavy=true` 换成最重的错误档系统警告音。会议模式与夜间
-    /// 轻声时段一并降到最轻档；静音、免打扰时段与全屏感知下不出声
-    /// （重呼只有声、不念话）。
+    /// 轻声时段一并降到最轻档（重要例外开着时放行，重呼本就只挂重要提醒）；
+    /// 静音、免打扰时段与全屏感知下不出声（重呼只有声、不念话）。
     fn play_realert_sound(&self, agent: &str, level: u8, heavy: bool) {
-        if self.sound_fully_suppressed() {
+        if self.sound_fully_suppressed(level) {
             return;
         }
-        let light = self.meeting_active() || self.in_quiet_window();
+        let bypass = self.settings.lock().unwrap().dnd_important_bypass;
+        let light = (self.meeting_active() || self.in_quiet_window())
+            && !important_bypass_passes(bypass, level);
         if heavy {
             let _ = self.audio.send(AudioJob::Sound {
                 level: if light { 1 } else { 3 },
@@ -557,9 +577,10 @@ impl AppState {
         !(in_current || in_pending)
     }
 
-    /// 给一条已弹出的重要提醒挂上无人回应重呼：
-    /// 每轮 2 分钟——30 秒无人理重放原提示音，2 分钟整换最重的错误档警告音；
-    /// 满 3 轮（约 6 分钟）停止，卡片继续挂着。
+    /// 给一条已弹出的重要提醒挂上无人回应重呼：按设置的「节奏」档执行
+    /// （本次任务 3）——每轮先隔首呼延时重放原提示音，再在本轮末尾换成最重的
+    /// 错误档警告音；跑满档位轮数即停止（标准档约 6 分钟、执着档约 7 分半），
+    /// 卡片继续挂着。取消信号不变：点了「知道了」或该会话有新动态。
     fn spawn_realert(&self, reminder: &Reminder) {
         let Some(state) = self.self_ref.get().and_then(|w| w.upgrade()) else {
             return;
@@ -576,14 +597,16 @@ impl AppState {
         let id = reminder.id.clone();
         let agent = reminder.agent.clone();
         let level = reminder.level;
+        let (first_delay, round_secs, rounds) =
+            realert_pace_params(self.settings.lock().unwrap().realert_pace);
         tauri::async_runtime::spawn(async move {
-            for _round in 1..=REALERT_MAX_ROUNDS {
-                tokio::time::sleep(REALERT_FIRST_DELAY).await;
+            for _round in 1..=rounds {
+                tokio::time::sleep(first_delay).await;
                 if state.realert_finished(&id, &key, seq) {
                     return;
                 }
                 state.play_realert_sound(&agent, level, false);
-                tokio::time::sleep(REALERT_ROUND_SECS - REALERT_FIRST_DELAY).await;
+                tokio::time::sleep(round_secs - first_delay).await;
                 if state.realert_finished(&id, &key, seq) {
                     return;
                 }
@@ -1027,11 +1050,13 @@ impl AppState {
                 let reminder_id = reminder_id.clone();
                 let count = *count;
                 drop(dedup);
-                // 连响报警：同一提醒重复累计到阈值时，额外放一声急促的双响，
-                // 给「助手陷在循环里反复触发」一个听得出来的信号。冷却窗口
-                // 开着时也照常按累计次数触发，不受冷却压制。卡片上的 ×N
-                // 计数照常更新并已加大加醒目（界面样式见 index.html）。
-                if count == RAPID_REPEAT_ALERT_THRESHOLD {
+                // 连响报警：同一提醒重复累计到阈值档（本次任务 4：3/5/10 次，
+                // 默认 5）时，额外放一声急促的双响，给「助手陷在循环里反复
+                // 触发」一个听得出来的信号。冷却窗口开着时也照常按累计次数
+                // 触发，不受冷却压制。卡片上的 ×N 计数照常更新并已加大加醒目
+                // （界面样式见 index.html）。
+                if rapid_repeat_hits(count, self.settings.lock().unwrap().rapid_repeat_threshold)
+                {
                     self.play_repeat_alarm(level_for(&event));
                 }
                 let mut current = self.current.lock().unwrap();
@@ -1284,7 +1309,7 @@ impl AppState {
         }
 
         // 全屏聚焦遮罩（4.7）：重要提醒挂满设定分钟还没人理时的最后通牒，与
-        // 重呼组成升级链「30 秒重呼 → 2 分钟加重音 → 3 轮后停 →（可选）超时
+        // 重呼组成升级链「首呼重放 → 加重警告音 → 满轮数停（节奏档见设置）→（可选）超时
         // 遮罩」。定时独立于重呼开关（重呼关着遮罩也能开）；启动补发同样挂
         // 定时——积压的重要提醒一直没人确认，遮罩保证回来第一眼撞见。免打扰
         // 选了「连卡片也不弹」的用户要的是清净，遮罩这种更强的弹出同样不出。
@@ -1826,6 +1851,44 @@ fn cooldown_windows(cooldown: RepeatCooldown) -> (Duration, Duration) {
             Duration::from_secs(5 * 60),
             Duration::from_secs(5 * 60 + 5),
         ),
+    }
+}
+
+/// 重要例外（本次任务 1/2）的纯逻辑判定：例外开关开着、且这条提醒是重要级别
+/// （待确认/出错，级别 ≥2）才放行；轻级别（已完成/普通通报）照旧被压住。
+/// 同一份判定用在免打扰/夜间轻声时段与全屏感知两处，行为口径保持一致。
+pub fn important_bypass_passes(bypass: bool, level: u8) -> bool {
+    bypass && level >= 2
+}
+
+/// 连响报警的触发判定纯逻辑（本次任务 4）：同一提醒的重复计数恰好达到阈值档
+/// 时各报一次（此前之后都不再报，一次循环里报警只响一声）。阈值探不准
+/// （0 或旁路送来的非法值）时按「永不触发」处理——保存时会回落到默认 5，
+/// 这里只做不误报的保底。
+fn rapid_repeat_hits(count: u32, threshold: u32) -> bool {
+    threshold >= 1 && count == threshold
+}
+
+/// 无人回应重呼节奏档的纯逻辑换算（本次任务 3）：返回（首呼延时，每轮时长，
+/// 轮数）。标准档就是原有写死的 30 秒/2 分钟/3 轮；每轮时长都长于首呼延时，
+/// 循环里的「本轮余下时间」睡眠不会为负。
+fn realert_pace_params(pace: RealertPace) -> (Duration, Duration, u32) {
+    match pace {
+        // 温和：60 秒首呼，3 分钟升级，共 2 轮。
+        RealertPace::Gentle => (Duration::from_secs(60), Duration::from_secs(3 * 60), 2),
+        // 标准（默认）：30 秒首呼，2 分钟升级，共 3 轮（约 6 分钟停止）。
+        RealertPace::Standard => (Duration::from_secs(30), Duration::from_secs(2 * 60), 3),
+        // 执着：30 秒首呼，90 秒升级，共 5 轮（约 7 分半停止）。
+        RealertPace::Persistent => (Duration::from_secs(30), Duration::from_secs(90), 5),
+    }
+}
+
+/// 会议模式时长档（本次任务 5）的纯逻辑校验：只认 30/60/180 分钟，
+/// 旁路送来的界外值回到默认 1 小时（现状行为）。
+fn clamp_meeting_mins(mins: u64) -> u64 {
+    match mins {
+        30 | 60 | 180 => mins,
+        _ => MEETING_MODE_DEFAULT_MINS,
     }
 }
 
@@ -2583,6 +2646,139 @@ mod tests {
         assert_eq!(st.pending(), 1);
     }
 
+    // ---------------- 时段重要例外（本次任务 1） ----------------
+
+    #[test]
+    fn dnd_important_bypass_lets_important_alerts_through() {
+        let (st, audio_rx) = state();
+        let (start, end) = window_covering_now();
+        // 免打扰时段与夜间轻声时段同时开着并覆盖当前时刻，例外开关打开。
+        *st.settings.lock().unwrap() = Settings {
+            dnd_enabled: true,
+            dnd_start_min: start,
+            dnd_end_min: end,
+            quiet_enabled: true,
+            quiet_start_min: start,
+            quiet_end_min: end,
+            dnd_important_bypass: true,
+            ..Settings::default()
+        };
+
+        // 待确认（级别 2）：时段内照常出声念话——提示音用当档原音（不换轻音），
+        // 语音按设置音量全量念（不减半）；卡片照常弹出、照常计数。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-bypass-imp", "title_hint": "时段例外重要验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ), "例外放行的重要提醒不换轻音");
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { volume: 80, .. }
+        ), "例外放行的重要提醒语音不减半");
+        assert_eq!(st.pending(), 1, "卡片弹出行为不变：照常计数");
+        st.ack_all("test:clear-bypass-imp");
+
+        // 轻级别（已完成）仍被免打扰时段静音。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-bypass-light", "title_hint": "时段例外轻级别验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "轻级别在时段内仍静音"
+        );
+    }
+
+    #[test]
+    fn quiet_important_bypass_only_affects_important_level() {
+        // 只开夜间轻声（不开免打扰）：例外对轻声档同样生效，且只对重要级别。
+        let (st, audio_rx) = state();
+        let (start, end) = window_covering_now();
+        *st.settings.lock().unwrap() = Settings {
+            quiet_enabled: true,
+            quiet_start_min: start,
+            quiet_end_min: end,
+            dnd_important_bypass: true,
+            ..Settings::default()
+        };
+        // 待确认：不换最轻星号音、语音音量不减半。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-quiet-imp", "title_hint": "轻声例外重要验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ));
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { volume: 80, .. }
+        ));
+        st.ack_all("test:clear-quiet-imp");
+
+        // 完成通报：仍按轻声处理——最轻星号音、语音音量减半（80 → 40）。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-quiet-light", "title_hint": "轻声例外轻级别验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound {
+                level: 1,
+                file: None,
+                volume: None
+            }
+        ));
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { volume: 40, .. }
+        ));
+    }
+
+    #[test]
+    fn fullscreen_bypass_pure_logic_only_passes_important_level() {
+        // 全屏感知的重要例外（本次任务 2）：全屏判定探不准或开关没开时维持现状。
+        assert!(
+            crate::win::fullscreen_suppresses(true, true, false, 2),
+            "全屏静音开着、例外关着：全屏时一律静音（现状）"
+        );
+        assert!(
+            !crate::win::fullscreen_suppresses(false, true, false, 2),
+            "全屏静音关着：不静音"
+        );
+        // 例外开着：只压轻级别，待确认与出错放行。
+        assert!(
+            !crate::win::fullscreen_suppresses(true, true, true, 2),
+            "待确认在全屏时照常出声"
+        );
+        assert!(
+            !crate::win::fullscreen_suppresses(true, true, true, 3),
+            "出错在全屏时照常出声"
+        );
+        assert!(
+            crate::win::fullscreen_suppresses(true, true, true, 1),
+            "轻级别在全屏时仍被压住"
+        );
+        // 非全屏时无论开关怎么配都不静音。
+        assert!(!crate::win::fullscreen_suppresses(true, false, false, 2));
+        assert!(!crate::win::fullscreen_suppresses(true, false, true, 2));
+    }
+
     #[test]
     fn time_window_supports_midnight_crossing() {
         // 跨零点：22:00–07:00 覆盖深夜与凌晨，不含中午。
@@ -2631,6 +2827,38 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
         // 第 6 条起不再重复报。
+        st.handle_event(event, EventOrigin::Live);
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn rapid_repeat_threshold_follows_setting_step() {
+        let (st, audio_rx) = state();
+        // 换到 3 次档：累计第 3 次就报警，不再等第 5 次。
+        st.settings.lock().unwrap().rapid_repeat_threshold = 3;
+        let event = json!({
+            "kind": "event", "agent": "workbuddy", "event": "needs_input",
+            "session_id": "s-alarm3", "title_hint": "连响阈值验收"
+        });
+        st.handle_event(event.clone(), EventOrigin::Live);
+        let _ = audio_rx.try_recv().unwrap(); // 提示音
+        let _ = audio_rx.try_recv().unwrap(); // 语音
+        // 第 2 条重复：只累计，不出声。
+        st.handle_event(event.clone(), EventOrigin::Live);
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        // 第 3 条重复（累计第 3 次）：达到 3 次档，报警触发。
+        st.handle_event(event.clone(), EventOrigin::Live);
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Alarm { level: 2 }
+        ));
+        // 之后不再重复报。
         st.handle_event(event, EventOrigin::Live);
         assert!(matches!(
             audio_rx.try_recv(),
@@ -2869,6 +3097,74 @@ mod tests {
         assert!(voice_suppressed_by_presence(true, 10, Some(61)));
     }
 
+    // ---------------- 重要例外 / 重呼节奏 / 连响阈值 / 会议时长的纯逻辑（本次任务 1–5） ----------------
+
+    #[test]
+    fn important_bypass_only_passes_level_two_and_up() {
+        // 例外开关没开：任何级别都不放行。
+        assert!(!important_bypass_passes(false, 2));
+        assert!(!important_bypass_passes(false, 3));
+        // 例外开着：只放行重要级别（待确认/出错），轻级别照旧被压住。
+        assert!(!important_bypass_passes(true, 1));
+        assert!(important_bypass_passes(true, 2));
+        assert!(important_bypass_passes(true, 3));
+    }
+
+    #[test]
+    fn rapid_repeat_hits_exactly_at_threshold_once() {
+        // 默认 5 次档：恰好第 5 次触发，此前之后都不再报。
+        assert!(!rapid_repeat_hits(1, 5));
+        assert!(!rapid_repeat_hits(4, 5));
+        assert!(rapid_repeat_hits(5, 5));
+        assert!(!rapid_repeat_hits(6, 5), "阈值后不再重复报");
+        // 3/10 次档同理。
+        assert!(rapid_repeat_hits(3, 3));
+        assert!(rapid_repeat_hits(10, 10));
+        assert!(!rapid_repeat_hits(9, 10));
+        // 阈值探不准（0）：不触发，由保存时的档位回落兜底。
+        assert!(!rapid_repeat_hits(5, 0));
+    }
+
+    #[test]
+    fn realert_pace_params_match_spec_tiers() {
+        // 标准（默认）＝现状写死的行为：30 秒首呼、2 分钟升级、3 轮。
+        let (first, round, rounds) = realert_pace_params(RealertPace::Standard);
+        assert_eq!(first, Duration::from_secs(30));
+        assert_eq!(round, Duration::from_secs(2 * 60));
+        assert_eq!(rounds, 3);
+        // 温和：60 秒首呼、3 分钟升级、2 轮。
+        let (first, round, rounds) = realert_pace_params(RealertPace::Gentle);
+        assert_eq!(first, Duration::from_secs(60));
+        assert_eq!(round, Duration::from_secs(3 * 60));
+        assert_eq!(rounds, 2);
+        // 执着：30 秒首呼、90 秒升级、5 轮。
+        let (first, round, rounds) = realert_pace_params(RealertPace::Persistent);
+        assert_eq!(first, Duration::from_secs(30));
+        assert_eq!(round, Duration::from_secs(90));
+        assert_eq!(rounds, 5);
+        // 每档的每轮时长都长于首呼延时：重呼循环里的「本轮余下时间」睡眠不会为负。
+        for pace in [
+            RealertPace::Gentle,
+            RealertPace::Standard,
+            RealertPace::Persistent,
+        ] {
+            let (first, round, _) = realert_pace_params(pace);
+            assert!(round > first, "{pace:?} 档的每轮时长应长于首呼延时");
+        }
+    }
+
+    #[test]
+    fn meeting_mins_clamp_to_known_tiers() {
+        // 托盘菜单的 30 分钟/1 小时/2 小时三档原样保留。
+        for mins in [30u64, 60, 180] {
+            assert_eq!(clamp_meeting_mins(mins), mins);
+        }
+        // 旁路送来的界外值回到默认 1 小时（现状行为）。
+        assert_eq!(clamp_meeting_mins(0), 60);
+        assert_eq!(clamp_meeting_mins(45), 60);
+        assert_eq!(clamp_meeting_mins(300), 60);
+    }
+
     // ---------------- 语音念详情的截断 ----------------
 
     #[test]
@@ -2925,7 +3221,7 @@ mod tests {
         settings.sound_file_needs_input = Some(tier.to_string_lossy().into_owned());
         *st.settings.lock().unwrap() = settings;
 
-        st.toggle_meeting_mode();
+        st.start_meeting_mode(60);
         assert!(st.meeting_active());
         st.handle_event(
             json!({
@@ -2946,8 +3242,8 @@ mod tests {
         ));
         assert!(matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
-        // 再点一次：提前恢复，行为回到原设置（当档自定义音 + 语音照念）。
-        st.toggle_meeting_mode();
+        // 关闭会议模式：提前恢复，行为回到原设置（当档自定义音 + 语音照念）。
+        st.cancel_meeting_mode();
         assert!(!st.meeting_active());
         st.handle_event(
             json!({
@@ -2963,6 +3259,34 @@ mod tests {
         assert_eq!(file.as_deref(), Some(tier.as_path()), "恢复后用回当档自定义音");
         assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }));
         let _ = std::fs::remove_dir_all(tier.parent().unwrap());
+    }
+
+    #[test]
+    fn meeting_mode_follows_selected_duration() {
+        let (st, _audio_rx) = state();
+        // 30 分钟档：剩余应在 29–30 分钟之间（毫秒级误差忽略不计）。
+        st.start_meeting_mode(30);
+        assert!(st.meeting_active());
+        let secs = st.meeting_remaining_secs().unwrap();
+        assert!(
+            (29 * 60..=30 * 60).contains(&secs),
+            "30 分钟档剩余应在 1740–1800 秒之间，实际 {secs}"
+        );
+
+        // 开启中换时长：重新计时为 2 小时档（上一轮的到点定时对不上截止时刻自然空转）。
+        st.start_meeting_mode(180);
+        let secs = st.meeting_remaining_secs().unwrap();
+        assert!(
+            (179 * 60..=180 * 60).contains(&secs),
+            "2 小时档剩余应在 10740–10800 秒之间，实际 {secs}"
+        );
+
+        // 「关闭会议模式」：立即恢复；未开启时再点一次只是空动作。
+        st.cancel_meeting_mode();
+        assert!(!st.meeting_active());
+        assert_eq!(st.meeting_remaining_secs(), None);
+        st.cancel_meeting_mode();
+        assert!(!st.meeting_active());
     }
 
     // ---------------- 托盘角标与悬停文字（4.1） ----------------
@@ -3023,7 +3347,7 @@ mod tests {
         );
         assert_eq!(st.tray_status_text(), "AgentBell（1 条待处理）");
 
-        st.toggle_meeting_mode();
+        st.start_meeting_mode(60);
         let text = st.tray_status_text();
         assert!(text.contains("会议模式"), "{text}");
         assert!(text.contains("剩余约 60 分钟"), "{text}");
@@ -3034,7 +3358,7 @@ mod tests {
         let text = st.tray_status_text();
         assert!(text.contains("已暂停提醒"), "{text}");
         st.toggle_pause();
-        st.toggle_meeting_mode();
+        st.cancel_meeting_mode();
         assert_eq!(st.tray_status_text(), "AgentBell（1 条待处理）");
     }
 

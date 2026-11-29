@@ -105,8 +105,19 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         true,
         &[&m30, &m60, &m180, &pause, &unmute],
     )?;
-    // 会议模式（本次 1 小时）：不出语音、提示音最轻、卡片照弹，到点自动恢复（3.7）。
-    let meeting = MenuItem::with_id(app, "meeting", "会议模式（本次 1 小时）", true, None::<&str>)?;
+    // 会议模式（本次任务 5）：时长开放为 30 分钟/1 小时/2 小时三档，菜单文字带时长；
+    // 开启中点别的时长即换时长重新计时，提前结束走菜单里的「关闭会议模式」。
+    // 到点自动恢复（3.7）。
+    let meeting30 = MenuItem::with_id(app, "meeting30", "会议模式 · 本次 30 分钟", true, None::<&str>)?;
+    let meeting60 = MenuItem::with_id(app, "meeting60", "会议模式 · 本次 1 小时", true, None::<&str>)?;
+    let meeting180 = MenuItem::with_id(app, "meeting180", "会议模式 · 本次 2 小时", true, None::<&str>)?;
+    let meeting_off = MenuItem::with_id(app, "meeting_off", "关闭会议模式", true, None::<&str>)?;
+    let meeting_menu = Submenu::with_items(
+        app,
+        "会议模式",
+        true,
+        &[&meeting30, &meeting60, &meeting180, &meeting_off],
+    )?;
     let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 AgentBell", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -117,7 +128,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             &list,
             &history,
             &mute_menu,
-            &meeting,
+            &meeting_menu,
             &settings_item,
             &quit,
         ],
@@ -149,8 +160,18 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "pause" => {
                 tray_state.toggle_pause();
             }
-            "meeting" => {
-                tray_state.toggle_meeting_mode();
+            // 会议模式时长三档（本次任务 5）：按点到的时长开启/重新计时。
+            "meeting30" => {
+                tray_state.start_meeting_mode(30);
+            }
+            "meeting60" => {
+                tray_state.start_meeting_mode(60);
+            }
+            "meeting180" => {
+                tray_state.start_meeting_mode(180);
+            }
+            "meeting_off" => {
+                tray_state.cancel_meeting_mode();
             }
             "settings" => open_settings(app),
             _ => {}
@@ -484,6 +505,15 @@ pub fn is_fullscreen_rects(
         Some(m) => win == m,
         None => false,
     }
+}
+
+/// 全屏静音的判定纯逻辑（3.5 + 本次任务 2）：全屏静音开着、且确实处于全屏、
+/// 且（重要例外没开，或这条提醒是轻级别）时才把提示音与语音全部压住。
+/// 「全屏时重要提醒照常响」开着时只压轻级别（已完成/普通通报），
+/// 待确认与出错放行。重要级别的口径与免打扰/夜间轻声的时段例外
+/// （state::important_bypass_passes）同一份判定。
+pub fn fullscreen_suppresses(enabled: bool, fullscreen: bool, bypass: bool, level: u8) -> bool {
+    enabled && fullscreen && !crate::state::important_bypass_passes(bypass, level)
 }
 
 /// 键鼠空闲纯逻辑（1.3-2）：距最后一次键鼠输入过了多少秒。

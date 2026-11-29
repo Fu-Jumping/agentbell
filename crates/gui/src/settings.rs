@@ -330,6 +330,19 @@ pub enum HistoryMessageTruncate {
     TypeOnly,
 }
 
+/// 配额用量告警盯守的窗口范围（本次任务 2）：默认两个窗口都盯（现状行为），
+/// 也可以只盯其中一个——被关掉的窗口不做告警，也不参与武装状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageWindowScope {
+    /// 两个窗口都盯（默认，现状行为）。
+    All,
+    /// 只盯每周窗（Codex 快照里的 `7d` 窗）。
+    Weekly,
+    /// 只盯 5 小时窗（Codex 快照里的 `5h` 主窗）。
+    FiveHour,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -475,13 +488,24 @@ pub struct Settings {
     /// 默认关。
     pub back_to_chat_clear: bool,
     /// 配额用量告警（1.3 第 5 条）：开着时后台定时读本机 Codex 会话文件里的
-    /// 限额快照（服务端口径的真实数据，只读本机文件、不联网），额度首次跌破
-    /// 20% 与首次跌破 10% 时各弹一条「用量告警」通报卡，附重置倒计时。
-    /// 同一窗口期每档只报一次，窗口重置后重新武装。默认关。
+    /// 限额快照（服务端口径的真实数据，只读本机文件、不联网），额度剩余首次跌破
+    /// 两档告警阈值（`usage_tier1`/`usage_tier2`，可在设置页自定）时各弹一条
+    /// 「用量告警」通报卡，附重置倒计时。同一窗口期每档只报一次，窗口重置后
+    /// 重新武装。默认关。
     pub usage_alert: bool,
     /// 配额用量的检查间隔档（1.3 第 5 条）：固定档 5/15/30 分钟，界外的值在
     /// 保存时回到默认 5。快照只在 Codex 工作时更新，检查得再密也不会更准。
     pub usage_poll_mins: u32,
+    /// 配额用量告警的第一档阈值（本次任务 1）：剩余跌破这一档时先弹一张卡。
+    /// 允许 5–50 的整数，界外的值在保存时回落默认 20（现状写死的阈值）。
+    pub usage_tier1: u32,
+    /// 配额用量告警的第二档阈值（本次任务 1）：必须低于第一档；界外或与第一档
+    /// 冲突时回落默认 10（现状写死的阈值），极端组合整对回落默认 20/10，
+    /// 见 [`clamp_usage_tiers`]。
+    pub usage_tier2: u32,
+    /// 配额用量告警盯守的窗口范围（本次任务 2）：都盯（默认，现状）/只盯每周窗/
+    /// 只盯 5 小时窗。被关掉的窗口不做告警，也不参与武装状态。
+    pub usage_scope: UsageWindowScope,
     /// 自动识别终端窗口（1.3 组 1 第 4 条）：点击卡片时自动在本机找出
     /// 「发起会话的终端窗口」（按标题里的项目路径/文件夹名与已知终端进程
     /// 排候选）切到前台，找不到候选再退到打开项目目录。关掉则回到
@@ -590,9 +614,13 @@ impl Default for Settings {
             small_task_skip: false,
             small_task_threshold_secs: 20,
             back_to_chat_clear: false,
-            // 配额用量告警默认关（用户显式打开）；检查档取报告口径的默认 5 分钟。
+            // 配额用量告警默认关（用户显式打开）；检查档取报告口径的默认 5 分钟；
+            // 两档阈值默认 20/10（现状写死的值，行为不变）；窗口默认都盯（现状）。
             usage_alert: false,
             usage_poll_mins: 5,
+            usage_tier1: 20,
+            usage_tier2: 10,
+            usage_scope: UsageWindowScope::All,
             // 自动识别终端窗口默认开：识别是「打开窗口」档的默认增强，
             // 认不准时会按现有规则退到目录，不会比现状更糟。
             auto_detect_terminal: true,
@@ -771,6 +799,28 @@ fn clamp_usage_poll_mins(mins: u32) -> u32 {
     }
 }
 
+/// 「配额用量告警」的两档阈值（本次任务 1）：各认 5–50 的整数，
+/// 第二档必须低于第一档。界外的值各自回落默认（20/10，现状写死的阈值）；
+/// 第二档回落 10 之后若仍压不住「低于第一档」（第一档被填成 5–10 的极端值），
+/// 整对一起回到默认 20/10，保证「5 ≤ 第二档 < 第一档 ≤ 50」永远成立。
+/// 返回 (第一档, 第二档)。
+fn clamp_usage_tiers(tier1: u32, tier2: u32) -> (u32, u32) {
+    let tier1 = if (5..=50).contains(&tier1) {
+        tier1
+    } else {
+        20
+    };
+    let tier2 = if (5..=50).contains(&tier2) && tier2 < tier1 {
+        tier2
+    } else {
+        10
+    };
+    if tier2 >= tier1 {
+        return (20, 10);
+    }
+    (tier1, tier2)
+}
+
 /// 「连响报警」的阈值档只认这几档（本次任务 4）：3/5/10 次。
 /// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 5 次
 /// （与原有写死的阈值一致）。
@@ -837,6 +887,9 @@ pub fn save_settings(
     next.mask_timeout_mins = clamp_mask_timeout_mins(next.mask_timeout_mins);
     next.small_task_threshold_secs = clamp_small_task_threshold_secs(next.small_task_threshold_secs);
     next.usage_poll_mins = clamp_usage_poll_mins(next.usage_poll_mins);
+    let (usage_tier1, usage_tier2) = clamp_usage_tiers(next.usage_tier1, next.usage_tier2);
+    next.usage_tier1 = usage_tier1;
+    next.usage_tier2 = usage_tier2;
     next.rapid_repeat_threshold = clamp_rapid_repeat_threshold(next.rapid_repeat_threshold);
     next.bar_linger_secs = clamp_bar_linger_secs(next.bar_linger_secs);
     next.history_keep_days = clamp_history_keep_days(next.history_keep_days);
@@ -1600,6 +1653,93 @@ mod tests {
         assert_eq!(clamp_usage_poll_mins(0), 5, "界外的值回到默认 5 分钟");
         assert_eq!(clamp_usage_poll_mins(1), 5);
         assert_eq!(clamp_usage_poll_mins(60), 5);
+    }
+
+    /// 两档阈值与盯守窗口（本次任务 1/2）：默认 20/10、都盯，全部与改动前的
+    /// 现状行为一致；旧版设置文件缺字段时同样各取默认。
+    #[test]
+    fn usage_tiers_and_scope_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert_eq!(settings.usage_tier1, 20, "第一档阈值默认 20%");
+        assert_eq!(settings.usage_tier2, 10, "第二档阈值默认 10%");
+        assert_eq!(
+            settings.usage_scope,
+            UsageWindowScope::All,
+            "盯守窗口默认都盯（现状行为）"
+        );
+
+        // 旧版设置文件缺这三个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_center", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert_eq!(settings.usage_tier1, 20);
+        assert_eq!(settings.usage_tier2, 10);
+        assert_eq!(settings.usage_scope, UsageWindowScope::All);
+    }
+
+    #[test]
+    fn usage_tiers_and_scope_roundtrip() {
+        let mut settings = Settings::default();
+        settings.usage_tier1 = 30;
+        settings.usage_tier2 = 15;
+        settings.usage_scope = UsageWindowScope::Weekly;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.usage_tier1, 30);
+        assert_eq!(parsed.usage_tier2, 15);
+        assert_eq!(parsed.usage_scope, UsageWindowScope::Weekly);
+        assert!(
+            raw.contains("usage_tier1")
+                && raw.contains("usage_tier2")
+                && raw.contains("usage_scope")
+        );
+
+        let mut settings = Settings::default();
+        settings.usage_scope = UsageWindowScope::FiveHour;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.usage_scope, UsageWindowScope::FiveHour);
+    }
+
+    /// 阈值校验与回落（本次任务 1）：合法档原样保留；任一档界外各自回落默认
+    /// 20/10；第二档不低于第一档的冲突组合也按同一套口径回落，
+    /// 「第二档 < 第一档」在任何输入下都成立。
+    #[test]
+    fn usage_tiers_clamp_keeps_second_below_first() {
+        // 默认档原样保留。
+        assert_eq!(clamp_usage_tiers(20, 10), (20, 10));
+        // 合法自定档原样保留（含贴边的 6/5 与 50/49）。
+        assert_eq!(clamp_usage_tiers(30, 15), (30, 15));
+        assert_eq!(clamp_usage_tiers(50, 49), (50, 49));
+        assert_eq!(clamp_usage_tiers(6, 5), (6, 5));
+        assert_eq!(clamp_usage_tiers(11, 10), (11, 10));
+        // 第一档界外回落默认 20；第二档合法且低于 20 时保留。
+        assert_eq!(clamp_usage_tiers(4, 15), (20, 15));
+        assert_eq!(clamp_usage_tiers(51, 18), (20, 18));
+        assert_eq!(clamp_usage_tiers(0, 0), (20, 10));
+        assert_eq!(clamp_usage_tiers(100, 100), (20, 10));
+        // 第二档界外（或与第一档持平/更高）回落默认 10。
+        assert_eq!(clamp_usage_tiers(30, 51), (30, 10));
+        assert_eq!(clamp_usage_tiers(30, 30), (30, 10));
+        assert_eq!(clamp_usage_tiers(12, 99), (12, 10));
+        assert_eq!(clamp_usage_tiers(50, 50), (50, 10));
+        // 极端组合：第一档 5–10 时第二档的默认 10 压不住「低于第一档」，
+        // 整对一起回落默认 20/10。
+        assert_eq!(clamp_usage_tiers(8, 99), (20, 10));
+        assert_eq!(clamp_usage_tiers(5, 4), (20, 10));
+        assert_eq!(clamp_usage_tiers(10, 10), (20, 10));
+    }
+
+    /// 手改设置文件写进不认识的盯守档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底（都盯）。
+    #[test]
+    fn unknown_usage_scope_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "usage_scope": "only_daily" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().usage_scope, UsageWindowScope::All);
     }
 
     // ---------------- 自动识别终端窗口（1.3 组 1 第 4 条） ----------------

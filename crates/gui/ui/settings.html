@@ -537,7 +537,23 @@
         <button type="button" role="radio" data-v="30">30 分钟</button>
       </div>
     </div>
-    <p class="hint">Codex 的额度用到只剩两成、一成时各弹一张「用量告警」卡，附重置倒计时。数据取自 Codex 写在本机的会话记录（Codex 自己从服务端拿到的额度快照），全程不联网；Claude 暂无本机可用的额度数据，暂不覆盖。同一额度窗口每档只报一次，额度重置后重新生效。</p>
+    <p class="hint">Codex 的额度剩余跌破两档告警阈值时各弹一张「用量告警」卡，附重置倒计时。数据取自 Codex 写在本机的会话记录（Codex 自己从服务端拿到的额度快照），全程不联网；Claude 暂无本机可用的额度数据，暂不覆盖。同一额度窗口每档只报一次，额度重置后重新生效。</p>
+    <div class="row sub" id="usageTiersRow">
+      <span>告警阈值</span>
+      <span class="dim">第一档</span>
+      <select id="usageTier1Sel" aria-label="第一档告警阈值"></select>
+      <span class="dim">第二档</span>
+      <select id="usageTier2Sel" aria-label="第二档告警阈值"></select>
+    </div>
+    <div class="row sub" id="usageScopeRow">
+      <span>盯哪些窗口</span>
+      <div class="seg" id="usageScopeSeg" role="radiogroup" aria-label="配额告警盯守的额度窗口">
+        <button type="button" role="radio" data-v="all">都盯</button>
+        <button type="button" role="radio" data-v="weekly">只盯每周窗</button>
+        <button type="button" role="radio" data-v="five_hour">只盯 5 小时窗</button>
+      </div>
+    </div>
+    <p class="hint">两档阈值都是额度剩余的百分比，各允许 5–50 的整数，第二档必须低于第一档：跌破第一档先弹一张，跌破第二档再弹一张，默认 20% 与 10%。盯哪些窗口可只盯其中一个，关掉的窗口不做告警也不参与提醒状态。</p>
     <div id="agentScopeBox"></div>
     <p class="hint" id="agentScopeHint" hidden>关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
     <div class="row">
@@ -850,6 +866,38 @@
     document.getElementById("windowRow").classList.toggle("off", settings.replay_mode !== "normal");
   }
 
+  // 配额告警的两档阈值（本次任务 1）：各档允许 5–50 的整数，第二档必须低于
+  // 第一档。与后台 save_settings 同一套校验口径：任一档界外或第二档压不住
+  // 「低于第一档」时按同一套回落，保证界面、内存与磁盘三处始终一致。
+  function clampUsageTiers(tier1, tier2) {
+    const t1 = (tier1 >= 5 && tier1 <= 50) ? tier1 : 20;
+    const t2 = (tier2 >= 5 && tier2 <= 50 && tier2 < t1) ? tier2 : 10;
+    if (t2 >= t1) return [20, 10];
+    return [t1, t2];
+  }
+
+  // 往阈值下拉里填选项：从 top 一路降到 bottom，每项「剩 N%」。
+  function fillUsageTierSelect(sel, top, bottom, selected) {
+    sel.innerHTML = "";
+    for (let v = top; v >= bottom; v--) {
+      const opt = document.createElement("option");
+      opt.value = String(v);
+      opt.textContent = "剩 " + v + "%";
+      if (v === selected) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  // 重画两档阈值：先按校验口径把设置值正一遍（手改设置文件送来怪值也能显示
+  // 成合法档），第二档下拉只列比第一档低的档，换第一档后放不下的档自动贴住。
+  function paintUsageTiers() {
+    const [t1, t2] = clampUsageTiers(settings.usage_tier1, settings.usage_tier2);
+    settings.usage_tier1 = t1;
+    settings.usage_tier2 = t2;
+    fillUsageTierSelect(document.getElementById("usageTier1Sel"), 50, 5, t1);
+    fillUsageTierSelect(document.getElementById("usageTier2Sel"), t1 - 1, 5, t2);
+  }
+
   function paintTimesOff() {
     document.getElementById("dndTimes").classList.toggle("off", !settings.dnd_enabled);
     document.getElementById("dndHideToggle").classList.toggle("off", !settings.dnd_enabled);
@@ -866,6 +914,9 @@
     document.getElementById("smallTaskRow").classList.toggle("off", !settings.small_task_skip);
     // 检查间隔只对「配额用量告警」生效：开关关着就整行变灰。
     document.getElementById("usagePollRow").classList.toggle("off", !settings.usage_alert);
+    // 告警阈值与盯守窗口同样只对「配额用量告警」生效：开关关着整行变灰。
+    document.getElementById("usageTiersRow").classList.toggle("off", !settings.usage_alert);
+    document.getElementById("usageScopeRow").classList.toggle("off", !settings.usage_alert);
     // 重呼节奏只对「无人回应时再喊一声」生效：开关关着就整行变灰。
     document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
     // 胶囊位置只对「悬浮胶囊」生效：开关关着就整行变灰。
@@ -960,6 +1011,8 @@
     paintSeg(document.getElementById("rapidRepeatSeg"), settings.rapid_repeat_threshold);
     paintSeg(document.getElementById("smallTaskSeg"), settings.small_task_threshold_secs);
     paintSeg(document.getElementById("usagePollSeg"), settings.usage_poll_mins);
+    paintSeg(document.getElementById("usageScopeSeg"), settings.usage_scope);
+    paintUsageTiers();
     paintSeg(document.getElementById("realertPaceSeg"), settings.realert_pace);
     paintSeg(document.getElementById("barLingerSeg"), settings.bar_linger_secs);
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
@@ -1329,6 +1382,30 @@
   bindSeg(document.getElementById("usagePollSeg"), {
     current: () => settings.usage_poll_mins,
     set: (v) => { settings.usage_poll_mins = Number(v); }
+  });
+  // 盯哪些窗口（本次任务 2）：换档后下一轮扫描按新范围过滤，
+  // 被关掉的窗口不再报告警、不再累积提醒状态。
+  bindSeg(document.getElementById("usageScopeSeg"), {
+    current: () => settings.usage_scope,
+    set: (v) => { settings.usage_scope = v; }
+  });
+  // 两档告警阈值（本次任务 1）：换第一档后第二档放不下的贴到第一档减一
+  // （第一档选到 5 这种第二档无处可放的极端值，与后台同一套回落回默认档）。
+  document.getElementById("usageTier1Sel").addEventListener("change", (e) => {
+    if (!settings) return;
+    const t1 = Number(e.target.value);
+    if (settings.usage_tier2 >= t1) {
+      settings.usage_tier2 = (t1 - 1 >= 5) ? t1 - 1 : 10;
+    }
+    settings.usage_tier1 = t1;
+    paintUsageTiers();
+    save();
+  });
+  document.getElementById("usageTier2Sel").addEventListener("change", (e) => {
+    if (!settings) return;
+    settings.usage_tier2 = Number(e.target.value);
+    paintUsageTiers();
+    save();
   });
   // 横条停留（形态细节 1）：细横条弹出后停留几秒滑走，下一次展示生效。
   bindSeg(document.getElementById("barLingerSeg"), {

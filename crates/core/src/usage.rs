@@ -25,19 +25,21 @@ use std::path::{Path, PathBuf};
 /// 提醒事件里的新类型名：配额用量告警（普通级别通报）。
 pub const EVENT_USAGE: &str = "usage";
 
-/// 告警档位：额度剩余首次跌破 20%，或首次跌破 10%。
+/// 告警档位：额度剩余首次跌破第一档阈值，或首次跌破第二档阈值。
+/// 两档阈值可在设置页自定（各 5–50 的整数，第二档必须低于第一档），
+/// 档位本身只有先后之分：第一档先报，第二档更晚、更急。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuotaTier {
-    Twenty,
-    Ten,
+    First,
+    Second,
 }
 
 impl QuotaTier {
-    /// 卡片标题里的档位描述。
-    pub fn threshold_label(self) -> &'static str {
+    /// 卡片标题里的档位描述（带上各自当次的阈值）。
+    pub fn threshold_label(self, tier1: u32, tier2: u32) -> String {
         match self {
-            Self::Twenty => "不足 20%",
-            Self::Ten => "不足 10%",
+            Self::First => format!("不足 {tier1}%"),
+            Self::Second => format!("不足 {tier2}%"),
         }
     }
 }
@@ -66,16 +68,16 @@ pub struct QuotaSnapshot {
     pub observed_at: String,
 }
 
-/// 一个窗口的告警武装状态：本窗口期内 20%/10% 两档是否已经报过。
+/// 一个窗口的告警武装状态：本窗口期内两档（第一档/第二档）是否已经报过。
 /// 窗口重置（resets_at 变化）后自动重新武装。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowAlertState {
     /// 上次评估时看到的窗口重置时刻；与最新快照不同即视为新窗口。
     pub last_resets_at: i64,
-    /// 剩余跌破 20% 的提醒已发过。
-    pub fired_20: bool,
-    /// 剩余跌破 10% 的提醒已发过。
-    pub fired_10: bool,
+    /// 剩余跌破第一档的提醒已发过。
+    pub fired_1: bool,
+    /// 剩余跌破第二档的提醒已发过。
+    pub fired_2: bool,
 }
 
 /// 窗口剩余额度百分比（0–100）：100 减去已用并收边；
@@ -89,35 +91,38 @@ pub fn remaining_percent(window: &QuotaWindow, now_unix: i64) -> u32 {
 }
 
 /// 评估一个窗口的告警触发。同一窗口期内每档只报一次：
-/// - 剩余 ≥ 20%：不触发；
-/// - 20% > 剩余 ≥ 10%：首次报「不足 20%」档；
-/// - 剩余 < 10%：首次报「不足 10%」档（若此前 20% 档还没报过就一并视为已报，
-///   避免一次大跌先报 20% 再紧跟着报 10% 连弹两条）；
+/// - 剩余 ≥ 第一档：不触发；
+/// - 第二档 ≤ 剩余 < 第一档：首次报第一档；
+/// - 剩余 < 第二档：首次报第二档（若此前第一档还没报过就一并视为已报，
+///   避免一次大跌先报第一档再紧跟着报第二档连弹两条）；
 /// - 快照的重置时刻与上次不同（窗口已轮换）→ 两档全部重新武装。
+/// 两档阈值由调用方传入（设置页已校验第二档低于第一档，这里按约定取用）。
 pub fn evaluate_window(
     state: &mut WindowAlertState,
     remaining: u32,
     resets_at: i64,
+    tier1: u32,
+    tier2: u32,
 ) -> Option<QuotaTier> {
     if state.last_resets_at != resets_at {
         state.last_resets_at = resets_at;
-        state.fired_20 = false;
-        state.fired_10 = false;
+        state.fired_1 = false;
+        state.fired_2 = false;
     }
-    if remaining >= 20 {
+    if remaining >= tier1 {
         return None;
     }
-    if remaining >= 10 {
-        if !state.fired_20 {
-            state.fired_20 = true;
-            return Some(QuotaTier::Twenty);
+    if remaining >= tier2 {
+        if !state.fired_1 {
+            state.fired_1 = true;
+            return Some(QuotaTier::First);
         }
         return None;
     }
-    if !state.fired_10 {
-        state.fired_10 = true;
-        state.fired_20 = true;
-        return Some(QuotaTier::Ten);
+    if !state.fired_2 {
+        state.fired_2 = true;
+        state.fired_1 = true;
+        return Some(QuotaTier::Second);
     }
     None
 }
@@ -185,9 +190,11 @@ pub fn quota_alert_text(
     tier: QuotaTier,
     remaining: u32,
     now_unix: i64,
+    tier1: u32,
+    tier2: u32,
 ) -> (String, String) {
     let title = format!("{agent_display} {}", window_display_name(window.window_minutes));
-    let title = format!("{title}{}", tier.threshold_label());
+    let title = format!("{title}{}", tier.threshold_label(tier1, tier2));
     let mut message = format!(
         "{}剩余约 {}%",
         window_display_name(window.window_minutes),
@@ -215,8 +222,18 @@ pub fn quota_event_payload(
     tier: QuotaTier,
     remaining: u32,
     now_unix: i64,
+    tier1: u32,
+    tier2: u32,
 ) -> Value {
-    let (title, message) = quota_alert_text(crate::event::agent_display_name(agent), window, tier, remaining, now_unix);
+    let (title, message) = quota_alert_text(
+        crate::event::agent_display_name(agent),
+        window,
+        tier,
+        remaining,
+        now_unix,
+        tier1,
+        tier2,
+    );
     serde_json::json!({
         "v": crate::event::PROTOCOL_VERSION,
         "kind": "event",
@@ -566,8 +583,8 @@ mod tests {
     fn fresh_state() -> WindowAlertState {
         WindowAlertState {
             last_resets_at: 0,
-            fired_20: false,
-            fired_10: false,
+            fired_1: false,
+            fired_2: false,
         }
     }
 
@@ -576,23 +593,36 @@ mod tests {
         let resets = NOW + 3600;
         let mut state = fresh_state();
         // 满额不触发。
-        assert_eq!(evaluate_window(&mut state, 95, resets), None);
-        // 首次跌破 20% 报 20 档；同窗口再报不了第二次。
-        assert_eq!(evaluate_window(&mut state, 19, resets), Some(QuotaTier::Twenty));
-        assert_eq!(evaluate_window(&mut state, 18, resets), None);
-        // 继续跌破 10% 报 10 档，同样只报一次。
-        assert_eq!(evaluate_window(&mut state, 9, resets), Some(QuotaTier::Ten));
-        assert_eq!(evaluate_window(&mut state, 3, resets), None);
+        assert_eq!(evaluate_window(&mut state, 95, resets, 20, 10), None);
+        // 首次跌破 20% 报第一档；同窗口再报不了第二次。
+        assert_eq!(evaluate_window(&mut state, 19, resets, 20, 10), Some(QuotaTier::First));
+        assert_eq!(evaluate_window(&mut state, 18, resets, 20, 10), None);
+        // 继续跌破 10% 报第二档，同样只报一次。
+        assert_eq!(evaluate_window(&mut state, 9, resets, 20, 10), Some(QuotaTier::Second));
+        assert_eq!(evaluate_window(&mut state, 3, resets, 20, 10), None);
+    }
+
+    #[test]
+    fn custom_thresholds_fire_at_their_own_values() {
+        let resets = NOW + 3600;
+        let mut state = fresh_state();
+        // 自定两档 30/15：剩余 28% 就该报第一档（默认 20 档时不会报）。
+        assert_eq!(evaluate_window(&mut state, 28, resets, 30, 15), Some(QuotaTier::First));
+        // 两档之间只报一次。
+        assert_eq!(evaluate_window(&mut state, 20, resets, 30, 15), None);
+        // 跌破第二档 15% 报第二档。
+        assert_eq!(evaluate_window(&mut state, 14, resets, 30, 15), Some(QuotaTier::Second));
+        assert_eq!(evaluate_window(&mut state, 5, resets, 30, 15), None);
     }
 
     #[test]
     fn one_shot_drop_fires_only_lower_tier() {
         let resets = NOW + 3600;
         let mut state = fresh_state();
-        // 一次从 30% 掉到 5%：直接报更低的 10% 档，20% 档一并视为已报，不连弹两条。
-        assert_eq!(evaluate_window(&mut state, 5, resets), Some(QuotaTier::Ten));
-        assert!(state.fired_20 && state.fired_10);
-        assert_eq!(evaluate_window(&mut state, 4, resets), None);
+        // 一次从 30% 掉到 5%：直接报更低的第二档，第一档一并视为已报，不连弹两条。
+        assert_eq!(evaluate_window(&mut state, 5, resets, 20, 10), Some(QuotaTier::Second));
+        assert!(state.fired_1 && state.fired_2);
+        assert_eq!(evaluate_window(&mut state, 4, resets, 20, 10), None);
     }
 
     #[test]
@@ -600,28 +630,45 @@ mod tests {
         let old_resets = NOW + 3600;
         let new_resets = NOW + 7 * 24 * 3600;
         let mut state = fresh_state();
-        assert_eq!(evaluate_window(&mut state, 15, old_resets), Some(QuotaTier::Twenty));
-        assert_eq!(evaluate_window(&mut state, 15, old_resets), None, "同窗口不重复报");
+        assert_eq!(evaluate_window(&mut state, 15, old_resets, 20, 10), Some(QuotaTier::First));
+        assert_eq!(evaluate_window(&mut state, 15, old_resets, 20, 10), None, "同窗口不重复报");
         // 窗口重置（重置时刻变了）→ 重新武装；新窗口额度再次跌破 20% 照常报。
-        assert_eq!(evaluate_window(&mut state, 12, new_resets), Some(QuotaTier::Twenty));
-        assert_eq!(evaluate_window(&mut state, 12, new_resets), None);
+        assert_eq!(evaluate_window(&mut state, 12, new_resets, 20, 10), Some(QuotaTier::First));
+        assert_eq!(evaluate_window(&mut state, 12, new_resets, 20, 10), None);
         // 过期窗口按满额处理：不触发。
         assert_eq!(evaluate_window(&mut state, remaining_percent(&QuotaWindow {
             label: "5h",
             window_minutes: 300,
             used_percent: 99.0,
             resets_at: new_resets,
-        }, NOW + 8 * 24 * 3600), new_resets), None);
+        }, NOW + 8 * 24 * 3600), new_resets, 20, 10), None);
+    }
+
+    #[test]
+    fn window_reset_rearms_with_custom_thresholds_too() {
+        let old_resets = NOW + 3600;
+        let new_resets = NOW + 7 * 24 * 3600;
+        let mut state = fresh_state();
+        // 自定档 35/18：老窗口两档都报过后，窗口重置要全部重新武装，
+        // 新窗口从两档之间再跌一次，第一档、第二档都还能照常报。
+        assert_eq!(evaluate_window(&mut state, 30, old_resets, 35, 18), Some(QuotaTier::First));
+        assert_eq!(evaluate_window(&mut state, 16, old_resets, 35, 18), Some(QuotaTier::Second));
+        assert!(state.fired_1 && state.fired_2);
+        // 重置后重新武装：先报第一档、再报第二档，各一次。
+        assert_eq!(evaluate_window(&mut state, 30, new_resets, 35, 18), Some(QuotaTier::First));
+        assert_eq!(evaluate_window(&mut state, 30, new_resets, 35, 18), None, "第一档已报过");
+        assert_eq!(evaluate_window(&mut state, 17, new_resets, 35, 18), Some(QuotaTier::Second));
+        assert_eq!(evaluate_window(&mut state, 16, new_resets, 35, 18), None, "第二档已报过");
     }
 
     #[test]
     fn rebound_above_threshold_does_not_refire() {
         let resets = NOW + 3600;
         let mut state = fresh_state();
-        assert_eq!(evaluate_window(&mut state, 15, resets), Some(QuotaTier::Twenty));
+        assert_eq!(evaluate_window(&mut state, 15, resets, 20, 10), Some(QuotaTier::First));
         // 剩余回升越过阈值（理论情形）后再次跌破：同窗口期内不再报。
-        assert_eq!(evaluate_window(&mut state, 60, resets), None);
-        assert_eq!(evaluate_window(&mut state, 15, resets), None);
+        assert_eq!(evaluate_window(&mut state, 60, resets, 20, 10), None);
+        assert_eq!(evaluate_window(&mut state, 15, resets, 20, 10), None);
     }
 
     // ---------------- 重置倒计时档位（报告注 1 口径） ----------------
@@ -672,13 +719,18 @@ mod tests {
             used_percent: 93.0,
             resets_at: NOW + 48 * 3600,
         };
-        let (title, message) = quota_alert_text("Codex", &window, QuotaTier::Twenty, 7, NOW);
+        let (title, message) = quota_alert_text("Codex", &window, QuotaTier::First, 7, NOW, 20, 10);
         assert_eq!(title, "Codex 每周额度不足 20%");
         assert!(message.contains("剩余约 7%"), "{message}");
         assert!(message.contains("约 48 小时后重置"), "{message}");
         assert!(message.contains("数据取自 Codex"), "{message}");
-        let (title, _) = quota_alert_text("Codex", &window, QuotaTier::Ten, 7, NOW);
+        let (title, _) = quota_alert_text("Codex", &window, QuotaTier::Second, 7, NOW, 20, 10);
         assert_eq!(title, "Codex 每周额度不足 10%");
+        // 自定两档：标题里的阈值跟着当次的设置走。
+        let (title, _) = quota_alert_text("Codex", &window, QuotaTier::First, 7, NOW, 30, 15);
+        assert_eq!(title, "Codex 每周额度不足 30%");
+        let (title, _) = quota_alert_text("Codex", &window, QuotaTier::Second, 7, NOW, 30, 15);
+        assert_eq!(title, "Codex 每周额度不足 15%");
     }
 
     #[test]
@@ -689,7 +741,7 @@ mod tests {
             used_percent: 85.0,
             resets_at: NOW + 3600,
         };
-        let payload = quota_event_payload("codex", &window, QuotaTier::Twenty, 15, NOW);
+        let payload = quota_event_payload("codex", &window, QuotaTier::First, 15, NOW, 20, 10);
         assert_eq!(payload["event"], "usage");
         assert_eq!(payload["agent"], "codex");
         assert_eq!(payload["source"], "agentbell");
@@ -715,8 +767,8 @@ mod tests {
             state_key("codex", "7d"),
             WindowAlertState {
                 last_resets_at: 123,
-                fired_20: true,
-                fired_10: false,
+                fired_1: true,
+                fired_2: false,
             },
         );
         save_quota_states(&path, &states);

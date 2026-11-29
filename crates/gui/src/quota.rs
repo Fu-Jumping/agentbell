@@ -1,16 +1,30 @@
 //! 配额用量告警（1.3 第 5 条）：后台定时读本机 Codex 会话文件里的限额快照，
-//! 额度首次跌破 20% 与首次跌破 10% 时各发一条「用量告警」提醒（普通级别）。
-//! 数据源与判定逻辑都在 core::usage，这里只负责轮询与接线。
+//! 额度剩余首次跌破两档告警阈值（可在设置页自定，默认 20% 与 10%）时各发一条
+//! 「用量告警」提醒（普通级别）。数据源与判定逻辑都在 core::usage，
+//! 这里只负责轮询、按设置的盯守范围过滤窗口与接线。
 //!
 //! 扫描只读本机文件、不联网；同一窗口期每档只报一次（武装状态落盘，
-//! 重启不重报），窗口重置后自动重新武装。开关默认关，由设置页打开。
+//! 重启不重报），窗口重置后自动重新武装。开关默认关，由设置页打开；
+//! 「盯哪些窗口」默认两个窗口都盯（现状行为），关掉的窗口不做告警
+//! 也不参与武装状态。
 
 use agentbell_core::usage;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::settings::UsageWindowScope;
 use crate::state::{AppState, EventOrigin};
+
+/// 「盯哪些窗口」的过滤口径：都盯（默认，现状）/只盯每周窗/只盯 5 小时窗。
+/// 窗口短名与 core 扫描口径一致：`7d`＝每周窗、`5h`＝5 小时主窗。
+fn usage_window_in_scope(scope: UsageWindowScope, label: &str) -> bool {
+    match scope {
+        UsageWindowScope::All => true,
+        UsageWindowScope::Weekly => label == "7d",
+        UsageWindowScope::FiveHour => label == "5h",
+    }
+}
 
 /// 轮询循环：按设置的间隔档（5/15/30 分钟）扫描一次。启动后先扫一轮，
 /// 这样刚打开开关的下一轮扫描前就能看到当前额度；扫描失败静默，下一轮重试。
@@ -42,8 +56,9 @@ pub fn poll_quota_once(state: &AppState) {
 }
 
 /// 一轮扫描的完整流程（目录与落盘位置可注入，便于自动检查）：
-/// 开关关着或扫不到有效快照就整轮不动；扫到了逐窗口评估，命中的窗口各发
-/// 一条事件（走标准入账链路：弹卡、留底、角标计数、发声全照常），
+/// 开关关着或扫不到有效快照就整轮不动；扫到了按设置的盯守范围过滤窗口
+/// （被关掉的窗口不评估、也不进武装状态表），剩下的逐窗口用当前两档阈值评估，
+/// 命中的窗口各发一条事件（走标准入账链路：弹卡、留底、角标计数、发声全照常），
 /// 只要发过至少一条就把武装状态写回磁盘。
 /// 返回发出的载荷列表（测试用来看「发了什么」）。
 pub fn poll_quota_from(
@@ -52,9 +67,9 @@ pub fn poll_quota_from(
     states_path: &Path,
     now_unix: i64,
 ) -> Vec<serde_json::Value> {
-    let enabled = {
+    let (enabled, tier1, tier2, scope) = {
         let s = state.settings.lock().unwrap();
-        s.usage_alert
+        (s.usage_alert, s.usage_tier1, s.usage_tier2, s.usage_scope)
     };
     if !enabled {
         return Vec::new();
@@ -66,12 +81,19 @@ pub fn poll_quota_from(
     {
         let mut states = state.quota_alerts.lock().unwrap();
         for window in &snapshot.windows {
+            // 盯守范围外的窗口直接跳过：不评估告警，也不往武装状态表里建条目，
+            // 之后把范围放开时是干净的重新武装。
+            if !usage_window_in_scope(scope, window.label) {
+                continue;
+            }
             let remaining = usage::remaining_percent(window, now_unix);
             let key = usage::state_key(snapshot.agent, window.label);
             let Some(tier) = usage::evaluate_window(
                 states.entry(key).or_default(),
                 remaining,
                 window.resets_at,
+                tier1,
+                tier2,
             ) else {
                 continue;
             };
@@ -81,6 +103,8 @@ pub fn poll_quota_from(
                 tier,
                 remaining,
                 now_unix,
+                tier1,
+                tier2,
             ));
         }
     }
@@ -128,6 +152,75 @@ mod tests {
         state
     }
 
+    #[test]
+    fn poll_uses_custom_thresholds_from_settings() {
+        let dir = std::env::temp_dir().join(format!("agentbell-quota-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sessions = dir.join("sessions");
+        let states_path = dir.join("quota-state.json");
+        let state = fixture(&dir);
+        // 自定两档 30/15：每周窗已用 75%（剩 25%）就该报第一档——
+        // 默认 20 档下这个剩余不会报。
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.usage_tier1 = 30;
+            settings.usage_tier2 = 15;
+        }
+        write_snapshot(&sessions, 0.0, 75.0, NOW + 48 * 3600);
+        let fired = poll_quota_from(&state, &sessions, &states_path, NOW);
+        assert_eq!(fired.len(), 1, "自定 30 档下剩余 25% 应报第一档，实际 {fired:?}");
+        let title = fired[0]["title_hint"].as_str().unwrap();
+        assert!(title.contains("不足 30%"), "{title}");
+        assert!(fired[0]["message"].as_str().unwrap().contains("剩余约 25%"));
+        assert!(fired[0]["message"].as_str().unwrap().contains("约 48 小时后重置"));
+
+        // 继续跌破第二档 15%：报第二档，标题跟自定阈值走。
+        write_snapshot(&sessions, 0.0, 88.0, NOW + 48 * 3600);
+        let fired2 = poll_quota_from(&state, &sessions, &states_path, NOW);
+        assert_eq!(fired2.len(), 1, "剩余 12% 应报第二档，实际 {fired2:?}");
+        let title2 = fired2[0]["title_hint"].as_str().unwrap();
+        assert!(title2.contains("不足 15%"), "{title2}");
+        // 两档状态都已落盘。
+        let saved = usage::load_quota_states(&states_path);
+        let weekly = saved.get("codex|7d").unwrap();
+        assert!(weekly.fired_1 && weekly.fired_2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_respects_window_scope_filter() {
+        let dir = std::env::temp_dir().join(format!("agentbell-quota-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sessions = dir.join("sessions");
+        let states_path = dir.join("quota-state.json");
+        let state = fixture(&dir);
+        // 只盯每周窗：两个窗口都只剩低额度，只应发每周窗一条，主窗被关掉。
+        use crate::settings::UsageWindowScope;
+        state.settings.lock().unwrap().usage_scope = UsageWindowScope::Weekly;
+        write_snapshot(&sessions, 88.0, 88.0, NOW + 3600);
+        let fired = poll_quota_from(&state, &sessions, &states_path, NOW);
+        assert_eq!(fired.len(), 1, "只盯每周窗应只发一条，实际 {fired:?}");
+        assert_eq!(fired[0]["session_id"], "adhoc-quota-codex-7d");
+        // 被关掉的主窗不参与武装状态：状态表里没有它的条目。
+        assert!(
+            !state.quota_alerts.lock().unwrap().contains_key("codex|5h"),
+            "被关掉的窗口不该有武装状态条目"
+        );
+        let saved = usage::load_quota_states(&states_path);
+        assert!(saved.contains_key("codex|7d"));
+        assert!(!saved.contains_key("codex|5h"));
+
+        // 换成只盯 5 小时窗：每周窗不再报；之前被关掉的主窗现在干净地重新武装，
+        // 低额度照常报一条。
+        state.settings.lock().unwrap().usage_scope = UsageWindowScope::FiveHour;
+        let fired2 = poll_quota_from(&state, &sessions, &states_path, NOW + 60);
+        assert_eq!(fired2.len(), 1, "换成只盯主窗应报主窗一条，实际 {fired2:?}");
+        assert_eq!(fired2[0]["session_id"], "adhoc-quota-codex-5h");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 在临时会话目录里写一份带限额快照的 Codex 会话文件。
     fn write_snapshot(
         dir: &Path,
@@ -171,7 +264,7 @@ mod tests {
         assert_eq!(history[0].level, 1);
         // 武装状态已落盘。
         let saved = usage::load_quota_states(&states_path);
-        assert!(saved.get("codex|7d").map(|s| s.fired_20).unwrap_or(false));
+        assert!(saved.get("codex|7d").map(|s| s.fired_1).unwrap_or(false));
 
         // 再扫一轮：同窗口期不重复报。
         let again = poll_quota_from(&state, &sessions, &states_path, NOW + 300);
@@ -232,8 +325,8 @@ mod tests {
             usage::state_key("codex", "7d"),
             usage::WindowAlertState {
                 last_resets_at: NOW + 3600,
-                fired_20: false,
-                fired_10: false,
+                fired_1: false,
+                fired_2: false,
             },
         );
         *state.quota_alerts.lock().unwrap() = states;

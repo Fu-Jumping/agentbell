@@ -552,10 +552,36 @@
 
   <section>
     <h2>历史</h2>
+    <label class="toggle">
+      <input type="checkbox" id="historyKeep" />
+      <span class="switch"></span>
+      <span>保留提醒历史</span>
+    </label>
+    <p class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。关掉后不再新增留底，已有的留底原样保留，想清空就点下面的「打开数据文件夹」手动删。</p>
+    <div class="row sub" id="historyDaysRow">
+      <span>保留天数</span>
+      <div class="seg" id="historyDaysSeg" role="radiogroup" aria-label="历史保留天数">
+        <button type="button" role="radio" data-v="3">3 天</button>
+        <button type="button" role="radio" data-v="7">7 天</button>
+        <button type="button" role="radio" data-v="30">30 天</button>
+      </div>
+    </div>
+    <p class="hint">超过保留期的留底按每条提醒的发生时间自动清理：程序启动时清一遍，之后每天第一次留底前再清。</p>
+    <div class="row sub">
+      <span>留底说明截断</span>
+      <div class="seg" id="historyTruncSeg" role="radiogroup" aria-label="留底说明截断">
+        <button type="button" role="radio" data-v="full">完整</button>
+        <button type="button" role="radio" data-v="chars_100">100 字</button>
+        <button type="button" role="radio" data-v="chars_50">50 字</button>
+        <button type="button" role="radio" data-v="type_only">只留类型</button>
+      </div>
+    </div>
+    <p class="hint">只影响留底文件里存的说明内容，弹卡与语音不受影响；历史回看按留底文件内容展示，收紧后回看也只有收紧的部分。</p>
     <div class="row">
       <button type="button" class="ghost mini" id="openHistory">打开历史记录</button>
+      <button type="button" class="ghost mini" id="openDataFolder">打开数据文件夹</button>
     </div>
-    <p class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。</p>
+    <p class="hint">数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</p>
   </section>
 
   <section>
@@ -844,6 +870,8 @@
     document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
     // 胶囊位置只对「悬浮胶囊」生效：开关关着就整行变灰。
     document.getElementById("capsulePosRow").classList.toggle("off", !settings.indicator_capsule);
+    // 保留天数只对「保留提醒历史」生效：开关关着就整行变灰。
+    document.getElementById("historyDaysRow").classList.toggle("off", !settings.history_keep);
   }
 
   function paintVoiceExtras() {
@@ -904,6 +932,7 @@
     document.getElementById("maskEnabled").checked = settings.mask_enabled;
     document.getElementById("autoDetectTerminal").checked = settings.auto_detect_terminal;
     document.getElementById("ackDoubleClick").checked = settings.ack_double_click;
+    document.getElementById("historyKeep").checked = settings.history_keep;
     document.getElementById("sound").checked = settings.sound;
     document.getElementById("voice").checked = settings.voice;
     document.getElementById("voiceDetails").checked = settings.voice_details;
@@ -936,6 +965,8 @@
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
     paintSeg(document.getElementById("cardClickSeg"), settings.card_click_action);
+    paintSeg(document.getElementById("historyDaysSeg"), settings.history_keep_days);
+    paintSeg(document.getElementById("historyTruncSeg"), settings.history_message_truncate);
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -1169,6 +1200,12 @@
     settings.ack_double_click = e.target.checked;
     save();
   });
+  // 保留提醒历史（本次任务 1）：开关即时生效，关掉后不再新增留底、保留天数行变灰。
+  document.getElementById("historyKeep").addEventListener("change", (e) => {
+    settings.history_keep = e.target.checked;
+    paintTimesOff();
+    save();
+  });
   document.getElementById("sound").addEventListener("change", (e) => {
     settings.sound = e.target.checked;
     paintSound();
@@ -1313,6 +1350,16 @@
     current: () => settings.card_click_action,
     set: (v) => { settings.card_click_action = v; }
   });
+  // 历史保留天数（本次任务 1）：下一次清理按新档执行。
+  bindSeg(document.getElementById("historyDaysSeg"), {
+    current: () => settings.history_keep_days,
+    set: (v) => { settings.history_keep_days = Number(v); }
+  });
+  // 留底说明截断（本次任务 2）：之后的留底按新档收紧，弹卡与语音不受影响。
+  bindSeg(document.getElementById("historyTruncSeg"), {
+    current: () => settings.history_message_truncate,
+    set: (v) => { settings.history_message_truncate = v; }
+  });
 
   // ---- 音量与语速 ----
 
@@ -1374,6 +1421,11 @@
 
   document.getElementById("openHistory").addEventListener("click", () => {
     invoke("open_history_view").catch(() => {});
+  });
+  // 打开数据文件夹（本次任务 3）：在文件管理器里打开程序数据目录
+  // （留底、设置、接入备份都在那里），方便自查与清理。
+  document.getElementById("openDataFolder").addEventListener("click", () => {
+    invoke("open_data_folder").catch(() => {});
   });
 
   // ---- 选文件 ----

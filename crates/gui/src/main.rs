@@ -49,6 +49,7 @@ fn main() {
             settings::preview_sound,
             settings::preview_voice,
             settings::open_history_view,
+            settings::open_data_folder,
             settings::list_voices,
             settings::resize_settings,
             settings::send_test,
@@ -72,6 +73,9 @@ fn main() {
             // 同样即时推送，无需重启。
             win::apply_ui_theme(&state);
             win::create_tray(app.handle(), state.clone())?;
+            // 历史留底按保留天数清理（本次任务 1）：程序启动先清一遍过期条目，
+            // 之后每天首次入账再清。
+            state.history_prune_at_startup();
             // 先补发后台未运行期间积压的提醒，再开始接收新事件。
             replay_spool(&state);
             pipe::spawn(state.clone());

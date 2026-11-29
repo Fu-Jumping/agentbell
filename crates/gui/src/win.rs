@@ -1232,6 +1232,12 @@ fn open_external(target: &str) -> bool {
     result.0 as isize > 32
 }
 
+/// 交给操作系统打开路径的公开入口（本次任务 3）：设置页「打开数据文件夹」
+/// 复用与跳转落点同一套系统打开逻辑（文件夹路径即调起文件管理器）。
+pub fn open_external_public(target: &str) -> bool {
+    open_external(target)
+}
+
 #[cfg(not(windows))]
 fn open_external(target: &str) -> bool {
     let opener = if cfg!(target_os = "macos") {

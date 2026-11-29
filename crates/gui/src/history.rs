@@ -4,7 +4,8 @@
 //! 文件为「每行一条完整提醒记录」（每行一段可独立解析的数据，行首即该条提醒
 //! 的发生时间，行内带助手标识），按写入顺序即时间序，方便事后按时间、按助手
 //! 筛选；也保留了点开条目回到对应对话所需的全部落点信息（handoff 四档）。
-//! 文件只增不删，本步不设保留天数与侧栏面板（4.6 第二步的内容）。
+//! 保留天数（本次任务 1）：过期条目由 `prune_expired` 按发生时间清理，
+//! 程序启动与每天首次入账时各跑一次；开关关掉则不再新增留底，已有文件不动。
 
 use crate::state::Reminder;
 use std::path::Path;
@@ -74,6 +75,55 @@ pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Reminder>(line).ok())
         .find(|reminder| reminder.id == id)
+}
+
+/// 留底文件的过期清理（本次任务 1）：按每条记录的发生时间保留最近
+/// `keep_days` 天内的条目，更早的整行删掉；发生时间解析不了的行一律保留
+/// （探不准时间的条目不误删）。返回清理掉的条数，文件不存在或没东西可清
+/// 都返回 0。与追加写共用同一把进程内写锁，清理重写期间不会有半行写入。
+pub fn prune_expired(path: &Path, keep_days: u32) -> usize {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let cutoff = chrono::Local::now() - chrono::Duration::days(keep_days as i64);
+    let (kept, removed) = split_expired(raw.lines(), cutoff);
+    if removed == 0 {
+        return 0;
+    }
+    let _guard = write_lock().lock().unwrap();
+    // 整份重写留底文件：顺序保持原文件的写入序（旧→新），坏行与缺时间的行
+    // 原样保留。写失败就放弃这一次清理，下次到点再试，不影响提醒主链路。
+    let _ = std::fs::write(path, format!("{}\n", kept.join("\n")));
+    removed
+}
+
+/// 清理判定（纯逻辑，供自动检查）：把留底文件按行拆开，返回
+/// （保留的行, 清理掉的条数）。行内发生时间在截止时刻之后的保留；
+/// 解析不了时间（含坏行、缺字段）的一律保留不误删。
+fn split_expired<'a, I>(lines: I, cutoff: chrono::DateTime<chrono::Local>) -> (Vec<&'a str>, usize)
+where
+    I: Iterator<Item = &'a str>,
+{
+    let mut kept = Vec::new();
+    let mut removed = 0usize;
+    for line in lines {
+        let expired = !line.trim().is_empty()
+            && serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .and_then(|v| {
+                    v.get("occurred_at")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                })
+                .map(|at| at.with_timezone(&chrono::Local) < cutoff)
+                .unwrap_or(false);
+        if expired {
+            removed += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    (kept, removed)
 }
 
 /// 历史留底里出现过的助手标识（3.4 专属提示音 / 2.7 按助手开关的
@@ -259,5 +309,66 @@ mod tests {
         let path = temp_file("seen-missing");
         std::fs::remove_file(&path).ok();
         assert!(agents_seen(&path).is_empty());
+    }
+
+    // ---------------- 保留天数清理（本次任务 1） ----------------
+
+    /// 清理判定纯逻辑：截止时刻之后的条目保留，更早的清理掉；
+    /// 坏行、缺发生时间的行一律保留不误删；行序保持原样。
+    #[test]
+    fn split_expired_keeps_recent_and_undated_lines() {
+        let now = chrono::Local::now();
+        let at = |secs: i64| (now + chrono::Duration::seconds(secs)).to_rfc3339();
+        let fresh = serde_json::to_string(&reminder("fresh", "workbuddy", &at(0))).unwrap();
+        let old = serde_json::to_string(&reminder("old", "workbuddy", &at(-10 * 24 * 3600))).unwrap();
+
+        let cutoff = now - chrono::Duration::days(7);
+        let (kept, removed) = split_expired(
+            [fresh.as_str(), old.as_str(), "{broken"].into_iter(),
+            cutoff,
+        );
+        assert_eq!(removed, 1, "只清理超过保留期的那一条");
+        assert_eq!(kept, vec![fresh.as_str(), "{broken"], "保留期内与坏行都留下，行序不变");
+
+        // 缺 occurred_at 字段的行按「探不准」处理，不误删。
+        let (kept, removed) = split_expired([r#"{\"id\":\"no-time\"}"#].into_iter(), cutoff);
+        assert_eq!(removed, 0);
+        assert_eq!(kept.len(), 1);
+    }
+
+    /// prune_expired 端到端：过期条目从文件里删掉，留期内的与坏行原样保留，
+    /// 文件里还能按 id 找回保留的条目；没有过期条目时不重写文件（返回 0）。
+    #[test]
+    fn prune_expired_removes_only_old_entries() {
+        let path = temp_file("prune");
+        let now = chrono::Local::now();
+        let at = |secs: i64| (now + chrono::Duration::seconds(secs)).to_rfc3339();
+        append_to(&path, &reminder("keep-a", "workbuddy", &at(0)));
+        append_to(&path, &reminder("drop-old", "workbuddy", &at(-10 * 24 * 3600)));
+        append_to(&path, &reminder("keep-b", "zcode", &at(-60)));
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let _ = writeln!(file, "{{broken half line");
+        }
+
+        let removed = prune_expired(&path, 7);
+        assert_eq!(removed, 1, "只清掉超期的那条");
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("keep-a") && raw.contains("keep-b"));
+        assert!(!raw.contains("drop-old"), "过期条目应从文件里消失");
+        assert!(raw.contains("{broken half line"), "坏行原样保留");
+        assert!(find_in(&path, "keep-b").is_some(), "保留条目仍能按 id 找回");
+
+        // 没有过期条目：返回 0，不重写文件。
+        assert_eq!(prune_expired(&path, 7), 0);
+        // 文件不存在：返回 0，不报错。
+        let missing = temp_file("prune-missing");
+        std::fs::remove_file(&missing).ok();
+        assert_eq!(prune_expired(&missing, 7), 0);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(missing.parent().unwrap());
     }
 }

@@ -156,6 +156,10 @@ pub struct AppState {
     /// 历史留底文件（4.6 第一步）：提醒入账时同步追加。
     /// 测试里指到临时文件，避免把测试提醒混进真实历史。
     pub history_file: Mutex<PathBuf>,
+    /// 历史留底按保留天数清理（本次任务 1）上次跑的日期：每天首次入账时
+    /// 才清一遍过期条目，同一天反复入账不重复扫文件。None 表示本次运行
+    /// 还没清过（启动清理会记下当天）。
+    pub history_pruned_day: Mutex<Option<chrono::NaiveDate>>,
     /// 边缘光晕（4.2）的定时器代数：每次状态同步都作废旧定时，
     /// 「渐隐后隐藏窗口」「重新点亮」不会互相打架。
     pub glow_epoch: Mutex<u64>,
@@ -205,6 +209,7 @@ impl AppState {
                 agentbell_core::usage::load_quota_states(&agentbell_core::usage::quota_state_path()),
             ),
             history_file: Mutex::new(crate::history::history_file()),
+            history_pruned_day: Mutex::new(None),
             glow_epoch: Mutex::new(0),
             capsule_epoch: Mutex::new(0),
             mask_shown: Mutex::new(None),
@@ -963,10 +968,69 @@ impl AppState {
 
     // ---------------- 历史留底与回看（4.6 第一步） ----------------
 
-    /// 提醒入账：同步追加写一条历史留底（单独的历史文件，与诊断流水账分开）。
-    fn history_append(&self, reminder: &Reminder) {
+    /// 历史留底按保留天数清理（本次任务 1）的每日门槛（纯逻辑）：上次清理日
+    /// 不是今天才需要清，同一天里反复入账不重复扫文件。
+    fn needs_daily_prune(last: Option<chrono::NaiveDate>, today: chrono::NaiveDate) -> bool {
+        last != Some(today)
+    }
+
+    /// 程序启动时的留底清理（本次任务 1）：按当前设置的保留天数清一次过期
+    /// 条目，并记下当天——之后每天首次入账再清。清理动作（含没清到东西的）
+    /// 都写运行流水账。
+    pub fn history_prune_at_startup(&self) {
+        self.history_prune_expired("startup");
+    }
+
+    /// 按设置的保留天数清理留底过期条目；「保留提醒历史」开关关着时整个
+    /// 不动（已有留底文件保持原样，不主动清空）。返回清理掉的条数。
+    fn history_prune_expired(&self, trigger: &str) -> usize {
+        let (keep, days) = {
+            let s = self.settings.lock().unwrap();
+            (s.history_keep, s.history_keep_days)
+        };
+        if !keep {
+            return 0;
+        }
         let path = self.history_file.lock().unwrap().clone();
-        crate::history::append_to(&path, reminder);
+        let removed = crate::history::prune_expired(&path, days);
+        crate::pipe::log(&format!(
+            "history prune trigger={trigger} days={days} removed={removed}"
+        ));
+        removed
+    }
+
+    /// 提醒入账：同步追加写一条历史留底（单独的历史文件，与诊断流水账分开）。
+    /// 开关关掉则停止新增留底（已有文件不动）；写进文件前按「留底说明截断」
+    /// 档收紧说明——只影响留底文件内容，卡片展示与语音播报用的是内存里的
+    /// 原始提醒，不受影响。每天首次入账顺手跑一次保留天数清理。
+    fn history_append(&self, reminder: &Reminder) {
+        let (keep, truncate) = {
+            let s = self.settings.lock().unwrap();
+            (s.history_keep, s.history_message_truncate)
+        };
+        if !keep {
+            // 关掉开关：不再新增留底，已有留底文件保持原样（不主动清空，
+            // 保留天数清理也一并停），想清空的用户手动删数据文件夹里的文件。
+            crate::pipe::log(&format!("suppress history id={} reason=keep_off", reminder.id));
+            return;
+        }
+        // 每日一次的过期清理（本次任务 1）：今天还没清过就先清，再落这一条。
+        let today = chrono::Local::now().date_naive();
+        let due = {
+            let mut pruned = self.history_pruned_day.lock().unwrap();
+            let due = Self::needs_daily_prune(*pruned, today);
+            if due {
+                *pruned = Some(today);
+            }
+            due
+        };
+        if due {
+            self.history_prune_expired("daily");
+        }
+        let mut stored = reminder.clone();
+        stored.message = truncate.apply_to_message(&stored.message);
+        let path = self.history_file.lock().unwrap().clone();
+        crate::history::append_to(&path, &stored);
     }
 
     /// 历史回看条目：最新的在前，最多取文件里最新的 200 条。
@@ -4383,5 +4447,184 @@ mod tests {
         assert_eq!(st.pending(), 1);
         crate::win::card_blank_click_inner(&st, Some(id));
         assert_eq!(st.pending(), 1, "退回打开对话且解析不出落点时不清卡");
+    }
+
+    // ---------------- 历史保留与脱敏（本次任务 1/2） ----------------
+
+    /// 每日清理门槛纯逻辑：今天清过就不再清，换了日期才清。
+    #[test]
+    fn daily_history_prune_runs_once_per_day() {
+        let today = chrono::Local::now().date_naive();
+        let yesterday = today - chrono::Duration::days(1);
+        assert!(AppState::needs_daily_prune(None, today), "没清过要清");
+        assert!(
+            AppState::needs_daily_prune(Some(yesterday), today),
+            "昨天清过今天还要清"
+        );
+        assert!(
+            !AppState::needs_daily_prune(Some(today), today),
+            "今天清过就不重复清"
+        );
+    }
+
+    /// 「保留提醒历史」开关关掉：提醒照常入账（弹卡、计数）但不再写留底，
+    /// 已有留底文件保持原样。
+    #[test]
+    fn history_keep_off_stops_appending_but_reminders_flow() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().history_keep = false;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "keep-off-session"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.pending(), 1, "提醒本身照常入账");
+        assert_eq!(
+            st.history_entries().len(),
+            0,
+            "开关关掉后不再新增留底"
+        );
+    }
+
+    /// 默认（开关开、说明完整）：留底行为与现状一致，说明原样入库。
+    #[test]
+    fn history_defaults_keep_full_message() {
+        let (st, _audio_rx) = state();
+        assert!(st.settings.lock().unwrap().history_keep);
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "full-msg-session",
+                "message": "完成说明原文"
+            }),
+            EventOrigin::Live,
+        );
+        let entries = st.history_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].message, "完成说明原文", "默认完整留底说明");
+    }
+
+    /// 留底说明截断（本次任务 2）：收紧档只影响留底文件里的说明，
+    /// 卡片与语音用的内存提醒保持原文。
+    #[test]
+    fn history_message_truncate_only_affects_stored_copy() {
+        let (st, _audio_rx) = state();
+        let long_message = "字".repeat(300);
+        st.settings.lock().unwrap().history_message_truncate =
+            crate::settings::HistoryMessageTruncate::Chars100;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "trunc-session",
+                "message": long_message
+            }),
+            EventOrigin::Live,
+        );
+
+        // 留底文件里只剩前 100 字。
+        let entries = st.history_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].message.chars().count(),
+            100,
+            "留底说明截到 100 字"
+        );
+        // 卡片与语音用的内存提醒沿用入账时的展示上限（说明进卡片前本就截到
+        // 200 字），不受留底截断档影响。
+        let shown = st.current.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            shown.message.chars().count(),
+            200,
+            "卡片展示保持入账时的 200 字上限，不受留底截断影响"
+        );
+
+        // 只留类型档：说明清空，但提醒类型仍在记录里。
+        st.settings.lock().unwrap().history_message_truncate =
+            crate::settings::HistoryMessageTruncate::TypeOnly;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "zcode", "event": "completed",
+                "session_id": "type-only-session",
+                "message": "只留类型验收"
+            }),
+            EventOrigin::Live,
+        );
+        let entries = st.history_entries();
+        assert_eq!(entries[0].message, "", "只留类型档说明清空");
+        assert_eq!(entries[0].event, "completed", "提醒类型仍保留在记录里");
+    }
+
+    /// 每天首次入账触发一次保留天数清理：过期条目按发生时间清掉，
+    /// 同一天第二次入账不再重复清。
+    #[test]
+    fn first_daily_append_prunes_expired_entries() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().history_keep_days = 3;
+        // 手工造一条 10 天前的过期留底与一条新鲜的。
+        let now = chrono::Local::now();
+        let old = crate::state::Reminder {
+            id: "expired-old".into(),
+            agent: "workbuddy".into(),
+            agent_name: "WorkBuddy".into(),
+            event: "completed".into(),
+            event_label: "已完成".into(),
+            level: 1,
+            title: "过期留底".into(),
+            project: String::new(),
+            session_id: "old-session".into(),
+            session_short: "old".into(),
+            cwd: String::new(),
+            handoff: String::new(),
+            message: String::new(),
+            occurred_at: (now - chrono::Duration::days(10))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            duplicates: 1,
+            transient: false,
+        };
+        {
+            let path = st.history_file.lock().unwrap().clone();
+            crate::history::append_to(&path, &old);
+        }
+        assert_eq!(st.history_entries().len(), 1);
+
+        // 今天首次入账：清理跟落底同一次发生，过期条目消失。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "prune-daily-session"
+            }),
+            EventOrigin::Live,
+        );
+        let entries = st.history_entries();
+        assert_eq!(entries.len(), 1, "过期条目被清理，只剩当天入账这条");
+        assert_ne!(entries[0].id, "expired-old");
+        assert_eq!(
+            *st.history_pruned_day.lock().unwrap(),
+            Some(chrono::Local::now().date_naive()),
+            "清理日期已记下"
+        );
+    }
+
+    /// 「保留提醒历史」开关关掉时不跑清理：已有留底文件里的过期条目也保持
+    /// 原样（不主动清空，用户手动删）。
+    #[test]
+    fn history_keep_off_skips_prune_too() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().history_keep = false;
+        // 模拟「昨天已清过」之外的另一种情况：从没清过，今天首次入账。
+        assert_eq!(*st.history_pruned_day.lock().unwrap(), None);
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "keep-off-no-prune"
+            }),
+            EventOrigin::Live,
+        );
+        // 开关关着：没清也不落底，清理日期不会被记成今天（下次开开关当天
+        // 首次入账仍会清一次）。
+        assert_eq!(*st.history_pruned_day.lock().unwrap(), None);
+        assert_eq!(st.history_entries().len(), 0);
     }
 }

@@ -311,6 +311,25 @@ pub enum CardClickAction {
     Ack,
 }
 
+/// 留底说明截断档（本次任务 2）：留底文件里「说明」内容的保留程度。
+/// 只影响留底文件里的说明内容，卡片展示与语音播报不受影响；
+/// 历史回看按留底文件内容展示，收紧的说明回看时同样收紧。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryMessageTruncate {
+    /// 完整（默认，现状）：说明原样留底。
+    Full,
+    /// 只留前 100 字。
+    #[serde(rename = "chars_100")]
+    Chars100,
+    /// 只留前 50 字。
+    #[serde(rename = "chars_50")]
+    Chars50,
+    /// 只留类型：说明清空，提醒类型仍由记录里的类型字段保留（历史回看
+    /// 仍看得出是待确认/已完成/出错）。
+    TypeOnly,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -476,6 +495,16 @@ pub struct Settings {
     /// 变为「再点一次确认」，2 秒内点第二次才生效，超时自动还原；确认动作
     /// 语义不变，待处理列表行内的「×」确认不在此列。默认关。
     pub ack_double_click: bool,
+    /// 保留提醒历史（本次任务 1）：默认开（现状）。关掉后提醒入账不再新增
+    /// 留底，已有留底文件保持原样不动（不主动清空，想清空的用户手动删
+    /// 数据文件夹 history 里的留底文件）。
+    pub history_keep: bool,
+    /// 历史保留天数档（本次任务 1）：固定档 3/7/30 天，界外的值在保存时
+    /// 回到默认 7。程序启动与每天首次入账时按留底记录的发生时间清理过期条目。
+    pub history_keep_days: u32,
+    /// 留底说明截断档（本次任务 2）：完整（默认，现状）/100 字/50 字/只留类型。
+    /// 只影响留底文件里的说明内容，卡片展示与语音播报不受影响。
+    pub history_message_truncate: HistoryMessageTruncate,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -571,6 +600,11 @@ impl Default for Settings {
             // 「知道了」默认一次点击即清卡（现状），二次确认由用户显式打开。
             card_click_action: CardClickAction::Session,
             ack_double_click: false,
+            // 历史留底默认开（现状）、保留 7 天、说明完整留底（现状）：
+            // 三个新档的默认值都与改动前的行为完全一致。
+            history_keep: true,
+            history_keep_days: 7,
+            history_message_truncate: HistoryMessageTruncate::Full,
         }
     }
 }
@@ -757,6 +791,29 @@ fn clamp_bar_linger_secs(secs: u32) -> u32 {
     }
 }
 
+/// 「历史保留天数」只认这几档（本次任务 1）：3/7/30 天。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 7 天。
+fn clamp_history_keep_days(days: u32) -> u32 {
+    match days {
+        3 | 7 | 30 => days,
+        _ => 7,
+    }
+}
+
+impl HistoryMessageTruncate {
+    /// 留底说明按当前档收紧（本次任务 2）：完整原样返回；100/50 字按字符数
+    /// 截前缀（中英文都按字数算，不按字节）；只留类型则说明清空——
+    /// 提醒类型仍由记录里的类型字段保留，历史回看仍看得出是什么类型的提醒。
+    pub fn apply_to_message(self, message: &str) -> String {
+        match self {
+            Self::Full => message.to_string(),
+            Self::Chars100 => message.chars().take(100).collect(),
+            Self::Chars50 => message.chars().take(50).collect(),
+            Self::TypeOnly => String::new(),
+        }
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
 /// position、card_screen、capsule_position、ui_theme 都是封闭枚举，收到即代表
 /// 取值合法，音量与各固定档再做一次范围钳制。
@@ -782,6 +839,7 @@ pub fn save_settings(
     next.usage_poll_mins = clamp_usage_poll_mins(next.usage_poll_mins);
     next.rapid_repeat_threshold = clamp_rapid_repeat_threshold(next.rapid_repeat_threshold);
     next.bar_linger_secs = clamp_bar_linger_secs(next.bar_linger_secs);
+    next.history_keep_days = clamp_history_keep_days(next.history_keep_days);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -916,6 +974,19 @@ pub fn close_settings(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.close();
     }
+}
+
+/// 设置页「打开数据文件夹」（本次任务 3）：在文件管理器中打开程序数据目录
+/// （留底、设置、备份都在那里），方便自查与清理。打开失败只记运行流水账，
+/// 不打断界面。
+#[tauri::command]
+pub fn open_data_folder() {
+    let dir = agentbell_core::paths::data_dir();
+    let opened = crate::win::open_external_public(dir.to_string_lossy().as_ref());
+    crate::pipe::log(&format!(
+        "open data folder path={} ok={opened}",
+        dir.display()
+    ));
 }
 
 /// 设置页量好内容高度后回调：把窗口调成刚好放下内容并重新居中。
@@ -1779,5 +1850,96 @@ mod tests {
             "不认识的档位值应导致整份设置解析失败"
         );
         assert_eq!(Settings::default().card_click_action, CardClickAction::Session);
+    }
+
+    // ---------------- 历史保留与脱敏（本次任务 1/2） ----------------
+
+    /// 三项新设置的默认值全部保持现状行为：留底开、保留 7 天、说明完整。
+    /// 旧版设置文件缺字段时同样各取默认。
+    #[test]
+    fn history_privacy_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert!(settings.history_keep, "保留提醒历史默认开（现状行为）");
+        assert_eq!(settings.history_keep_days, 7, "保留天数默认 7 天");
+        assert_eq!(
+            settings.history_message_truncate,
+            HistoryMessageTruncate::Full,
+            "留底说明默认完整（现状行为）"
+        );
+
+        // 旧版设置文件缺这三个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(settings.history_keep);
+        assert_eq!(settings.history_keep_days, 7);
+        assert_eq!(settings.history_message_truncate, HistoryMessageTruncate::Full);
+    }
+
+    #[test]
+    fn history_privacy_roundtrip() {
+        let mut settings = Settings::default();
+        settings.history_keep = false;
+        settings.history_keep_days = 30;
+        settings.history_message_truncate = HistoryMessageTruncate::Chars50;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(!parsed.history_keep);
+        assert_eq!(parsed.history_keep_days, 30);
+        assert_eq!(parsed.history_message_truncate, HistoryMessageTruncate::Chars50);
+        assert!(
+            raw.contains("history_keep")
+                && raw.contains("history_keep_days")
+                && raw.contains("history_message_truncate")
+        );
+    }
+
+    #[test]
+    fn history_keep_days_accepts_only_known_steps() {
+        // 设置页分段按钮的 3/7/30 三档原样保留。
+        for days in [3, 7, 30] {
+            assert_eq!(clamp_history_keep_days(days), days);
+        }
+        // 旁路送来的界外值回到默认 7 天。
+        assert_eq!(clamp_history_keep_days(0), 7, "界外的值回到默认 7 天");
+        assert_eq!(clamp_history_keep_days(1), 7);
+        assert_eq!(clamp_history_keep_days(60), 7);
+    }
+
+    /// 留底说明截断纯逻辑（本次任务 2）：完整原样；100/50 按字数截前缀
+    /// （中英文都按字算）；只留类型清空；说明本身比档位短时不凑数。
+    #[test]
+    fn history_message_truncate_steps() {
+        use HistoryMessageTruncate::{Chars100, Chars50, Full, TypeOnly};
+        let long = "字".repeat(300);
+        assert_eq!(Full.apply_to_message(&long).chars().count(), 300, "完整原样");
+        assert_eq!(Chars100.apply_to_message(&long).chars().count(), 100);
+        assert_eq!(Chars50.apply_to_message(&long).chars().count(), 50);
+        assert_eq!(TypeOnly.apply_to_message(&long), "", "只留类型说明清空");
+
+        // 中英文混排按字数算：50 字档取前 50 个字符，不是前 50 个字节。
+        let mixed = format!("{}{}", "ab".repeat(30), "字".repeat(30));
+        let cut = Chars50.apply_to_message(&mixed);
+        assert_eq!(cut.chars().count(), 50);
+        assert_eq!(cut, "ab".repeat(25), "截前缀不裁半个字");
+
+        // 说明比档位短：原样保留，不截也不补。
+        let short = "短说明";
+        assert_eq!(Chars50.apply_to_message(short), short);
+    }
+
+    /// 手改设置文件写进不认识的截断档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底（完整）。
+    #[test]
+    fn unknown_history_truncate_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "history_message_truncate": "chars_20" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(
+            Settings::default().history_message_truncate,
+            HistoryMessageTruncate::Full
+        );
     }
 }

@@ -29,9 +29,11 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             win::ack,
+            win::ack_click,
             win::ack_one,
             win::dismiss,
             win::dismiss_view,
+            win::card_blank_click,
             win::open_session,
             win::open_history_entry,
             win::resize_card,

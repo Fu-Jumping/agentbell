@@ -1,4 +1,4 @@
-use crate::settings::{CardScreen, Position, UiTheme};
+use crate::settings::{CardClickAction, CardScreen, Position, UiTheme};
 use crate::state::{AppState, CardKind, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -238,6 +238,10 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
     // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
     push_current_theme(state, &window);
 
+    // 新卡片上屏即复位「知道了」的二次确认态（本次任务 2）：按钮文字由页面
+    // 重画还原，宿主侧的武装状态一并清掉，确认窗口不从旧卡片串到新卡片。
+    state.reset_ack_arm();
+
     let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
 
     // 普通级别（已完成/普通通报）可配置成屏幕底边的轻量提示条（4.4）：
@@ -348,6 +352,8 @@ pub fn open_settings(app: &AppHandle) {
 /// 打开待处理列表视图；没有待处理时收起窗口。
 pub fn show_pending_list(state: &AppState) {
     let items = state.pending_items();
+    // 切到列表视图：卡片按钮不可见，二次确认态一并复位（本次任务 2）。
+    state.reset_ack_arm();
     let Some(app) = state.app.get() else {
         return;
     };
@@ -372,6 +378,8 @@ pub fn show_pending_list(state: &AppState) {
 /// 的落点跳转能力（handoff），跳转由 open_history_entry 命令执行。
 pub fn show_history(state: &AppState) {
     let items = state.history_entries();
+    // 切到历史回看视图：卡片按钮不可见，二次确认态一并复位（本次任务 2）。
+    state.reset_ack_arm();
     let Some(app) = state.app.get() else {
         return;
     };
@@ -538,6 +546,21 @@ fn push_theme_once(window: &WebviewWindow, mode: &str) {
 pub fn push_current_theme(state: &AppState, window: &WebviewWindow) {
     let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
     push_theme_once(window, mode);
+}
+
+/// 把「知道了」的二次确认态推给卡片页面（本次任务 2）：armed=true 时按钮
+/// 文字换成「再点一次确认」，false 时还原「知道了」（到点还原定时与重新
+/// 展示时调用）。页面脚本还没定义处理函数（刚启动、仍在加载）时静默跳过
+/// ——随后的展示推送会再对齐，不会永久丢档。
+pub fn push_ack_arm(state: &AppState, armed: bool) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window("card") {
+        let _ = window.eval(&format!(
+            "window.agentbellAckArm && window.agentbellAckArm({armed});"
+        ));
+    }
 }
 
 // ---------------- 全屏感知与键鼠空闲查询（3.5 / 1.3-2） ----------------
@@ -892,6 +915,33 @@ pub fn ack(state: tauri::State<'_, Arc<AppState>>) {
     state.ack_all("ui:ack");
 }
 
+/// 卡片上的「知道了」（本次任务 2）：交由状态侧按「确认需二次点击」开关
+/// 裁决——关着一次点击即确认（现状行为），开着按二次确认窗口判定，窗口内
+/// 第二次点击才确认。待处理列表的「全部确认」与行内「×」仍走 ack/ack_one，
+/// 不在此列。键盘的回车/ Esc 确认同样维持一次按键即确认。
+#[tauri::command]
+pub fn ack_click(state: tauri::State<'_, Arc<AppState>>) {
+    state.ack_click();
+}
+
+/// 卡片标题与正文区域的点击（本次任务 1）：按设置的「点击卡片」档分流——
+/// 打开对话（默认，与右下角跳转按钮同路）/ 打开项目 / 确认掉（与「知道了」
+/// 一致）。两个按钮各走各的，不受影响。
+#[tauri::command]
+pub fn card_blank_click(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
+    card_blank_click_inner(state.inner().as_ref(), id);
+}
+
+/// card_blank_click 的实质逻辑：按当前设置分流到三个动作，测试直接调它。
+pub fn card_blank_click_inner(state: &AppState, id: Option<String>) {
+    let action = state.settings.lock().unwrap().card_click_action;
+    match action {
+        CardClickAction::Session => open_session_inner(state, id),
+        CardClickAction::Workspace => open_workspace_inner(state, id),
+        CardClickAction::Ack => state.ack_all("ui:card_click"),
+    }
+}
+
 #[tauri::command]
 pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
     state.ack_all("ui:dismiss");
@@ -924,8 +974,78 @@ fn open_session_inner(state: &AppState, id: Option<String>) {
     let Some(reminder) = reminder else {
         return;
     };
-    if launch_handoff(state, &reminder) {
+    if launch_handoff(state, &reminder, false) {
         state.dismiss(&reminder.id, "ui:open_session");
+    }
+}
+
+/// 「打开项目」档（本次任务 1）：按纯逻辑计划执行——优先工作区/目录档的
+/// 既有落点链（会话级深链剔除），DSH 这类没有项目概念的宿主直接开项目
+/// 目录，目录也没有就退回「打开对话」的默认落点，至少点了有反应。
+fn open_workspace_inner(state: &AppState, id: Option<String>) {
+    let current = state.current.lock().unwrap().clone();
+    let pending = state.pending.lock().unwrap().clone();
+    // 与 open_session_inner 同一套按 id 定位：列表里点开的行宿主侧 current
+    // 并不跟着变，指定了 id 却找不到就不动作。
+    let wanted = id.as_deref().filter(|s| !s.is_empty());
+    let reminder = match wanted {
+        Some(wanted) => current
+            .filter(|r| r.id == wanted)
+            .or_else(|| pending.into_iter().find(|r| r.id == wanted)),
+        None => current,
+    };
+    let Some(reminder) = reminder else {
+        return;
+    };
+    match workspace_open_plan(&reminder.agent, &reminder.cwd) {
+        WorkspaceOpen::HandoffChain => {
+            if launch_handoff(state, &reminder, true) {
+                state.dismiss(&reminder.id, "ui:card_click_workspace");
+            }
+        }
+        WorkspaceOpen::Directory(dir) => {
+            if open_external(&dir) {
+                crate::pipe::log(&format!(
+                    "handoff agent={} tier=directory mode=card_click_workspace",
+                    reminder.agent
+                ));
+                state.dismiss(&reminder.id, "ui:card_click_workspace");
+            }
+        }
+        WorkspaceOpen::SessionFallback => open_session_inner(state, Some(reminder.id)),
+    }
+}
+
+/// 「打开项目」落点的打开方式（本次任务 1 的纯逻辑）：
+/// - HandoffChain：走与跳转按钮同一套落点链，但会话级深链剔除
+///   （ZCode/Trae 的工作区深链、目录档与终端窗口识别等既有规则全保留）；
+/// - Directory：直接打开项目目录（DSH 这类只有应用档、没有项目概念的宿主，
+///   有项目目录就开文件夹）；
+/// - SessionFallback：没有项目可开（无工作区、无目录）时退回「打开对话」
+///   的默认落点——点了没反应比退回更难排查。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WorkspaceOpen {
+    HandoffChain,
+    Directory(String),
+    SessionFallback,
+}
+
+fn workspace_open_plan(agent: &str, cwd: &str) -> WorkspaceOpen {
+    // 清掉会话标识再解析：会话档深链随之消失，落点自然降到工作区/目录/应用档。
+    let Some(target) = agentbell_core::handoff::resolve(agent, "", cwd) else {
+        return WorkspaceOpen::SessionFallback;
+    };
+    match target.tier() {
+        // 应用档（如 DSH）：有项目目录就直接开文件夹，没有目录退回打开对话。
+        "app" => {
+            if cwd.trim().is_empty() {
+                WorkspaceOpen::SessionFallback
+            } else {
+                WorkspaceOpen::Directory(cwd.to_string())
+            }
+        }
+        // 工作区/目录档：走既有落点链。
+        _ => WorkspaceOpen::HandoffChain,
     }
 }
 
@@ -971,7 +1091,7 @@ pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
         crate::pipe::log(&format!("history open miss id={id}"));
         return;
     };
-    if launch_handoff(state.inner().as_ref(), &reminder) {
+    if launch_handoff(state.inner().as_ref(), &reminder, false) {
         crate::pipe::log(&format!("history open ok id={id} agent={}", reminder.agent));
         hide_card(state.inner().as_ref());
     }
@@ -979,6 +1099,11 @@ pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
 
 /// 解析并执行一条提醒的落点打开（会话 / 项目 / 窗口 / 目录四档 + 各家直达路径），
 /// 返回是否打开成功。撤销提醒与收起视图由调用方决定。
+///
+/// `skip_session_tier`（本次任务 1「打开项目」档）：会话级深链不参与——
+/// 会话档按清掉会话标识的口径重新解析，自然降到工作区/目录档；本来就是
+/// 工作区以下档的维持原样。会话标识本身保持完整，终端窗口识别的记忆键
+/// （`agent|session_id`）不受影响。
 ///
 /// ZCode 例外：深链打开项目时宿主可能弹「打开外部链接工作区？」确认框，
 /// 先试它官方的 `--open-workspace` 开关直达（见 `zcode_program_launch`），
@@ -989,12 +1114,20 @@ pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
 /// 自动识别终端窗口（1.3 组 1 第 4 条）是「打开窗口」档的默认增强：在终端里
 /// 跑的助手（落点只能到目录档，或更深一档没打开时）先自动找终端窗口切过去，
 /// 设置里关掉或找不到候选再按现有规则往下走（见 `focus_terminal_window`）。
-fn launch_handoff(state: &AppState, reminder: &Reminder) -> bool {
-    let Some(target) =
+fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool) -> bool {
+    let Some(mut target) =
         agentbell_core::handoff::resolve(&reminder.agent, &reminder.session_id, &reminder.cwd)
     else {
         return false;
     };
+    if skip_session_tier {
+        if let agentbell_core::handoff::Handoff::Session(_) = target {
+            match agentbell_core::handoff::resolve(&reminder.agent, "", &reminder.cwd) {
+                Some(downgraded) => target = downgraded,
+                None => return false,
+            }
+        }
+    }
 
     // Trae CN 没有「按本地会话 ID 打开对话」的路由，Agent 窗口本身也没有工作区：
     // 把目录交给 `--reuse-window` 无法复用它，只会另开一个 IDE 窗口（实测）。
@@ -1557,5 +1690,48 @@ mod tests {
         assert_eq!(ui_theme_mode(UiTheme::FollowSystem), "system");
         assert_eq!(ui_theme_mode(UiTheme::Dark), "dark");
         assert_eq!(ui_theme_mode(UiTheme::Light), "light");
+    }
+
+    // ---------------- 点击卡片的「打开项目」落点（本次任务 1） ----------------
+
+    #[test]
+    fn workspace_open_plan_matches_tiers() {
+        const UUID: &str = "9c43fb5b-ae4c-4f92-8836-c2d9a4fd2089";
+        // 会话档助手（WorkBuddy/Codex/Qoder）选「打开项目」：清掉会话标识后
+        // 落到目录档，走既有落点链（程序直达/目录兜底/终端窗口识别）。
+        // 计划函数不收会话标识——「打开项目」刻意不参与会话级深链。
+        assert_eq!(
+            workspace_open_plan("workbuddy", "E:\\proj"),
+            WorkspaceOpen::HandoffChain
+        );
+        // 没有项目目录可开：退回「打开对话」的默认落点。
+        assert_eq!(
+            workspace_open_plan("workbuddy", ""),
+            WorkspaceOpen::SessionFallback
+        );
+        // DSH 只有应用档（清掉会话仍是应用档）：有目录直接开文件夹，没有目录
+        // 退回打开对话——至少点了有反应。
+        assert_eq!(
+            workspace_open_plan("dsh", "E:\\proj"),
+            WorkspaceOpen::Directory("E:\\proj".into())
+        );
+        assert_eq!(
+            workspace_open_plan("dsh", ""),
+            WorkspaceOpen::SessionFallback
+        );
+        // ZCode/Trae 的工作区深链原样保留（清掉会话标识不影响这两档）。
+        assert_eq!(
+            workspace_open_plan("zcode", "E:\\proj"),
+            WorkspaceOpen::HandoffChain
+        );
+        assert_eq!(
+            workspace_open_plan("trae", "E:\\proj"),
+            WorkspaceOpen::HandoffChain
+        );
+        // 没接深链的助手有项目目录：落到目录档走既有落点链。
+        assert_eq!(
+            workspace_open_plan("claudecode", "E:\\repo"),
+            WorkspaceOpen::HandoffChain
+        );
     }
 }

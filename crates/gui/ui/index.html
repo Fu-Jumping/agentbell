@@ -167,6 +167,8 @@
     display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
   }
   .message:empty { display: none; }
+  /* 标题与正文区域可点（本次任务 1）：按设置的「点击卡片」动作分流。 */
+  .title, .message { cursor: pointer; }
 
   .bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; }
   .meta { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-faint); min-width: 0; }
@@ -197,6 +199,9 @@
   .primary:hover { filter: brightness(1.09); }
   .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
   .ghost:hover { background: var(--ghost-bg-hover); }
+  /* 「知道了」的确认态（本次任务 2）：等待第二次点击的过渡样式，
+     文字换成「再点一次确认」，底色略压暗提示「还没生效」。 */
+  button.confirming { filter: brightness(0.92) saturate(0.75); }
 
   /* 自动收起倒计时 */
   .progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2.5px; display: none; }
@@ -450,10 +455,25 @@
         mode === "dark" ? "dark" : mode === "light" ? "light" : "";
     };
 
-    document.getElementById("ack").addEventListener("click", () => invoke("ack"));
+    // 「知道了」的二次确认（本次任务 2）：每次点击都交给宿主侧裁决——
+    // 开关关着第一次点击就直接确认（现状行为）；开着时第一次由宿主回推
+    // 「进入确认态」把按钮换成「再点一次确认」，2 秒内点第二次宿主才确认
+    // 清卡，超时由宿主推送还原。列表的「×」与「全部确认」不在此列。
+    document.getElementById("ack").addEventListener("click", () => invoke("ack_click"));
+    window.agentbellAckArm = function (armed) {
+      const btn = document.getElementById("ack");
+      btn.textContent = armed ? "再点一次确认" : "知道了";
+      btn.classList.toggle("confirming", Boolean(armed));
+    };
     document.getElementById("open").addEventListener("click", () =>
       invoke("open_session", { id: shownId })
     );
+    // 卡片标题与正文区域的点击（本次任务 1）：执行设置里「点击卡片」选的
+    // 动作（打开对话/打开项目/确认掉），具体分流在宿主侧按当前设置执行；
+    // 右下角跳转按钮与「知道了」按钮各走各的，行为不变。
+    for (const el of [document.getElementById("title"), document.getElementById("message")]) {
+      el.addEventListener("click", () => invoke("card_blank_click", { id: shownId }));
+    }
     document.getElementById("lclose").addEventListener("click", () => invoke("dismiss_view"));
     document.getElementById("lackall").addEventListener("click", () => invoke("ack"));
     document.getElementById("hclose").addEventListener("click", () => invoke("dismiss_view"));
@@ -527,6 +547,12 @@
         reminder.duplicates > 1 ? "×" + reminder.duplicates : "";
       lastShownAt = reminder.occurred_at || null;
       document.getElementById("time").textContent = relativeTime(reminder.occurred_at);
+
+      // 「知道了」按钮复位（本次任务 2）：新卡片上屏一律回到「知道了」，
+      // 宿主侧的确认态随 show 命令一并清掉，确认窗口不串到新卡片上。
+      const ackBtn = document.getElementById("ack");
+      ackBtn.textContent = "知道了";
+      ackBtn.classList.remove("confirming");
 
       const label = AGENT_HANDOFF_LABEL[reminder.agent] || HANDOFF_LABEL[reminder.handoff] || "";
       const openBtn = document.getElementById("open");

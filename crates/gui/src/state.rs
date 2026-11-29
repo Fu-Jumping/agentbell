@@ -57,6 +57,11 @@ const MEETING_MODE_DEFAULT_MINS: u64 = 60;
 /// 用户发出新指令后几秒内卡片就该让路；扫的是几十个几百字节的小文件，开销可忽略。
 const BACK_TO_CHAT_POLL: Duration = Duration::from_secs(2);
 
+/// 「知道了」二次确认（本次任务 2）的生效窗口：确认态武装后 2 秒内点第二次
+/// 才确认清卡，超时由到点定时把按钮还原成「知道了」。生效与否以时间窗口
+/// 为准，不依赖定时是否已经跑过——两边不会打架。
+const ACK_CONFIRM_WINDOW: Duration = Duration::from_secs(2);
+
 /// 解析事件的发生时间，返回距今的秒数；解析不了按刚发生处理（返回 0）。
 pub fn occurred_age_secs(occurred_at: &str) -> i64 {
     match chrono::DateTime::parse_from_rfc3339(occurred_at) {
@@ -166,6 +171,12 @@ pub struct AppState {
     /// （键 `{agent}|{session_id}`）。重复点击同一会话时优先用它，不再重新猜；
     /// 窗口已关（核对不通过）时重新识别并覆盖。表不主动清理，重启即空。
     pub terminal_windows: Mutex<HashMap<String, TerminalWindowMemory>>,
+    /// 「知道了」二次确认（本次任务 2）的武装时刻：第一次点击记下时刻进入
+    /// 确认态，窗口内第二次点击才确认；None 表示当前不处于确认态。
+    pub ack_armed_at: Mutex<Option<Instant>>,
+    /// 二次确认还原定时的代数：重新武装或重新展示都会 +1 作废旧定时，
+    /// 旧定时到点发现代数对不上就自动作废（与轻量条滑走同一做法）。
+    pub ack_arm_epoch: Mutex<u64>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -199,6 +210,8 @@ impl AppState {
             mask_shown: Mutex::new(None),
             mask_backed_out: Mutex::new(HashSet::new()),
             terminal_windows: Mutex::new(HashMap::new()),
+            ack_armed_at: Mutex::new(None),
+            ack_arm_epoch: Mutex::new(0),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
@@ -1420,6 +1433,54 @@ impl AppState {
         self.refresh_indicators();
     }
 
+    // ---------------- 「知道了」二次确认（本次任务 2） ----------------
+
+    /// 处理卡片「知道了」的一次点击（本次任务 2）：开关关着（默认）一次点击
+    /// 直接确认清卡，与原有「知道了」完全一致；开着时按二次确认窗口判定——
+    /// 窗口内第二次点击才确认，否则进入确认态并挂 2 秒到点还原定时
+    /// （代数作废旧定时，与轻量条滑走同一做法）。
+    pub fn ack_click(&self) {
+        let enabled = self.settings.lock().unwrap().ack_double_click;
+        let now = Instant::now();
+        let armed = self.ack_armed_at.lock().unwrap().take();
+        if ack_click_confirms(enabled, armed, now) {
+            self.ack_all("ui:ack_double");
+            return;
+        }
+        if !enabled {
+            self.ack_all("ui:ack");
+            return;
+        }
+        // 第一次点击：进入确认态。武装时刻入表、代数 +1，旧还原定时到点发现
+        // 代数对不上就自动作废；新定时到点把按钮文字还原成「知道了」。
+        *self.ack_armed_at.lock().unwrap() = Some(now);
+        let epoch = {
+            let mut epoch = self.ack_arm_epoch.lock().unwrap();
+            *epoch += 1;
+            *epoch
+        };
+        crate::pipe::log("ack_arm reason=ui:ack_first_click");
+        crate::win::push_ack_arm(self, true);
+        let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(ACK_CONFIRM_WINDOW).await;
+            if *this.ack_arm_epoch.lock().unwrap() == epoch {
+                *this.ack_armed_at.lock().unwrap() = None;
+                crate::win::push_ack_arm(&this, false);
+            }
+        });
+    }
+
+    /// 清掉二次确认的武装状态（新卡片上屏、切到列表/历史视图时调用）：
+    /// 按钮文字由页面每次展示时重画还原，宿主侧状态与之对齐，确认窗口
+    /// 不会从旧卡片串到新卡片上。代数 +1 顺带作废挂着的还原定时。
+    pub fn reset_ack_arm(&self) {
+        *self.ack_armed_at.lock().unwrap() = None;
+        *self.ack_arm_epoch.lock().unwrap() += 1;
+    }
+
     /// 撤销单条提醒（自动收起 / 列表行内 ×）：只处理这一条，其他待处理保持不变。
     pub fn dismiss(&self, id: &str, reason: &str) {
         let mut pending = self.pending.lock().unwrap();
@@ -1864,6 +1925,18 @@ pub fn important_bypass_passes(bypass: bool, level: u8) -> bool {
     bypass && level >= 2
 }
 
+/// 「知道了」二次确认的点击判定纯逻辑（本次任务 2）：确认开关开着、且距上次
+/// 武装未满 2 秒窗口时，这次点击算确认生效；否则算第一次点击（进入确认态）。
+/// 窗口判定不依赖到点定时是否已经跑过——定时还原的只是按钮文字，生不生效
+/// 以时间窗口为准，两边不会打架。开关关着（默认）不走这里生效：命令端直接
+/// 确认清卡，保持现状一键清卡。
+fn ack_click_confirms(enabled: bool, armed_at: Option<Instant>, now: Instant) -> bool {
+    enabled
+        && armed_at
+            .map(|at| now.duration_since(at) < ACK_CONFIRM_WINDOW)
+            .unwrap_or(false)
+}
+
 /// 连响报警的触发判定纯逻辑（本次任务 4）：同一提醒的重复计数恰好达到阈值档
 /// 时各报一次（此前之后都不再报，一次循环里报警只响一声）。阈值探不准
 /// （0 或旁路送来的非法值）时按「永不触发」处理——保存时会回落到默认 5，
@@ -1949,6 +2022,7 @@ fn prompt_arrived(prev: Option<&str>, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::CardClickAction;
     use serde_json::json;
 
     fn state() -> (Arc<AppState>, mpsc::Receiver<AudioJob>) {
@@ -4158,5 +4232,156 @@ mod tests {
             .unwrap()
             .get("claudecode|term-s2")
             .is_none());
+    }
+
+    // ---------------- 「知道了」二次确认与点击卡片动作（本次任务 1/2） ----------------
+
+    /// 弹一条待确认提醒进待处理清单，返回提醒 id（点击动作相关测试共用）。
+    fn push_needs_input(st: &AppState, session: &str) -> String {
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": session, "title_hint": "点击动作验收"
+            }),
+            EventOrigin::Live,
+        );
+        response["reminder_id"].as_str().unwrap().to_string()
+    }
+
+    /// 「知道了」二次确认的窗口判定纯逻辑：窗口边界与开关关着的现状口径。
+    #[test]
+    fn ack_click_window_pure_logic() {
+        let now = Instant::now();
+        // 开关关着（默认）不走二次确认窗口：命令端直接确认清卡。
+        assert!(!ack_click_confirms(false, Some(now), now));
+        assert!(!ack_click_confirms(false, None, now));
+        // 开关开着：没武装过不算生效；武装后窗口内生效。
+        assert!(!ack_click_confirms(true, None, now), "没有确认态时不生效");
+        assert!(
+            ack_click_confirms(true, Some(now - Duration::from_millis(1999)), now),
+            "窗口内（差 1 毫秒满 2 秒）第二次点击生效"
+        );
+        // 窗口外（含整 2 秒边界）不算生效：由下一次点击重新武装。
+        assert!(
+            !ack_click_confirms(true, Some(now - Duration::from_secs(2)), now),
+            "整 2 秒边界已超窗"
+        );
+        assert!(!ack_click_confirms(true, Some(now - Duration::from_secs(3)), now));
+    }
+
+    #[test]
+    fn ack_click_off_clears_immediately_like_before() {
+        let (st, _audio_rx) = state();
+        assert_eq!(st.settings.lock().unwrap().ack_double_click, false);
+        push_needs_input(&st, "s-ack-off");
+        assert_eq!(st.pending(), 1);
+        // 默认关：一次点击直接清卡，与原有「知道了」完全一致。
+        st.ack_click();
+        assert_eq!(st.pending(), 0, "开关关着应一次点击即确认");
+        assert!(st.current_summary().is_null());
+    }
+
+    #[test]
+    fn ack_click_double_needs_second_click_within_window() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ack_double_click = true;
+        push_needs_input(&st, "s-ack-double");
+        assert_eq!(st.pending(), 1);
+        // 第一次点击：进入确认态，不清卡。
+        st.ack_click();
+        assert_eq!(st.pending(), 1, "第一次点击只进确认态");
+        assert!(
+            st.ack_armed_at.lock().unwrap().is_some(),
+            "确认态应已武装"
+        );
+        // 2 秒窗口内第二次点击：确认清卡，确认态随之清掉。
+        st.ack_click();
+        assert_eq!(st.pending(), 0, "窗口内第二次点击应确认");
+        assert!(st.ack_armed_at.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn ack_click_after_window_rearms_without_confirming() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ack_double_click = true;
+        push_needs_input(&st, "s-ack-timeout");
+        // 把武装时刻老化到 3 秒前，模拟「确认态已超时自动还原」。
+        *st.ack_armed_at.lock().unwrap() = Some(Instant::now() - Duration::from_secs(3));
+        // 超时后的点击算第一次：重新武装，不清卡。
+        st.ack_click();
+        assert_eq!(st.pending(), 1, "超时后的点击算第一次，不清卡");
+        assert!(st.ack_armed_at.lock().unwrap().is_some(), "应重新武装");
+        // 重新武装后的窗口内第二次点击照常生效。
+        st.ack_click();
+        assert_eq!(st.pending(), 0);
+    }
+
+    /// 切换展示视图时确认态复位：旧卡片的确认窗口不串到新卡片上。
+    #[test]
+    fn reset_ack_arm_clears_state_and_invalidates_timer() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ack_double_click = true;
+        push_needs_input(&st, "s-ack-reset");
+        st.ack_click();
+        assert!(st.ack_armed_at.lock().unwrap().is_some());
+        let epoch = *st.ack_arm_epoch.lock().unwrap();
+        // 新卡片上屏：确认态清空、代数 +1（旧还原定时到点自然作废）。
+        st.reset_ack_arm();
+        assert!(st.ack_armed_at.lock().unwrap().is_none());
+        assert_eq!(*st.ack_arm_epoch.lock().unwrap(), epoch + 1);
+    }
+
+    /// 点击卡片空白处的「确认掉」档：与「知道了」一致清卡（清卡不代替任何
+    /// 真实确认），且不吃「知道了」按钮的二次确认——空白点击是整卡范围的
+    /// 明确操作，一次点击即生效。
+    #[test]
+    fn card_blank_click_ack_mode_clears_ignoring_double_click() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ack_double_click = true;
+        st.settings.lock().unwrap().card_click_action = CardClickAction::Ack;
+        let id = push_needs_input(&st, "s-blank-ack");
+        assert_eq!(st.pending(), 1);
+        crate::win::card_blank_click_inner(&st, Some(id));
+        assert_eq!(st.pending(), 0, "「确认掉」应与「知道了」一致清卡");
+        assert!(st.current_summary().is_null());
+    }
+
+    /// 默认档「打开对话」：解析不出落点的提醒（无深链、无项目目录）点击
+    /// 不动作也不清卡——点了没反应好过把用户送错地方。
+    #[test]
+    fn card_blank_click_session_mode_without_target_does_not_clear() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().card_click_action = CardClickAction::Session;
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "claudecode", "event": "needs_input",
+                "session_id": "no-target-session"
+            }),
+            EventOrigin::Live,
+        );
+        let id = response["reminder_id"].as_str().unwrap().to_string();
+        assert_eq!(st.pending(), 1);
+        crate::win::card_blank_click_inner(&st, Some(id));
+        assert_eq!(st.pending(), 1, "解析不出落点时不动作也不清卡");
+        assert!(st.current_summary().is_object(), "卡片保持原样");
+    }
+
+    /// 「打开项目」档：没有项目可开（无工作区、无目录）时退回「打开对话」
+    /// 的默认落点，同样解析不出就不清卡。
+    #[test]
+    fn card_blank_click_workspace_mode_without_project_falls_back() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().card_click_action = CardClickAction::Workspace;
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "claudecode", "event": "needs_input",
+                "session_id": "no-project-session"
+            }),
+            EventOrigin::Live,
+        );
+        let id = response["reminder_id"].as_str().unwrap().to_string();
+        assert_eq!(st.pending(), 1);
+        crate::win::card_blank_click_inner(&st, Some(id));
+        assert_eq!(st.pending(), 1, "退回打开对话且解析不出落点时不清卡");
     }
 }

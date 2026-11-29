@@ -298,6 +298,19 @@ impl CapsulePosition {
     }
 }
 
+/// 卡片空白处的点击动作（本次任务 1）：点卡片标题与正文区域时执行的操作。
+/// 右下角跳转按钮与「知道了」按钮不受本项影响，各走各的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardClickAction {
+    /// 打开对话（默认，现状）：与卡片右下角跳转按钮同一套落点档位。
+    Session,
+    /// 打开项目：跳工作区或项目文件夹，不走会话级深链。
+    Workspace,
+    /// 确认掉：与「知道了」一致——清卡，不代替任何真实确认。
+    Ack,
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -455,6 +468,14 @@ pub struct Settings {
     /// 排候选）切到前台，找不到候选再退到打开项目目录。关掉则回到
     /// 「目录档直达、窗口档只认各家专属配置」的现状行为。默认开。
     pub auto_detect_terminal: bool,
+    /// 卡片空白处的点击动作（本次任务 1）：点卡片标题与正文区域执行的操作，
+    /// 打开对话（默认，现状）/打开项目/确认掉；右下角跳转按钮与「知道了」
+    /// 按钮不受影响。
+    pub card_click_action: CardClickAction,
+    /// 「知道了」防误触（本次任务 2）：开着时卡片上的「知道了」第一次点击
+    /// 变为「再点一次确认」，2 秒内点第二次才生效，超时自动还原；确认动作
+    /// 语义不变，待处理列表行内的「×」确认不在此列。默认关。
+    pub ack_double_click: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -546,6 +567,10 @@ impl Default for Settings {
             // 自动识别终端窗口默认开：识别是「打开窗口」档的默认增强，
             // 认不准时会按现有规则退到目录，不会比现状更糟。
             auto_detect_terminal: true,
+            // 点击卡片默认「打开对话」：与右下角跳转按钮的现状行为一致；
+            // 「知道了」默认一次点击即清卡（现状），二次确认由用户显式打开。
+            card_click_action: CardClickAction::Session,
+            ack_double_click: false,
         }
     }
 }
@@ -1702,5 +1727,57 @@ mod tests {
         );
         assert_eq!(Settings::default().capsule_position, CapsulePosition::BottomRight);
         assert_eq!(Settings::default().ui_theme, UiTheme::FollowSystem);
+    }
+
+    // ---------------- 点击卡片动作 / 确认二次点击（本次任务 1/2） ----------------
+
+    #[test]
+    fn card_click_and_ack_double_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        // 点击卡片默认「打开对话」：与右下角跳转按钮的现状行为一致。
+        assert_eq!(settings.card_click_action, CardClickAction::Session);
+        // 「知道了」默认一次点击即清卡（现状行为），二次确认由用户显式打开。
+        assert!(!settings.ack_double_click);
+    }
+
+    #[test]
+    fn card_click_and_ack_double_roundtrip() {
+        let mut settings = Settings::default();
+        settings.card_click_action = CardClickAction::Workspace;
+        settings.ack_double_click = true;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.card_click_action, CardClickAction::Workspace);
+        assert!(parsed.ack_double_click);
+        assert!(
+            raw.contains("card_click_action") && raw.contains("ack_double_click")
+        );
+
+        let mut settings = Settings::default();
+        settings.card_click_action = CardClickAction::Ack;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.card_click_action, CardClickAction::Ack);
+    }
+
+    /// 旧版 settings.json 缺这两个字段时各取默认：打开对话、一次点击即确认。
+    #[test]
+    fn old_settings_file_gets_card_click_defaults() {
+        let raw = r#"{ "position": "bottom_right", "sound": true, "voice": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert_eq!(settings.card_click_action, CardClickAction::Session);
+        assert!(!settings.ack_double_click);
+    }
+
+    /// 手改设置文件写进不认识的点击档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底。
+    #[test]
+    fn unknown_card_click_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "card_click_action": "minimize" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().card_click_action, CardClickAction::Session);
     }
 }

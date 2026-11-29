@@ -277,6 +277,21 @@
       </div>
     </div>
     <p class="hint">作用于卡片、细横条、遮罩与悬浮胶囊的自绘配色，换档即时生效、不用重启；跟随系统交给 Windows 的深浅色设置，读不了时如实退回固定深色。边缘光晕本身是级别色光带，不受主题影响。</p>
+    <div class="row">
+      <span>点击卡片</span>
+      <div class="seg" id="cardClickSeg" role="radiogroup" aria-label="点击卡片标题或正文空白处的动作">
+        <button type="button" role="radio" data-v="session">打开对话</button>
+        <button type="button" role="radio" data-v="workspace">打开项目</button>
+        <button type="button" role="radio" data-v="ack">确认掉</button>
+      </div>
+    </div>
+    <p class="hint">点卡片标题或正文区域执行这里选的动作：打开对话＝与右下角跳转按钮同一落点；打开项目＝去工作区或项目文件夹，不跳对话；确认掉＝与「知道了」一致，清卡不代表对任何事点了确认。两个按钮不受影响。</p>
+    <label class="toggle">
+      <input type="checkbox" id="ackDoubleClick" />
+      <span class="switch"></span>
+      <span>确认需二次点击</span>
+    </label>
+    <p class="hint">开着时点「知道了」先变成「再点一次确认」，2 秒内再点一次才清卡，超时自动还原；待处理列表里的「×」确认不受影响。默认关。</p>
     <p class="hint" id="indicatorLabel">常驻提醒指示——还有几条没确认的提醒，常驻显示供组合：</p>
     <label class="toggle">
       <input type="checkbox" id="indTrayBadge" />
@@ -888,6 +903,7 @@
     document.getElementById("indCapsule").checked = settings.indicator_capsule;
     document.getElementById("maskEnabled").checked = settings.mask_enabled;
     document.getElementById("autoDetectTerminal").checked = settings.auto_detect_terminal;
+    document.getElementById("ackDoubleClick").checked = settings.ack_double_click;
     document.getElementById("sound").checked = settings.sound;
     document.getElementById("voice").checked = settings.voice;
     document.getElementById("voiceDetails").checked = settings.voice_details;
@@ -919,6 +935,7 @@
     paintSeg(document.getElementById("barLingerSeg"), settings.bar_linger_secs);
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
+    paintSeg(document.getElementById("cardClickSeg"), settings.card_click_action);
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -1147,6 +1164,11 @@
     settings.auto_detect_terminal = e.target.checked;
     save();
   });
+  // 确认需二次点击（本次任务 2）：开关即时生效，下一次点「知道了」按新行为走。
+  document.getElementById("ackDoubleClick").addEventListener("change", (e) => {
+    settings.ack_double_click = e.target.checked;
+    save();
+  });
   document.getElementById("sound").addEventListener("change", (e) => {
     settings.sound = e.target.checked;
     paintSound();
@@ -1285,6 +1307,11 @@
   bindSeg(document.getElementById("uiThemeSeg"), {
     current: () => settings.ui_theme,
     set: (v) => { settings.ui_theme = v; }
+  });
+  // 点击卡片（本次任务 1）：点标题或正文区域执行的动作，下一次点击生效。
+  bindSeg(document.getElementById("cardClickSeg"), {
+    current: () => settings.card_click_action,
+    set: (v) => { settings.card_click_action = v; }
   });
 
   // ---- 音量与语速 ----

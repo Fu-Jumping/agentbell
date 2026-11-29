@@ -343,6 +343,70 @@ pub enum UsageWindowScope {
     FiveHour,
 }
 
+/// 全局快捷键的键位组合（本批）：设置页「快捷键」下拉里的固定预设档。
+/// 只开放这几个少数派组合，避开系统与常用软件的重灾区；换算成系统键位
+/// 描述的对照见 `HotkeyCombo::accelerator`（state.rs 注册时使用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyCombo {
+    /// 不绑定（默认）：开着开关但没选键位时同样不占任何键。
+    None,
+    /// Ctrl+Alt+B（打开待处理列表的建议位）。
+    CtrlAltB,
+    /// Ctrl+Alt+P（暂停/恢复的建议位）。
+    CtrlAltP,
+    /// Ctrl+Alt+M（静音切换的建议位）。
+    CtrlAltM,
+    /// Ctrl+Alt+J。
+    CtrlAltJ,
+    /// Ctrl+Alt+K。
+    CtrlAltK,
+    /// Ctrl+Alt+H。
+    CtrlAltH,
+    /// Ctrl+Alt+空格。
+    CtrlAltSpace,
+    /// Ctrl+Shift+空格。
+    CtrlShiftSpace,
+}
+
+impl HotkeyCombo {
+    /// 换算成全局快捷键插件认识的键位描述（"ctrl+alt+b" 这类写法）；
+    /// none 不绑定，返回 None。
+    pub fn accelerator(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::CtrlAltB => Some("ctrl+alt+b"),
+            Self::CtrlAltP => Some("ctrl+alt+p"),
+            Self::CtrlAltM => Some("ctrl+alt+m"),
+            Self::CtrlAltJ => Some("ctrl+alt+j"),
+            Self::CtrlAltK => Some("ctrl+alt+k"),
+            Self::CtrlAltH => Some("ctrl+alt+h"),
+            Self::CtrlAltSpace => Some("ctrl+alt+space"),
+            Self::CtrlShiftSpace => Some("ctrl+shift+space"),
+        }
+    }
+}
+
+/// 一个全局快捷键动作的绑定（本批）：启用开关 + 键位组合。
+/// 默认不启用、不绑定——所有新设置的默认值都保持现状行为不变。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyBinding {
+    /// 启用开关：关着时该动作不占任何键位。
+    pub enabled: bool,
+    /// 键位组合；none 表示未选键位（即使开着也不注册）。
+    pub combo: HotkeyCombo,
+}
+
+impl Default for HotkeyBinding {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            combo: HotkeyCombo::None,
+        }
+    }
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -529,6 +593,12 @@ pub struct Settings {
     /// 留底说明截断档（本次任务 2）：完整（默认，现状）/100 字/50 字/只留类型。
     /// 只影响留底文件里的说明内容，卡片展示与语音播报不受影响。
     pub history_message_truncate: HistoryMessageTruncate,
+    /// 全局快捷键（本批）：打开待处理列表的绑定。默认不启用、不绑定。
+    pub hotkey_open_list: HotkeyBinding,
+    /// 全局快捷键（本批）：暂停/恢复切换的绑定。默认不启用、不绑定。
+    pub hotkey_toggle_pause: HotkeyBinding,
+    /// 全局快捷键（本批）：静音切换的绑定。默认不启用、不绑定。
+    pub hotkey_toggle_mute: HotkeyBinding,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -633,6 +703,11 @@ impl Default for Settings {
             history_keep: true,
             history_keep_days: 7,
             history_message_truncate: HistoryMessageTruncate::Full,
+            // 全局快捷键默认全部不启用、不绑定（本批）：一个键都不占，
+            // 不装这套设置的用户行为与从前完全一致。
+            hotkey_open_list: HotkeyBinding::default(),
+            hotkey_toggle_pause: HotkeyBinding::default(),
+            hotkey_toggle_mute: HotkeyBinding::default(),
         }
     }
 }
@@ -946,6 +1021,11 @@ pub fn save_settings(
     let capsule_pos_changed = next.capsule_position != previous.capsule_position;
     // 提醒界面主题（形态细节 3）变化：立即推给卡片/细横条、遮罩与胶囊三个自绘页面。
     let theme_changed = next.ui_theme != previous.ui_theme;
+    // 全局快捷键（本批）变化：立即按新绑定重挂——先解绑旧键再绑新键，改动即时生效；
+    // 新键位被系统或其他程序占用时由 sync 记流水账，设置页按状态标注「键位被占用」。
+    let hotkeys_changed = next.hotkey_open_list != previous.hotkey_open_list
+        || next.hotkey_toggle_pause != previous.hotkey_toggle_pause
+        || next.hotkey_toggle_mute != previous.hotkey_toggle_mute;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state.inner().as_ref());
@@ -955,6 +1035,9 @@ pub fn save_settings(
     }
     if theme_changed {
         crate::win::apply_ui_theme(state.inner().as_ref());
+    }
+    if hotkeys_changed {
+        state.inner().sync_hotkeys();
     }
     save_async(next);
 
@@ -1006,6 +1089,14 @@ pub fn preview_voice(
 #[tauri::command]
 pub fn open_history_view(state: tauri::State<'_, Arc<AppState>>) {
     state.open_history();
+}
+
+/// 设置页「快捷键」各行的注册状态（本批）：动作 → 是否已成功注册。
+/// 开着开关且选了键位但这里返回 false，即键位被系统或其他程序占用，
+/// 界面据此在该行标注「键位被占用，换个组合」。
+#[tauri::command]
+pub fn hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    state.hotkey_status()
 }
 
 /// 设置页「嗓音」下拉的数据：本机已装的中文朗读人声。
@@ -2081,5 +2172,93 @@ mod tests {
             Settings::default().history_message_truncate,
             HistoryMessageTruncate::Full
         );
+    }
+
+    // ---------------- 全局快捷键（本批） ----------------
+
+    /// 三个快捷键动作默认全部不启用、不绑定：一个键都不占，现状行为不变。
+    /// 旧版设置文件缺这三个字段时同样各取默认。
+    #[test]
+    fn hotkey_defaults_all_off_and_unbound() {
+        let settings = Settings::default();
+        for (name, binding) in [
+            ("open_list", settings.hotkey_open_list),
+            ("toggle_pause", settings.hotkey_toggle_pause),
+            ("toggle_mute", settings.hotkey_toggle_mute),
+        ] {
+            assert!(!binding.enabled, "{name} 默认不启用");
+            assert_eq!(binding.combo, HotkeyCombo::None, "{name} 默认不绑定");
+        }
+
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(!settings.hotkey_open_list.enabled);
+        assert_eq!(settings.hotkey_open_list.combo, HotkeyCombo::None);
+        assert!(!settings.hotkey_toggle_pause.enabled);
+        assert!(!settings.hotkey_toggle_mute.enabled);
+    }
+
+    /// 绑定设置存盘读回；键位档位是封闭枚举，写进不认识的值时整份设置
+    /// 解析失败，由 load() 回到默认值兜底（全部不绑定）。
+    #[test]
+    fn hotkey_binding_roundtrip() {
+        let mut settings = Settings::default();
+        settings.hotkey_open_list = HotkeyBinding {
+            enabled: true,
+            combo: HotkeyCombo::CtrlAltB,
+        };
+        settings.hotkey_toggle_pause = HotkeyBinding {
+            enabled: true,
+            combo: HotkeyCombo::CtrlAltSpace,
+        };
+        let raw = serde_json::to_string(&settings).unwrap();
+        assert!(raw.contains("hotkey_open_list") && raw.contains("ctrl_alt_b"));
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.hotkey_open_list.combo, HotkeyCombo::CtrlAltB);
+        assert!(parsed.hotkey_open_list.enabled);
+        assert_eq!(parsed.hotkey_toggle_pause.combo, HotkeyCombo::CtrlAltSpace);
+
+        let raw = r#"{ "position": "top_left", "hotkey_open_list": { "enabled": true, "combo": "ctrl_alt_q" } }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的键位档位应导致整份设置解析失败"
+        );
+
+        // 绑定对象缺字段（手改文件只写了一半）时各字段取默认，不整份报废。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "hotkey_open_list": { "enabled": true } }"#)
+                .expect("缺 combo 字段的绑定应能解析");
+        assert!(settings.hotkey_open_list.enabled);
+        assert_eq!(settings.hotkey_open_list.combo, HotkeyCombo::None);
+    }
+
+    /// 各键位档换算出的键位描述都能被快捷键插件解析成有效的系统键位，
+    /// 且不同档解析出的键位标识互不相同（下拉里不存在两个档是同一个键）。
+    #[test]
+    fn hotkey_combos_map_to_distinct_plugin_shortcuts() {
+        use std::str::FromStr;
+        use tauri_plugin_global_shortcut::Shortcut;
+
+        let combos = [
+            HotkeyCombo::CtrlAltB,
+            HotkeyCombo::CtrlAltP,
+            HotkeyCombo::CtrlAltM,
+            HotkeyCombo::CtrlAltJ,
+            HotkeyCombo::CtrlAltK,
+            HotkeyCombo::CtrlAltH,
+            HotkeyCombo::CtrlAltSpace,
+            HotkeyCombo::CtrlShiftSpace,
+        ];
+        let mut ids = Vec::new();
+        for combo in combos {
+            let text = combo.accelerator().expect("非 none 档应换算出键位描述");
+            let shortcut =
+                Shortcut::from_str(text).unwrap_or_else(|e| panic!("{text} 应能解析：{e}"));
+            ids.push(shortcut.id());
+        }
+        let unique = ids.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), ids.len(), "各档键位应互不相同");
+        assert_eq!(HotkeyCombo::None.accelerator(), None, "none 不换算键位");
     }
 }

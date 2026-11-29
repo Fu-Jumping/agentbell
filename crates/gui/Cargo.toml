@@ -21,6 +21,9 @@ tokio.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 # Windows 系统通知（4.3）：界面框架官方现成插件，与 Tauri 2 配套。
 tauri-plugin-notification = "2"
+# 全局快捷键（本批）：同为界面框架官方现成插件，接法与通知插件一致；
+# 负责「不聚焦本程序也能按」的系统级键位（打开待处理列表/暂停恢复/静音切换）。
+tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

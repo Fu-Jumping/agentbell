@@ -27,6 +27,21 @@ fn main() {
         // Windows 系统通知插件（4.3）：提醒形式选「系统通知」时由它发出
         // 系统样式的通知条（右下角滑出，自动留在通知中心）。
         .plugin(tauri_plugin_notification::init())
+        // 全局快捷键插件（本批）：与通知插件同一套接法（依赖 + 入口注册 +
+        // capabilities 权限），负责「焦点不在本程序也能按」的系统级键位。
+        // 绑哪些键、各触发什么动作由设置决定，启动与改动时经
+        // AppState::sync_hotkeys 挂载；这里只放一个统一的分发口：
+        // 按下沿触发对应动作，松开沿忽略（Windows 会按/抬各报一次）。
+        .plugin({
+            let state = state.clone();
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |_app, shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        state.dispatch_hotkey(*shortcut);
+                    }
+                })
+                .build()
+        })
         .invoke_handler(tauri::generate_handler![
             win::ack,
             win::ack_click,
@@ -43,6 +58,7 @@ fn main() {
             indicators::capsule_open_list,
             settings::get_settings,
             settings::save_settings,
+            settings::hotkey_status,
             settings::screen_setup,
             settings::connected_agents,
             settings::pick_sound_file,
@@ -79,6 +95,9 @@ fn main() {
             // 先补发后台未运行期间积压的提醒，再开始接收新事件。
             replay_spool(&state);
             pipe::spawn(state.clone());
+            // 全局快捷键（本批）：按启动时的设置把启用的键位挂上；键位被系统
+            // 或其他程序占用时只记流水账，不阻断启动，设置页标注「键位被占用」。
+            state.sync_hotkeys();
             // 回到对话自动清卡（1.3 第 3 条）：开着时轮询会话线索目录，
             // 用户在某个对话发出新指令后几秒内清掉它的待处理卡片。
             AppState::spawn_back_to_chat_watcher(&state);
@@ -87,8 +106,17 @@ fn main() {
             quota::spawn_usage_watcher(&state);
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("AgentBell 启动失败");
+        .build(tauri::generate_context!())
+        .expect("AgentBell 启动失败")
+        .run(|_app, event| {
+            // 全局快捷键退出解绑（本批）：退出时把挂着的键位全部还回去，
+            // 不留占着组合键的空壳（进程退出系统也会回收，这里显式走一遍
+            // 保证干净退出；解绑失败不影响退出）。
+            if let tauri::RunEvent::Exit = event {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                let _ = _app.global_shortcut().unregister_all();
+            }
+        });
 }
 
 /// 通报类积压（级别 1：任务完成之类）的默认保留时长：超过就丢弃，不补发——

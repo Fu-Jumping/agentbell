@@ -93,6 +93,8 @@
   .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-faint); }
   #posLabel { color: var(--text-dim); }
   #saveHint.error { color: #dc2626; font-weight: 600; }
+  /* 全局快捷键行下的占用标注（本批）：醒目的红色提示，替代默认的浅灰说明。 */
+  .hk-bad { color: #dc2626; font-weight: 600; }
   footer .hint { margin: 0; }
 
   /* ---- 行控件：标签在左、控件在右；.sub 是挂在开关下面的子项（缩进对齐开关文字） ---- */
@@ -601,6 +603,30 @@
   </section>
 
   <section>
+    <h2>快捷键</h2>
+    <p class="hint">在电脑上任何地方按下组合键都能触发对应动作，不必先回到本程序的窗口。默认全部不启用、不绑定。</p>
+    <div class="row">
+      <span>打开待处理列表</span>
+      <label class="toggle"><input type="checkbox" id="hkEnabledOpenList" aria-label="启用「打开待处理列表」快捷键" /><span class="switch"></span></label>
+      <select id="hkComboOpenList" aria-label="打开待处理列表的键位组合"></select>
+    </div>
+    <p class="hint hk-bad" id="hkBadOpenList" hidden>键位被占用，换个组合。</p>
+    <div class="row">
+      <span>暂停 / 恢复</span>
+      <label class="toggle"><input type="checkbox" id="hkEnabledPause" aria-label="启用「暂停 / 恢复」快捷键" /><span class="switch"></span></label>
+      <select id="hkComboPause" aria-label="暂停 / 恢复的键位组合"></select>
+    </div>
+    <p class="hint hk-bad" id="hkBadPause" hidden>键位被占用，换个组合。</p>
+    <div class="row">
+      <span>静音切换</span>
+      <label class="toggle"><input type="checkbox" id="hkEnabledMute" aria-label="启用「静音切换」快捷键" /><span class="switch"></span></label>
+      <select id="hkComboMute" aria-label="静音切换的键位组合"></select>
+    </div>
+    <p class="hint hk-bad" id="hkBadMute" hidden>键位被占用，换个组合。</p>
+    <p class="hint">改动即时生效：换键位先让出旧组合再占新组合；退出本程序时键位自动全部让出。</p>
+  </section>
+
+  <section>
     <h2>启动</h2>
     <label class="toggle">
       <input type="checkbox" id="autostart" />
@@ -962,6 +988,72 @@
     document.getElementById("voiceSel").value = settings.voice_id || "";
   }
 
+  // ---- 全局快捷键（本批）：三行 = 动作名 + 启用开关 + 键位下拉 ----
+  // 预设组合与后台 HotkeyCombo 档位一一对应；none = 不绑定。
+  const HOTKEY_COMBOS = [
+    ["none", "不绑定"],
+    ["ctrl_alt_b", "Ctrl+Alt+B"],
+    ["ctrl_alt_p", "Ctrl+Alt+P"],
+    ["ctrl_alt_m", "Ctrl+Alt+M"],
+    ["ctrl_alt_j", "Ctrl+Alt+J"],
+    ["ctrl_alt_k", "Ctrl+Alt+K"],
+    ["ctrl_alt_h", "Ctrl+Alt+H"],
+    ["ctrl_alt_space", "Ctrl+Alt+空格"],
+    ["ctrl_shift_space", "Ctrl+Shift+空格"]
+  ];
+
+  const HOTKEY_ROWS = [
+    { field: "hotkey_open_list",    status: "open_list",    enable: "hkEnabledOpenList", combo: "hkComboOpenList", bad: "hkBadOpenList" },
+    { field: "hotkey_toggle_pause", status: "toggle_pause", enable: "hkEnabledPause",    combo: "hkComboPause",    bad: "hkBadPause" },
+    { field: "hotkey_toggle_mute",  status: "toggle_mute",  enable: "hkEnabledMute",     combo: "hkComboMute",     bad: "hkBadMute" }
+  ];
+
+  // 各行后台注册状态的缓存：占用标注以它为准，改完保存后马上重查。
+  let hotkeyStatus = null;
+
+  // 画三行：开关状态 + 下拉预设；已被其他行动用的组合置灰，避免两行绑同一个键。
+  function paintHotkeys() {
+    for (const row of HOTKEY_ROWS) {
+      const sel = document.getElementById(row.combo);
+      sel.innerHTML = "";
+      for (const [value, name] of HOTKEY_COMBOS) {
+        const opt = document.createElement("option");
+        opt.value = value;
+        opt.textContent = name;
+        const takenElsewhere =
+          value !== "none" &&
+          HOTKEY_ROWS.some((other) =>
+            other !== row && settings[other.field] && settings[other.field].combo === value);
+        if (takenElsewhere) opt.disabled = true;
+        if (settings[row.field].combo === value) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      document.getElementById(row.enable).checked = settings[row.field].enabled;
+    }
+    paintHotkeyBad();
+  }
+
+  // 占用标注：开着开关且选了键位、后台却没挂上 = 键位被系统或其他程序占用。
+  function paintHotkeyBad() {
+    for (const row of HOTKEY_ROWS) {
+      const binding = settings[row.field];
+      const bad = Boolean(
+        binding.enabled && binding.combo !== "none" &&
+        hotkeyStatus && hotkeyStatus[row.status] === false);
+      document.getElementById(row.bad).hidden = !bad;
+    }
+  }
+
+  // 后台查一遍各行的注册状态，画占用标注；换键位/开关保存后也查一次。
+  function refreshHotkeyStatus() {
+    invoke("hotkey_status")
+      .then((status) => {
+        hotkeyStatus = status;
+        if (settings) paintHotkeyBad();
+      })
+      .catch(() => {});
+  }
+
   function render() {
     paintPosition();
     paintSound();
@@ -1020,6 +1112,7 @@
     paintSeg(document.getElementById("cardClickSeg"), settings.card_click_action);
     paintSeg(document.getElementById("historyDaysSeg"), settings.history_keep_days);
     paintSeg(document.getElementById("historyTruncSeg"), settings.history_message_truncate);
+    paintHotkeys();
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -1094,6 +1187,7 @@
         loadVoices();
         loadScreenSetup();
         loadAgents();
+        refreshHotkeyStatus();
       })
       .catch((err) => setSaveHint("读取设置失败：" + err, true));
   }
@@ -1437,6 +1531,24 @@
     current: () => settings.history_message_truncate,
     set: (v) => { settings.history_message_truncate = v; }
   });
+
+  // ---- 全局快捷键（本批）：开关与键位改动即时生效 ----
+  // 后台保存时先解绑旧键再绑新键；新键位被占用时保存仍成功，
+  // 这里重查注册状态，让该行标出「键位被占用，换个组合」。
+  for (const row of HOTKEY_ROWS) {
+    document.getElementById(row.enable).addEventListener("change", (e) => {
+      if (!settings) return;
+      settings[row.field].enabled = e.target.checked;
+      save();
+      refreshHotkeyStatus();
+    });
+    document.getElementById(row.combo).addEventListener("change", (e) => {
+      if (!settings) return;
+      settings[row.field].combo = e.target.value;
+      save();
+      refreshHotkeyStatus();
+    });
+  }
 
   // ---- 音量与语速 ----
 

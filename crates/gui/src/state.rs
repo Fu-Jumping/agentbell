@@ -4,13 +4,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
-use crate::settings::{AlertStyle, NormalStyle, RealertPace, RepeatCooldown, Settings, VoiceScope};
+use crate::settings::{
+    AlertStyle, HotkeyBinding, NormalStyle, RealertPace, RepeatCooldown, Settings, VoiceScope,
+};
+use tauri_plugin_global_shortcut::Shortcut;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reminder {
@@ -110,6 +114,55 @@ pub struct TerminalWindowMemory {
     pub process: String,
 }
 
+/// 全局快捷键动作（本批）：设置页「快捷键」组里可绑定的三个动作，
+/// 与 settings.rs 的三个 hotkey_* 字段一一对应，触发时走各自的既有入口
+/// （打开待处理列表 / 暂停恢复切换 / 静音切换）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HotkeyAction {
+    /// 打开待处理列表（与托盘菜单「待处理列表」同一入口）。
+    OpenList,
+    /// 暂停/恢复切换（与托盘菜单「暂停/恢复（不限时）」同一入口）。
+    TogglePause,
+    /// 静音切换（与托盘菜单「取消静音/静音 30 分钟」同一套逻辑，默认 30 分钟）。
+    ToggleMute,
+}
+
+impl HotkeyAction {
+    /// 全部动作的固定清单：同步与状态查询按这个顺序遍历。
+    pub const ALL: [Self; 3] = [Self::OpenList, Self::TogglePause, Self::ToggleMute];
+
+    /// 设置页与运行流水账里的动作名（hotkey_status 的 JSON 键）。
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::OpenList => "open_list",
+            Self::TogglePause => "toggle_pause",
+            Self::ToggleMute => "toggle_mute",
+        }
+    }
+
+    /// 动作对应的设置绑定字段。
+    fn binding_of(settings: &Settings, action: Self) -> HotkeyBinding {
+        match action {
+            Self::OpenList => settings.hotkey_open_list,
+            Self::TogglePause => settings.hotkey_toggle_pause,
+            Self::ToggleMute => settings.hotkey_toggle_mute,
+        }
+    }
+
+    /// 触发动作：全部走既有入口，与托盘菜单点了同一项完全一样。
+    fn run(self, state: &AppState) {
+        match self {
+            Self::OpenList => state.open_pending_list(),
+            Self::TogglePause => {
+                state.toggle_pause();
+            }
+            Self::ToggleMute => {
+                state.toggle_mute();
+            }
+        }
+    }
+}
+
 pub struct AppState {
     pub app: OnceLock<AppHandle>,
     pub tray: OnceLock<tauri::tray::TrayIcon>,
@@ -181,6 +234,12 @@ pub struct AppState {
     /// 二次确认还原定时的代数：重新武装或重新展示都会 +1 作废旧定时，
     /// 旧定时到点发现代数对不上就自动作废（与轻量条滑走同一做法）。
     pub ack_arm_epoch: Mutex<u64>,
+    /// 全局快捷键（本批）当前成功注册的键位：动作 → 系统键位。仅存进程内存，
+    /// 重启后按设置重挂；设置改动时先解绑旧键再绑新键，即时生效。
+    pub hotkey_bound: Mutex<HashMap<HotkeyAction, Shortcut>>,
+    /// 全局快捷键（本批）注册失败（键位被系统或其他程序占用）的动作：
+    /// 设置页「键位被占用，换个组合」标注的依据。换键位或关开关即清出。
+    pub hotkey_failed: Mutex<HashSet<HotkeyAction>>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -217,6 +276,8 @@ impl AppState {
             terminal_windows: Mutex::new(HashMap::new()),
             ack_armed_at: Mutex::new(None),
             ack_arm_epoch: Mutex::new(0),
+            hotkey_bound: Mutex::new(HashMap::new()),
+            hotkey_failed: Mutex::new(HashSet::new()),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));
@@ -370,6 +431,106 @@ impl AppState {
         if self.meeting_until.lock().unwrap().take().is_some() {
             self.refresh_indicators();
         }
+    }
+
+    // ---------------- 全局快捷键（本批） ----------------
+
+    /// 把当前设置里的快捷键绑定与系统注册状态对齐：启动时挂一次，设置改动
+    /// 时再挂。每个动作先解绑旧键再绑新键，运行中改键位即时生效；新键位
+    /// 被系统或其他程序占用时注册失败，记运行流水账并登记失败（设置页据此
+    /// 标注「键位被占用，换个组合」），旧键此时已让出、不再占用。
+    /// 键位没变就不动，反复保存不刷流水账；程序没拿到界面句柄（极早期）
+    /// 直接放弃，等下次同步。
+    pub fn sync_hotkeys(&self) {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+        let Some(app) = self.app.get() else {
+            return;
+        };
+        let shortcuts = app.global_shortcut();
+        let settings = self.settings.lock().unwrap().clone();
+
+        for action in HotkeyAction::ALL {
+            let binding = HotkeyAction::binding_of(&settings, action);
+            // 目标键位：开关开着且选了键位才算要占键；其余一律解绑干净。
+            let target = if binding.enabled {
+                binding.combo.accelerator().and_then(|text| {
+                    Shortcut::from_str(text)
+                        .map_err(|e| {
+                            crate::pipe::log(&format!(
+                                "hotkey {} parse {text} failed: {e}",
+                                action.key()
+                            ));
+                        })
+                        .ok()
+                })
+            } else {
+                None
+            };
+            // 现状与目标一致就不动：已挂上同键位的、或从未占键也没失败记录的。
+            // 失败记录单独补一次清理：失败后把开关关掉，标注要跟着撤。
+            let current = self.hotkey_bound.lock().unwrap().get(&action).copied();
+            let was_failed = self.hotkey_failed.lock().unwrap().contains(&action);
+            if current == target && !was_failed {
+                continue;
+            }
+
+            // 先解绑旧键再绑新键。登记表与失败表只在改表那一瞬拿锁：
+            // 注册/解绑要等主线程回话，而快捷键按下沿的主线程分发也读同一张
+            // 表——锁着表等主线程，两边会互相等死。
+            if let Some(old) = self.hotkey_bound.lock().unwrap().remove(&action) {
+                let _ = shortcuts.unregister(old);
+            }
+            self.hotkey_failed.lock().unwrap().remove(&action);
+
+            let Some(sc) = target else {
+                continue; // 关开关或清键位：解绑即完成
+            };
+            match shortcuts.register(sc) {
+                Ok(()) => {
+                    self.hotkey_bound.lock().unwrap().insert(action, sc);
+                }
+                Err(err) => {
+                    self.hotkey_failed.lock().unwrap().insert(action);
+                    crate::pipe::log(&format!(
+                        "hotkey {} register failed (key occupied?): {err}",
+                        action.key()
+                    ));
+                }
+            }
+        }
+    }
+
+    /// 按下某个全局快捷键时分发到对应动作；只认我们自己挂上的键位。
+    /// 由插件的统一回调调用（只在按下沿触发，松开沿忽略）。
+    pub fn dispatch_hotkey(&self, pressed: Shortcut) {
+        let action = {
+            let bound = self.hotkey_bound.lock().unwrap();
+            bound
+                .iter()
+                .find(|(_, sc)| **sc == pressed)
+                .map(|(action, _)| *action)
+        };
+        if let Some(action) = action {
+            action.run(self);
+        }
+    }
+
+    /// 设置页「快捷键」各行标注的依据（本批）：动作 → 是否已成功注册。
+    /// 开着开关且选了键位但这里返回 false，即键位被系统或其他程序占用。
+    pub fn hotkey_status(&self) -> Value {
+        let bound = self.hotkey_bound.lock().unwrap();
+        Value::Object(
+            HotkeyAction::ALL
+                .iter()
+                .map(|action| {
+                    (
+                        action.key().to_string(),
+                        json!(bound.contains_key(action)),
+                    )
+                })
+                .collect(),
+        )
     }
 
     /// 免打扰时段是否生效中：设置开启且当前时间落在时段内。
@@ -4626,5 +4787,41 @@ mod tests {
         // 首次入账仍会清一次）。
         assert_eq!(*st.history_pruned_day.lock().unwrap(), None);
         assert_eq!(st.history_entries().len(), 0);
+    }
+
+    // ---------------- 全局快捷键（本批） ----------------
+
+    /// 默认全不绑定时：同步是无动作，状态查询三个动作都未注册；
+    /// 界面句柄还没就位（测试环境没有 AppHandle）时同步直接放弃，不报错。
+    /// 开着开关选了键位但注册表里没有该动作 → 状态标注占用成立。
+    #[test]
+    fn hotkey_sync_and_status_default_to_nothing_bound() {
+        use std::str::FromStr as _;
+        let (st, _audio_rx) = state();
+
+        // 默认设置：同步是无动作，句柄缺失也不报错。
+        st.sync_hotkeys();
+        let status = st.hotkey_status();
+        for action in HotkeyAction::ALL {
+            assert_eq!(
+                status[action.key()],
+                json!(false),
+                "{} 默认未注册",
+                action.key()
+            );
+        }
+
+        // 开着开关选了键位（句柄缺失挂不上）：状态仍是未注册，
+        // 设置页据此标注「键位被占用，换个组合」的判定条件成立。
+        st.settings.lock().unwrap().hotkey_open_list = crate::settings::HotkeyBinding {
+            enabled: true,
+            combo: crate::settings::HotkeyCombo::CtrlAltB,
+        };
+        st.sync_hotkeys();
+        assert_eq!(st.hotkey_status()["open_list"], json!(false));
+
+        // 分发只认已登记的键位：未注册的键位按下去是无动作，不报错。
+        let alien = Shortcut::from_str("ctrl+alt+b").expect("测试键位应能解析");
+        st.dispatch_hotkey(alien);
     }
 }

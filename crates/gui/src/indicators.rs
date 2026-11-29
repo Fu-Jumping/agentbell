@@ -6,13 +6,14 @@
 //!
 //! - 边缘光晕：一个透明置顶、鼠标穿透的窗口盖满主屏工作区，页面里画四条
 //!   8 像素光带缓缓呼吸；穿透不可用时整窗放弃（绝不拦鼠标）。
-//! - 悬浮胶囊：右下角常驻的小胶囊窗口（不穿透、可点击），点开待处理列表。
+//! - 悬浮胶囊：停靠在设置选定角落（默认右下＝现状）的小胶囊窗口（不穿透、
+//!   可点击），点开待处理列表；角落档见 settings::CapsulePosition。
 //!
 //! 两个窗口随程序启动创建并常驻隐藏；「全部确认后淡出」由页面播淡出动画、
 //! 宿主到点再隐藏窗口，期间状态再变会作废这次隐藏（代数计数，见 state.rs 的
 //! glow_epoch / capsule_epoch）——不留幽灵窗口，也不把刚来的提醒藏掉。
 
-use crate::settings::{CardScreen, Position};
+use crate::settings::CardScreen;
 use crate::state::AppState;
 use serde_json::json;
 use std::sync::OnceLock;
@@ -139,8 +140,8 @@ fn create_glow_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 悬浮胶囊窗口：右下角常驻小窗（不穿透、可点击），同样不抢键盘焦点——
-/// 点胶囊不该把用户正在打字的窗口顶掉。
+/// 悬浮胶囊窗口：常驻小窗（不穿透、可点击，停靠角落由设置决定，默认右下），
+/// 同样不抢键盘焦点——点胶囊不该把用户正在打字的窗口顶掉。
 fn create_capsule_window(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "capsule", WebviewUrl::App("capsule.html".into()))
         .title("AgentBell 悬浮胶囊")
@@ -233,6 +234,8 @@ fn sync_capsule(
         let _ = window.hide();
         return;
     }
+    // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
+    crate::win::push_current_theme(state, &window);
     match tier {
         Some(tier) => {
             bump_epoch(&state.capsule_epoch);
@@ -248,10 +251,10 @@ fn sync_capsule(
             ));
             if flash_title.is_some() {
                 // 新提醒到达：短暂展开一行标题，到点缩回常驻形态。
-                anchor_capsule(&window, CAPSULE_EXPANDED_WIDTH);
+                anchor_capsule(state, &window, CAPSULE_EXPANDED_WIDTH);
                 schedule_capsule_shrink(state);
             } else {
-                anchor_capsule(&window, CAPSULE_WIDTH);
+                anchor_capsule(state, &window, CAPSULE_WIDTH);
             }
         }
         None => {
@@ -263,18 +266,20 @@ fn sync_capsule(
     }
 }
 
-/// 按给定宽度把胶囊摆到主屏右下角（任务栏阴影区上方，位置第一版写死在这里）。
-/// 展开时以右下角为锚向左生长，不会跑出屏幕；写死而不进设置，与报告第一版口径一致。
+/// 按给定宽度把胶囊摆到设置选定的屏幕角落（形态细节 2：右下/右上/左下/左上，
+/// 默认右下＝现状；落在主屏、任务栏阴影区上方）。贴边间距与避让沿用
+/// anchor_and_show 的现状写法（16 边距 + 九宫格公式），不另起一套。
+/// 展开时以停靠角为锚生长，宽度不超过屏宽不会跑出屏幕。
 /// 注：卡片默认也落右下角，弹卡期间会短暂盖住胶囊——卡片是更重的一档临时信号，
-/// 几秒收起后胶囊自然露出，不额外错开位置。
-fn anchor_capsule(window: &WebviewWindow, width: f64) {
-    crate::win::anchor_and_show(
-        window,
-        width,
-        CAPSULE_HEIGHT,
-        Position::BottomRight,
-        CardScreen::Primary,
-    );
+/// 几秒收起后胶囊自然露出，不额外错开位置（避让沿用现状写法）。
+fn anchor_capsule(state: &AppState, window: &WebviewWindow, width: f64) {
+    let pos = state
+        .settings
+        .lock()
+        .unwrap()
+        .capsule_position
+        .to_position();
+    crate::win::anchor_and_show(window, width, CAPSULE_HEIGHT, pos, CardScreen::Primary);
 }
 
 fn bump_epoch(epoch: &std::sync::Mutex<u64>) {
@@ -298,7 +303,7 @@ fn schedule_capsule_shrink(state: &AppState) {
         }
         if let Some(app) = this.app.get() {
             if let Some(window) = app.get_webview_window("capsule") {
-                anchor_capsule(&window, CAPSULE_WIDTH);
+                anchor_capsule(&this, &window, CAPSULE_WIDTH);
             }
         }
     });

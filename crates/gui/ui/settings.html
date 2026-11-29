@@ -252,6 +252,15 @@
     </div>
     <p class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</p>
     <div class="row">
+      <span>横条停留</span>
+      <div class="seg" id="barLingerSeg" role="radiogroup" aria-label="细横条停留多久滑走">
+        <button type="button" role="radio" data-v="3">3 秒</button>
+        <button type="button" role="radio" data-v="5">5 秒</button>
+        <button type="button" role="radio" data-v="8">8 秒</button>
+      </div>
+    </div>
+    <p class="hint">细横条弹出后停留这几秒就自动滑走，默认 5 秒（现状）；普通级别选「弹卡片」时走上面的「停留时长」，与此无关。</p>
+    <div class="row">
       <span>提醒形式</span>
       <div class="seg" id="alertStyleSeg" role="radiogroup" aria-label="提醒形式">
         <button type="button" role="radio" data-v="card">弹卡片</button>
@@ -259,6 +268,15 @@
       </div>
     </div>
     <p class="hint">选系统通知时，提醒改由 Windows 右下角的系统通知弹出，并自动留在通知中心（任务栏右下角时间旁点开的面板）；提醒照常进托盘待处理、留历史、计数，语音与提示音不受影响。</p>
+    <div class="row">
+      <span>提醒界面主题</span>
+      <div class="seg" id="uiThemeSeg" role="radiogroup" aria-label="提醒界面主题">
+        <button type="button" role="radio" data-v="follow_system">跟随系统</button>
+        <button type="button" role="radio" data-v="dark">深色</button>
+        <button type="button" role="radio" data-v="light">浅色</button>
+      </div>
+    </div>
+    <p class="hint">作用于卡片、细横条、遮罩与悬浮胶囊的自绘配色，换档即时生效、不用重启；跟随系统交给 Windows 的深浅色设置，读不了时如实退回固定深色。边缘光晕本身是级别色光带，不受主题影响。</p>
     <p class="hint" id="indicatorLabel">常驻提醒指示——还有几条没确认的提醒，常驻显示供组合：</p>
     <label class="toggle">
       <input type="checkbox" id="indTrayBadge" />
@@ -273,9 +291,18 @@
     <label class="toggle">
       <input type="checkbox" id="indCapsule" />
       <span class="switch"></span>
-      <span>悬浮胶囊（右下角迷你计数，点击看列表）</span>
+      <span>悬浮胶囊（迷你计数，点击看列表）</span>
     </label>
-    <p class="hint">默认只开托盘角标。光晕贴屏幕四边缓缓呼吸、全部确认后渐隐；胶囊常驻右下角、新提醒到达时短暂展开标题。</p>
+    <div class="row sub" id="capsulePosRow">
+      <span>胶囊位置</span>
+      <div class="seg" id="capsulePosSeg" role="radiogroup" aria-label="悬浮胶囊停靠的屏幕角落">
+        <button type="button" role="radio" data-v="bottom_right">右下</button>
+        <button type="button" role="radio" data-v="top_right">右上</button>
+        <button type="button" role="radio" data-v="bottom_left">左下</button>
+        <button type="button" role="radio" data-v="top_left">左上</button>
+      </div>
+    </div>
+    <p class="hint">默认只开托盘角标。光晕贴屏幕四边缓缓呼吸、全部确认后渐隐；胶囊常驻屏幕一角（默认右下，可在上面换角落，切换即时移动）、新提醒到达时短暂展开标题。</p>
     <label class="toggle" id="maskToggle">
       <input type="checkbox" id="maskEnabled" />
       <span class="switch"></span>
@@ -800,6 +827,8 @@
     document.getElementById("usagePollRow").classList.toggle("off", !settings.usage_alert);
     // 重呼节奏只对「无人回应时再喊一声」生效：开关关着就整行变灰。
     document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
+    // 胶囊位置只对「悬浮胶囊」生效：开关关着就整行变灰。
+    document.getElementById("capsulePosRow").classList.toggle("off", !settings.indicator_capsule);
   }
 
   function paintVoiceExtras() {
@@ -887,6 +916,9 @@
     paintSeg(document.getElementById("smallTaskSeg"), settings.small_task_threshold_secs);
     paintSeg(document.getElementById("usagePollSeg"), settings.usage_poll_mins);
     paintSeg(document.getElementById("realertPaceSeg"), settings.realert_pace);
+    paintSeg(document.getElementById("barLingerSeg"), settings.bar_linger_secs);
+    paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
+    paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
 
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
@@ -1238,6 +1270,21 @@
   bindSeg(document.getElementById("usagePollSeg"), {
     current: () => settings.usage_poll_mins,
     set: (v) => { settings.usage_poll_mins = Number(v); }
+  });
+  // 横条停留（形态细节 1）：细横条弹出后停留几秒滑走，下一次展示生效。
+  bindSeg(document.getElementById("barLingerSeg"), {
+    current: () => settings.bar_linger_secs,
+    set: (v) => { settings.bar_linger_secs = Number(v); }
+  });
+  // 胶囊位置（形态细节 2）：换档即时把胶囊挪到新角落（后台联动）。
+  bindSeg(document.getElementById("capsulePosSeg"), {
+    current: () => settings.capsule_position,
+    set: (v) => { settings.capsule_position = v; }
+  });
+  // 提醒界面主题（形态细节 3）：换档即时推给三个自绘页面（后台联动）。
+  bindSeg(document.getElementById("uiThemeSeg"), {
+    current: () => settings.ui_theme,
+    set: (v) => { settings.ui_theme = v; }
   });
 
   // ---- 音量与语速 ----

@@ -255,6 +255,49 @@ pub enum RealertPace {
     Persistent,
 }
 
+/// 提醒界面主题（形态细节 3）：卡片、细横条、遮罩、悬浮胶囊这几块自绘界面
+/// 的深浅配色档。光晕本身是级别色光带，不受主题影响。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTheme {
+    /// 跟随系统（默认，现状行为）：不干预页面配色，交给界面框架读系统深浅的
+    /// 现成能力（页面里 light-dark() 双值变量 + CSS color-scheme）；框架
+    /// 读不了系统深浅时页面自行降级为固定深色。
+    FollowSystem,
+    /// 固定深色。
+    Dark,
+    /// 固定浅色。
+    Light,
+}
+
+/// 悬浮胶囊停靠的屏幕角落（形态细节 2）：右下（默认，现状）/右上/左下/左上。
+/// 贴边间距与避让沿用弹窗九宫格 `Position::place` 的现状写法，不另起一套。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapsulePosition {
+    /// 右下角（默认，现状行为）。
+    BottomRight,
+    /// 右上角。
+    TopRight,
+    /// 左下角。
+    BottomLeft,
+    /// 左上角。
+    TopLeft,
+}
+
+impl CapsulePosition {
+    /// 换算成弹窗九宫格的角落位置：胶囊与卡片共用同一套贴边摆放逻辑
+    /// （任务栏上方留 16 边距等），只换落点、不改算法。
+    pub fn to_position(self) -> Position {
+        match self {
+            Self::BottomRight => Position::BottomRight,
+            Self::TopRight => Position::TopRight,
+            Self::BottomLeft => Position::BottomLeft,
+            Self::TopLeft => Position::TopLeft,
+        }
+    }
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -320,6 +363,13 @@ pub struct Settings {
     /// 普通级别（已完成/普通通报）的提示形式（4.4）：完整卡片，或屏幕底边的
     /// 轻量提示条。待确认与出错不受影响，仍走完整卡片。
     pub normal_style: NormalStyle,
+    /// 细横条弹出后自动滑走的秒数（形态细节 1）：固定档 3/5/8 秒，界外的值在
+    /// 保存时回到默认 5（与原有写死的滑走时长一致）。只对细横条形态生效，
+    /// 完整卡片走「停留时长」，两者互不相干。
+    pub bar_linger_secs: u32,
+    /// 提醒界面主题（形态细节 3）：跟随系统（默认，现状）/深色/浅色，作用于
+    /// 卡片、细横条、遮罩与悬浮胶囊的自绘配色；光晕是级别色光带，不受影响。
+    pub ui_theme: UiTheme,
     /// 启动后补发积压提醒的策略（2.9）：默认「重要全补、普通通报只补最近 1 小时」。
     pub replay_mode: ReplayMode,
     /// 普通通报补发的保留档（2.9）：最近 1 小时/12 小时/24 小时/不补。
@@ -356,8 +406,12 @@ pub struct Settings {
     pub indicator_tray_badge: bool,
     /// 屏幕边缘光晕：四边一圈级别色呼吸灯（4.2），鼠标穿透不可点。
     pub indicator_edge_glow: bool,
-    /// 悬浮胶囊：屏幕右下角的迷你计数，点击打开待处理列表（4.5）。
+    /// 悬浮胶囊：屏幕角落的迷你计数，点击打开待处理列表（4.5），
+    /// 停靠哪个角落由 capsule_position 决定（默认右下＝现状）。
     pub indicator_capsule: bool,
+    /// 悬浮胶囊停靠的屏幕角落（形态细节 2）：右下（默认，现状）/右上/左下/左上。
+    /// 换档即时把胶囊挪到新角落；贴边间距与避让沿用现状写法。
+    pub capsule_position: CapsulePosition,
     /// 全屏聚焦遮罩（4.7）：待确认/出错提醒挂满设定分钟还没确认时，升级为
     /// 半透明遮罩盖住主屏工作区、中央一张放大确认卡（只有「知道了」「打开对话」
     /// 两个按钮）。默认关——它是重呼之后的最后一级干预，慎用。定时独立于
@@ -441,10 +495,13 @@ impl Default for Settings {
             realert: true,
             // 重呼节奏默认「标准」档，与原有写死的 30 秒/2 分钟/3 轮完全一致。
             realert_pace: RealertPace::Standard,
-            // 停留时长沿用此前写死的 8 秒；待确认卡片默认常驻；普通级别默认弹完整卡片。
+            // 停留时长沿用此前写死的 8 秒；待确认卡片默认常驻；普通级别默认弹完整卡片；
+            // 细横条滑走时长沿用此前写死的 5 秒；主题默认跟随系统（现状行为）。
             auto_hide_secs: 8,
             needs_input_auto_hide: false,
             normal_style: NormalStyle::Card,
+            bar_linger_secs: 5,
+            ui_theme: UiTheme::FollowSystem,
             // 启动补发沿用原有写死的行为：重要全补、普通通报只补最近 1 小时。
             replay_mode: ReplayMode::Normal,
             notify_replay_window: NotifyReplayWindow::OneHour,
@@ -468,6 +525,8 @@ impl Default for Settings {
             indicator_tray_badge: true,
             indicator_edge_glow: false,
             indicator_capsule: false,
+            // 胶囊停靠默认右下角（现状行为）。
+            capsule_position: CapsulePosition::BottomRight,
             // 全屏遮罩是最后一级干预手段，默认关；超时档取中间的 5 分钟。
             mask_enabled: false,
             mask_timeout_mins: 5,
@@ -663,10 +722,22 @@ fn clamp_rapid_repeat_threshold(count: u32) -> u32 {
     }
 }
 
+/// 「横条停留」的秒数档只认这几档（形态细节 1）：3/5/8 秒。
+/// 设置页分段按钮只会送出这几档；手改设置文件等旁路送来别的值时回到默认 5 秒
+/// （与原有写死的细横条滑走时长一致）。
+fn clamp_bar_linger_secs(secs: u32) -> u32 {
+    match secs {
+        3 | 5 | 8 => secs,
+        _ => 5,
+    }
+}
+
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
-/// position 与 card_screen 是封闭枚举，收到即代表取值合法，音量再做一次范围钳制。
+/// position、card_screen、capsule_position、ui_theme 都是封闭枚举，收到即代表
+/// 取值合法，音量与各固定档再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
-/// 换了位置或落点屏幕时顺手把已经挂着的卡片挪过去，切换后马上能看到效果。
+/// 换了位置或落点屏幕时顺手把已经挂着的卡片挪过去；换了胶囊位置同样把胶囊
+/// 挪到新角落；换了提醒界面主题则把新档推给三个自绘页面——切换后马上能看到效果。
 #[tauri::command]
 pub fn save_settings(
     state: tauri::State<'_, Arc<AppState>>,
@@ -685,6 +756,7 @@ pub fn save_settings(
     next.small_task_threshold_secs = clamp_small_task_threshold_secs(next.small_task_threshold_secs);
     next.usage_poll_mins = clamp_usage_poll_mins(next.usage_poll_mins);
     next.rapid_repeat_threshold = clamp_rapid_repeat_threshold(next.rapid_repeat_threshold);
+    next.bar_linger_secs = clamp_bar_linger_secs(next.bar_linger_secs);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -733,12 +805,20 @@ pub fn save_settings(
     let indicators_changed = next.indicator_tray_badge != previous.indicator_tray_badge
         || next.indicator_edge_glow != previous.indicator_edge_glow
         || next.indicator_capsule != previous.indicator_capsule;
+    // 胶囊位置（形态细节 2）变化：立即把胶囊挪到新角落（开关开着时才真的在屏上，
+    // 关着时同步是空动作）。
+    let capsule_pos_changed = next.capsule_position != previous.capsule_position;
+    // 提醒界面主题（形态细节 3）变化：立即推给卡片/细横条、遮罩与胶囊三个自绘页面。
+    let theme_changed = next.ui_theme != previous.ui_theme;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state.inner().as_ref());
     }
-    if indicators_changed {
+    if indicators_changed || capsule_pos_changed {
         crate::indicators::sync(state.inner().as_ref());
+    }
+    if theme_changed {
+        crate::win::apply_ui_theme(state.inner().as_ref());
     }
     save_async(next);
 
@@ -1513,5 +1593,114 @@ mod tests {
             "不认识的档位值应导致整份设置解析失败"
         );
         assert_eq!(Settings::default().realert_pace, RealertPace::Standard);
+    }
+
+    // ---------------- 形态细节三项：横条停留 / 胶囊位置 / 提醒界面主题 ----------------
+
+    #[test]
+    fn bar_linger_secs_accepts_only_known_steps() {
+        // 设置页分段按钮的 3/5/8 三档原样保留。
+        for secs in [3, 5, 8] {
+            assert_eq!(clamp_bar_linger_secs(secs), secs);
+        }
+        // 旁路送来的界外值回到默认 5 秒（与原有写死的滑走时长一致）。
+        assert_eq!(clamp_bar_linger_secs(0), 5, "界外的值回到默认 5 秒");
+        assert_eq!(clamp_bar_linger_secs(4), 5);
+        assert_eq!(clamp_bar_linger_secs(15), 5);
+    }
+
+    #[test]
+    fn capsule_position_maps_to_grid_corners() {
+        // 四个档位一一对应到弹窗九宫格的四个角：贴边与留白逻辑全部沿用现状写法。
+        assert_eq!(
+            CapsulePosition::BottomRight.to_position(),
+            Position::BottomRight
+        );
+        assert_eq!(CapsulePosition::TopRight.to_position(), Position::TopRight);
+        assert_eq!(
+            CapsulePosition::BottomLeft.to_position(),
+            Position::BottomLeft
+        );
+        assert_eq!(CapsulePosition::TopLeft.to_position(), Position::TopLeft);
+    }
+
+    #[test]
+    fn place_capsule_corners_keep_margin_anchoring() {
+        // 140×36 的胶囊在 1920×1040 工作区、16 边距下四个角的落点：
+        // 右下＝现状行为（右下角收紧），其余三角按九宫格同一套公式安放。
+        let (wx, wy, ww, wh, cw, ch, m) = (0, 0, 1920, 1040, 140, 36, 16);
+        let (x, y) = Position::BottomRight.place(wx, wy, ww, wh, cw, ch, m);
+        assert_eq!((x, y), (ww - cw - m, wh - ch - m));
+        let (x, y) = Position::TopRight.place(wx, wy, ww, wh, cw, ch, m);
+        assert_eq!((x, y), (ww - cw - m, m));
+        let (x, y) = Position::BottomLeft.place(wx, wy, ww, wh, cw, ch, m);
+        assert_eq!((x, y), (m, wh - ch - m));
+        let (x, y) = Position::TopLeft.place(wx, wy, ww, wh, cw, ch, m);
+        assert_eq!((x, y), (m, m));
+    }
+
+    #[test]
+    fn form_detail_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        // 横条停留默认 5 秒＝原有写死的滑走时长；胶囊默认右下角；主题默认跟随系统。
+        assert_eq!(settings.bar_linger_secs, 5);
+        assert_eq!(settings.capsule_position, CapsulePosition::BottomRight);
+        assert_eq!(settings.ui_theme, UiTheme::FollowSystem);
+    }
+
+    #[test]
+    fn form_detail_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.bar_linger_secs = 3;
+        settings.capsule_position = CapsulePosition::TopLeft;
+        settings.ui_theme = UiTheme::Dark;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.bar_linger_secs, 3);
+        assert_eq!(parsed.capsule_position, CapsulePosition::TopLeft);
+        assert_eq!(parsed.ui_theme, UiTheme::Dark);
+        assert!(
+            raw.contains("bar_linger_secs")
+                && raw.contains("capsule_position")
+                && raw.contains("ui_theme")
+        );
+
+        let mut settings = Settings::default();
+        settings.bar_linger_secs = 8;
+        settings.capsule_position = CapsulePosition::TopRight;
+        settings.ui_theme = UiTheme::Light;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.bar_linger_secs, 8);
+        assert_eq!(parsed.capsule_position, CapsulePosition::TopRight);
+        assert_eq!(parsed.ui_theme, UiTheme::Light);
+    }
+
+    /// 旧版 settings.json 缺这三个字段时各取默认：5 秒、右下角、跟随系统，
+    /// 与「所有新设置默认值保持现状行为」一致。
+    #[test]
+    fn old_settings_file_gets_form_detail_defaults() {
+        let raw = r#"{ "position": "top_left", "sound": true, "voice": true }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("旧版设置文件应能解析");
+        assert_eq!(settings.bar_linger_secs, 5);
+        assert_eq!(settings.capsule_position, CapsulePosition::BottomRight);
+        assert_eq!(settings.ui_theme, UiTheme::FollowSystem);
+    }
+
+    /// 手改设置文件写进不认识的胶囊位置/主题档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底。
+    #[test]
+    fn unknown_form_detail_values_fall_back_to_defaults() {
+        let raw = r#"{
+            "position": "top_left",
+            "capsule_position": "left_center",
+            "ui_theme": "sepia"
+        }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().capsule_position, CapsulePosition::BottomRight);
+        assert_eq!(Settings::default().ui_theme, UiTheme::FollowSystem);
     }
 }

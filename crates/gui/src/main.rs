@@ -65,6 +65,10 @@ fn main() {
             if let Err(err) = win::create_mask_window(app.handle()) {
                 pipe::log(&format!("create mask window failed: {err}"));
             }
+            // 提醒界面主题（形态细节 3）：启动即把当前档推给卡片/细横条、遮罩与
+            // 胶囊三个自绘页面，跟随系统/深色/浅色都从这里起步；设置页换档时
+            // 同样即时推送，无需重启。
+            win::apply_ui_theme(&state);
             win::create_tray(app.handle(), state.clone())?;
             // 先补发后台未运行期间积压的提醒，再开始接收新事件。
             replay_spool(&state);

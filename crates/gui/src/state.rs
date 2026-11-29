@@ -49,9 +49,10 @@ const SESSION_SEQ_TTL: Duration = Duration::from_secs(60 * 60);
 /// 会议模式时长的默认档（分钟）：托盘菜单出 30 分钟/1 小时/2 小时三项，
 /// 旁路送来的非法值回落到这一档（现状 1 小时）。校验见 `clamp_meeting_mins`。
 const MEETING_MODE_DEFAULT_MINS: u64 = 60;
-/// 轻量提示条（4.4）的停留时长：弹出一行通报后自动滑走，报告口径 4–6 秒，取中 5 秒。
-/// 与「停留时长」设置无关——细条是「路过瞥一眼」的形态，不提供常驻档。
-const BAR_LINGER: Duration = Duration::from_secs(5);
+// 轻量提示条（4.4）的停留时长：弹出一行通报后自动滑走，秒数由设置的
+// 「横条停留」档决定（3/5/8 秒，默认 5＝原有写死的取值，见 settings::bar_linger_secs）。
+// 与「停留时长」设置无关——细条是「路过瞥一眼」的形态，不提供常驻档。
+
 /// 回到对话自动清卡（1.3 第 3 条）的轮询间隔：每 2 秒扫一遍会话线索目录。
 /// 用户发出新指令后几秒内卡片就该让路；扫的是几十个几百字节的小文件，开销可忽略。
 const BACK_TO_CHAT_POLL: Duration = Duration::from_secs(2);
@@ -730,18 +731,20 @@ impl AppState {
 
     /// 轻量提示条到点自动滑走：每次展示（含连发更新计数）都重挂一次，
     /// 滑走时刻从最后一次展示算起；期间有更新的展示（代数变化）旧定时报废。
+    /// 停留秒数取设置的「横条停留」档（形态细节 1），换档对下一次展示生效。
     pub fn arm_bar_autohide(&self, reminder_id: &str) {
         let Some(this) = self.self_ref.get().and_then(|w| w.upgrade()) else {
             return;
         };
         let id = reminder_id.to_string();
+        let linger = bar_linger_duration(self.settings.lock().unwrap().bar_linger_secs);
         let epoch = {
             let mut epoch = self.bar_epoch.lock().unwrap();
             *epoch += 1;
             *epoch
         };
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(BAR_LINGER).await;
+            tokio::time::sleep(linger).await;
             if *this.bar_epoch.lock().unwrap() == epoch {
                 this.collapse(&id, "bar:slide-away");
             }
@@ -1890,6 +1893,12 @@ fn clamp_meeting_mins(mins: u64) -> u64 {
         30 | 60 | 180 => mins,
         _ => MEETING_MODE_DEFAULT_MINS,
     }
+}
+
+/// 细横条停留秒数 → 滑走等待时长（形态细节 1 的纯逻辑换算）。秒数来自设置，
+/// 保存时已钳制在 3/5/8 档，这里只做机械换算，测试覆盖三档与默认值。
+fn bar_linger_duration(secs: u32) -> Duration {
+    Duration::from_secs(u64::from(secs))
 }
 
 /// 这一轮任务跑了多久（1.3 第 1 条忙碌阈值的时长计算）：从「开始信号」
@@ -3530,6 +3539,19 @@ mod tests {
             *st.bar_epoch.lock().unwrap(),
             epoch_after_first + 1,
             "重新展示应使旧滑走定时报废"
+        );
+    }
+
+    /// 细横条停留秒数换算（形态细节 1）：三档与默认值，滑走等待跟着设置走。
+    #[test]
+    fn bar_linger_duration_follows_setting_secs() {
+        assert_eq!(bar_linger_duration(3), Duration::from_secs(3));
+        assert_eq!(bar_linger_duration(5), Duration::from_secs(5));
+        assert_eq!(bar_linger_duration(8), Duration::from_secs(8));
+        // 默认 5 秒＝原有写死的滑走时长（现状行为不变）。
+        assert_eq!(
+            bar_linger_duration(Settings::default().bar_linger_secs),
+            Duration::from_secs(5)
         );
     }
 

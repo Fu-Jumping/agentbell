@@ -42,6 +42,43 @@
     --accent-ink: light-dark(#ffffff, #2a0d0d);
   }
 
+  /* 界面框架读不了系统深浅（不支持 light-dark() 的旧内核，极少见）时的保底：
+     整页固定为深色侧取值——如实降级，不假装还能跟随系统。 */
+  html.no-lightdark {
+    color-scheme: dark;
+    --accent: #34d399;
+    --accent-soft: rgba(52, 211, 153, 0.14);
+    --accent-glow: rgba(52, 211, 153, 0.10);
+    --accent-ink: #062018;
+    --text: #f5f5f7;
+    --text-title: #f8f8fa;
+    --text-dim: rgba(255, 255, 255, 0.55);
+    --text-faint: rgba(255, 255, 255, 0.42);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-soft: rgba(255, 255, 255, 0.07);
+    --bg-top: rgba(34, 36, 40, 0.97);
+    --bg-bottom: rgba(17, 18, 22, 0.97);
+    --ghost-bg: rgba(255, 255, 255, 0.06);
+    --ghost-bg-hover: rgba(255, 255, 255, 0.11);
+    --ghost-text: rgba(255, 255, 255, 0.72);
+    --shadow-color: rgba(0, 0, 0, 0.55);
+    --inset-hl: rgba(255, 255, 255, 0.05);
+    --row-hover: rgba(255, 255, 255, 0.05);
+    --divider: rgba(255, 255, 255, 0.07);
+  }
+  html.no-lightdark .card.level-2, html.no-lightdark .listcard.level-2, html.no-lightdark .row.level-2 {
+    --accent: #fbbf24;
+    --accent-soft: rgba(251, 191, 36, 0.14);
+    --accent-glow: rgba(251, 191, 36, 0.10);
+    --accent-ink: #241a04;
+  }
+  html.no-lightdark .card.level-3, html.no-lightdark .listcard.level-3, html.no-lightdark .row.level-3 {
+    --accent: #f87171;
+    --accent-soft: rgba(248, 113, 113, 0.15);
+    --accent-glow: rgba(248, 113, 113, 0.12);
+    --accent-ink: #2a0d0d;
+  }
+
   html, body {
     margin: 0;
     padding: 0;
@@ -397,6 +434,21 @@
         window.__TAURI__.core.invoke(command, args || {}).catch(() => {});
       }
     }
+
+    // ---------------- 提醒界面主题（卡片/细横条/列表/历史共用本页配色） ----------------
+    // 页面变量全部是 light-dark() 双值，「跟随系统」不干预——交给界面框架读系统
+    // 深浅的现成能力（CSS 的 color-scheme 与 light-dark()）；宿主把设置档推过来后，
+    // 深色/浅色档强制 color-scheme，切档即时生效、不用重启。框架不支持
+    // light-dark() 时（旧内核，极少见）如实降级为固定深色（no-lightdark 变量表）。
+    const themeRoot = document.documentElement;
+    if (!(window.CSS && CSS.supports && CSS.supports("color", "light-dark(#000, #fff)"))) {
+      themeRoot.classList.add("no-lightdark");
+    }
+    window.agentbellTheme = function (mode) {
+      if (themeRoot.classList.contains("no-lightdark")) return;
+      themeRoot.style.colorScheme =
+        mode === "dark" ? "dark" : mode === "light" ? "light" : "";
+    };
 
     document.getElementById("ack").addEventListener("click", () => invoke("ack"));
     document.getElementById("open").addEventListener("click", () =>

@@ -1,4 +1,4 @@
-use crate::settings::{CardScreen, Position};
+use crate::settings::{CardScreen, Position, UiTheme};
 use crate::state::{AppState, CardKind, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -235,6 +235,9 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
         return;
     };
 
+    // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
+    push_current_theme(state, &window);
+
     let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
 
     // 普通级别（已完成/普通通报）可配置成屏幕底边的轻量提示条（4.4）：
@@ -467,6 +470,8 @@ pub fn show_mask(state: &AppState, reminder: &Reminder) {
         crate::pipe::log("show_mask: mask window missing");
         return;
     };
+    // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
+    push_current_theme(state, &window);
     let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
     let _ = window.eval(&format!(
         "window.agentbellMask && window.agentbellMask({payload});"
@@ -489,6 +494,50 @@ pub fn hide_mask(state: &AppState) {
 fn hwnd_of(window: &WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
     let raw = window.hwnd().ok()?;
     Some(windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void))
+}
+
+// ---------------- 提醒界面主题（形态细节 3） ----------------
+
+/// 「提醒界面主题」档位 → 页面脚本里的模式名（纯逻辑换算，测试覆盖）。
+/// 跟随系统传 system：页面不干预配色，交给界面框架读系统深浅的现成能力。
+fn ui_theme_mode(theme: UiTheme) -> &'static str {
+    match theme {
+        UiTheme::FollowSystem => "system",
+        UiTheme::Dark => "dark",
+        UiTheme::Light => "light",
+    }
+}
+
+/// 把当前设置的主题档推给三块自绘界面（卡片/细横条、遮罩、悬浮胶囊）：
+/// 「跟随系统」传 system，页面交给界面框架读系统深浅的现成能力（CSS 的
+/// color-scheme 与 light-dark() 双值变量）；框架读不了系统深浅时页面自行
+/// 降级为固定深色。光晕是级别色光带，不受主题影响，不在推送范围。
+/// 网页窗口随启动创建并常驻，隐藏时同样收得到推送——换档即时生效，无需重启。
+pub fn apply_ui_theme(state: &AppState) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
+    for name in ["card", "mask", "capsule"] {
+        if let Some(window) = app.get_webview_window(name) {
+            push_theme_once(&window, mode);
+        }
+    }
+}
+
+/// 把主题档推给单个网页窗口：页面脚本还没定义 agentbellTheme（刚启动、页面
+/// 仍在加载）时静默跳过，后续展示与设置变更会再推，不会永久丢档。
+fn push_theme_once(window: &WebviewWindow, mode: &str) {
+    let _ = window.eval(&format!(
+        "window.agentbellTheme && window.agentbellTheme(\"{mode}\");"
+    ));
+}
+
+/// 按当前设置把主题档推给一扇窗口：各展示路径在弹出前各补一次，堵住
+/// 「启动推送早于页面脚本加载完成」的丢档窗口。
+pub fn push_current_theme(state: &AppState, window: &WebviewWindow) {
+    let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
+    push_theme_once(window, mode);
 }
 
 // ---------------- 全屏感知与键鼠空闲查询（3.5 / 1.3-2） ----------------
@@ -1498,5 +1547,15 @@ mod tests {
         // 而不是「计数值一大一小」直觉下的天文数字。
         let near_wrap = u32::MAX - 1_000;
         assert_eq!(input_idle_secs(near_wrap, 2_000), 3);
+    }
+
+    // ---------------- 提醒界面主题（形态细节 3） ----------------
+
+    #[test]
+    fn ui_theme_mode_names_cover_three_tiers() {
+        // 跟随系统传 system：页面把 color-scheme 交回样式表，由框架跟系统走。
+        assert_eq!(ui_theme_mode(UiTheme::FollowSystem), "system");
+        assert_eq!(ui_theme_mode(UiTheme::Dark), "dark");
+        assert_eq!(ui_theme_mode(UiTheme::Light), "light");
     }
 }

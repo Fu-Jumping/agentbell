@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AgentBell 悬浮胶囊</title>
 <style>
-  /* 窗口本体透明，胶囊圆角外的部分透出桌面。 */
+  /* 窗口本体透明，胶囊圆角外的部分透出桌面。
+     color-scheme 放在根元素：胶囊底色的 light-dark() 双值由它决定，
+     提醒界面主题（跟随系统/深色/浅色）也由宿主在这里强制。 */
   html, body {
     margin: 0;
     padding: 0;
@@ -13,6 +15,7 @@
     height: 100%;
     background: transparent;
     overflow: hidden;
+    color-scheme: light dark;
     font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
@@ -36,8 +39,11 @@
     color: #f5f5f7;
     opacity: 1;
     transition: opacity 0.35s ease;
-    color-scheme: light dark;
   }
+
+  /* 界面框架读不了系统深浅（不支持 light-dark() 的旧内核，极少见）时的保底：
+     底色固定为深色侧取值——如实降级，不假装还能跟随系统。 */
+  html.no-lightdark .pill { background: rgba(22, 24, 28, 0.94); }
   .pill.off {
     opacity: 0;
     pointer-events: none;
@@ -103,6 +109,21 @@
     }
 
     const pill = document.getElementById("pill");
+
+    // ---------------- 提醒界面主题 ----------------
+    // 胶囊底色是 light-dark() 双值，「跟随系统」不干预——交给界面框架读系统
+    // 深浅的现成能力（CSS 的 color-scheme，已放在根元素）；宿主推送深色/浅色档
+    // 时强制 color-scheme，换档即时生效。框架不支持 light-dark() 时如实降级为
+    // 固定深色（no-lightdark 的底色表）。
+    const themeRoot = document.documentElement;
+    if (!(window.CSS && CSS.supports && CSS.supports("color", "light-dark(#000, #fff)"))) {
+      themeRoot.classList.add("no-lightdark");
+    }
+    window.agentbellTheme = function (mode) {
+      if (themeRoot.classList.contains("no-lightdark")) return;
+      themeRoot.style.colorScheme =
+        mode === "dark" ? "dark" : mode === "light" ? "light" : "";
+    };
 
     // 点击胶囊：打开现有待处理列表视图（与托盘「待处理列表」同一入口，4.5）。
     pill.addEventListener("click", () => invoke("capsule_open_list"));

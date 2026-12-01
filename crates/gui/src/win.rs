@@ -355,6 +355,8 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
     push_current_theme(state, &window);
     // 弹窗密度档（第 3 波）同理补推：页面字号与行距按它切整组样式。
     push_current_density(state, &window);
+    // 减弱动态档（第 7 波）同理补推：页面按它取消弹跳与脉冲等动画。
+    push_current_reduce_motion(state, &window);
 
     // 新卡片上屏即复位「知道了」的二次确认态（本次任务 2）：按钮文字由页面
     // 重画还原，宿主侧的武装状态一并清掉，确认窗口不从旧卡片串到新卡片。
@@ -626,6 +628,8 @@ pub fn show_mask(state: &AppState, reminder: &Reminder) {
     };
     // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
     push_current_theme(state, &window);
+    // 减弱动态档（第 7 波）同理补推：遮罩直接显现不做淡入缩放。
+    push_current_reduce_motion(state, &window);
     // 防窥模式（第 3 波）：全屏确认卡同样只留助手名、类型与标题，
     // 正文详情与项目名隐藏——遮罩盖满整屏，旁边看得更清楚。
     let shown = display_reminder(state, reminder);
@@ -695,6 +699,39 @@ fn push_theme_once(window: &WebviewWindow, mode: &str) {
 pub fn push_current_theme(state: &AppState, window: &WebviewWindow) {
     let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
     push_theme_once(window, mode);
+}
+
+// ---------------- 减弱弹窗与光晕动态效果（第 7 波 reduce-motion） ----------------
+
+/// 把当前设置的「减弱动态效果」推给卡片、遮罩与光晕三个自绘页面：页面给
+/// html 挂上 reduce-motion 类后取消弹跳入场、脉冲光圈、细横条滑动、光晕
+/// 呼吸与遮罩淡入缩放。网页窗口随启动创建并常驻，隐藏时同样收得到推送——
+/// 换档即时生效，无需重启；页面脚本还没定义处理函数（刚启动、仍在加载）
+/// 时静默跳过，随后的展示与光晕点亮路径会再补推，不会永久丢档。
+pub fn apply_reduce_motion(state: &AppState) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let on = state.settings.lock().unwrap().reduce_motion;
+    for name in ["card", "mask", "glow"] {
+        if let Some(window) = app.get_webview_window(name) {
+            push_reduce_motion_once(&window, on);
+        }
+    }
+}
+
+/// 把减弱动态档推给单个网页窗口（页面侧 agentbellReduceMotion）。
+fn push_reduce_motion_once(window: &WebviewWindow, on: bool) {
+    let _ = window.eval(&format!(
+        "window.agentbellReduceMotion && window.agentbellReduceMotion({on});"
+    ));
+}
+
+/// 按当前设置把减弱动态档推给一扇窗口：各展示路径与光晕点亮在推送前各补
+/// 一次，堵住「启动推送早于页面脚本加载完成」的丢档窗口。
+pub fn push_current_reduce_motion(state: &AppState, window: &WebviewWindow) {
+    let on = state.settings.lock().unwrap().reduce_motion;
+    push_reduce_motion_once(window, on);
 }
 
 /// 把「知道了」的二次确认态推给卡片页面（本次任务 2）：armed=true 时按钮
@@ -1328,6 +1365,30 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
         crate::pipe::log("handoff agent=dsh mode=focus miss, falling back to deep link");
     }
 
+    // 按助手回跳方式（第 7 波 agent-handoff-preference）：同时具备桌面端与
+    // 命令行版的助手（如 Codex，深链只会拉起桌面端）被用户放进「优先切回
+    // 终端窗口」清单后，点击卡片先切回发起会话的终端窗口，找不到候选再走
+    // 桌面端深链等默认落点。默认清单为空＝全部「自动」，此处完全不参与，
+    // 与改动前的行为逐字一致。仍受「自动识别终端窗口」总开关与助手白名单
+    // 约束：识别关着、或助手跑在自家图形窗口里时同样不切。
+    let terminal_first = {
+        let s = state.settings.lock().unwrap();
+        s.auto_detect_terminal
+            && agentbell_core::termwin::agent_runs_in_terminal(&reminder.agent)
+            && agentbell_core::termwin::agent_is_terminal_first(
+                &reminder.agent,
+                &s.terminal_first_agents,
+            )
+            && !reminder.cwd.trim().is_empty()
+    };
+    if terminal_first && focus_terminal_window(state, reminder) {
+        crate::pipe::log(&format!(
+            "handoff agent={} mode=terminal_first ok",
+            reminder.agent
+        ));
+        return true;
+    }
+
     // 自动识别只对「会话可能跑在终端里」的助手生效；设置关掉即整体不参与，
     // 回到窗口档只认各家专属配置的现状。
     let auto_terminal = state.settings.lock().unwrap().auto_detect_terminal
@@ -1621,7 +1682,18 @@ fn focus_terminal_window(state: &AppState, reminder: &Reminder) -> bool {
             process: process.clone(),
         })
         .collect();
-    let Some((index, tier)) = agentbell_core::termwin::pick_best_window(&probes, &reminder.cwd)
+    // 匹配规则（第 7 波 terminal-match-rules）：严格模式下只认已知终端/编辑器
+    // 进程（内置名单 + 用户补充程序名）拥有的窗口；补充名单在两档同样生效。
+    // 枚举完成后再读设置，不把设置锁带进窗口枚举。
+    let rules = {
+        let s = state.settings.lock().unwrap();
+        agentbell_core::termwin::MatchRules {
+            strict: s.terminal_strict_match,
+            extra_exes: s.terminal_extra_exes.clone(),
+        }
+    };
+    let Some((index, tier)) =
+        agentbell_core::termwin::pick_best_window_with_rules(&probes, &reminder.cwd, &rules)
     else {
         crate::pipe::log(&format!(
             "handoff agent={} tier=window mode=auto_detect miss reason=no_candidate",

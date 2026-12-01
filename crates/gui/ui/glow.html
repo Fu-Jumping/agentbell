@@ -44,6 +44,12 @@
     0%, 100% { opacity: 0.5; }
     50%      { opacity: 0.22; }
   }
+  /* 减弱动态效果（第 7 波 reduce-motion）：光晕改为柔和常亮，不闪不呼吸，
+     全部确认后的渐隐也改为直接收起。取呼吸动画两端的中间值：点亮档 0.7、
+     静音档 0.35。 */
+  html.reduce-motion .strip { transition: none; }
+  html.reduce-motion .strip.on { animation: none; opacity: 0.7; }
+  html.reduce-motion .strip.muted { animation: none; opacity: 0.35; }
 </style>
 </head>
 <body>
@@ -76,6 +82,12 @@
           strip.style.removeProperty("opacity");
         }
       }
+    };
+
+    // 减弱动态效果（第 7 波 reduce-motion）：宿主推送开关，页面给 html 挂/摘
+    // reduce-motion 类，光晕随之改为柔和常亮、不再呼吸闪烁。
+    window.agentbellReduceMotion = function (on) {
+      document.documentElement.classList.toggle("reduce-motion", Boolean(on));
     };
   </script>
 </body>

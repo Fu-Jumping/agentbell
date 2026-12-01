@@ -34,9 +34,12 @@ pub enum MatchTier {
 /// 已知终端宿主的可执行文件名（小写）。终端窗口由这些进程拥有顶层窗口：
 /// - Windows Terminal：`windowsterminal.exe`（`wt.exe` 是启动器，也可能持窗）
 /// - 传统控制台：直接开的 PowerShell / pwsh / cmd，顶层窗口归它们自己
-/// - 独立终端：mintty（Git Bash）、Alacritty、WezTerm、Hyper、Tabby
+/// - 独立终端：mintty（Git Bash）、Alacritty、WezTerm、Hyper、Tabby、Warp
 /// - VS Code 系 IDE：集成终端跑在主窗口里，窗口标题带工作区文件夹名，
 ///   是编程助手最常见的运行处之一
+/// - JetBrains 系 IDE（第 7 波补充）：编程助手同样常跑在其内置终端里，
+///   窗口标题默认带项目名；各家的 64 位启动器就是「产品名 + 64.exe」
+///   （Android Studio 例外，是 `studio64.exe`）
 const TERMINAL_EXES: &[&str] = &[
     "windowsterminal.exe",
     "wt.exe",
@@ -48,6 +51,7 @@ const TERMINAL_EXES: &[&str] = &[
     "wezterm-gui.exe",
     "hyper.exe",
     "tabby.exe",
+    "warp.exe",
     "code.exe",
     "code - insiders.exe",
     "cursor.exe",
@@ -55,22 +59,47 @@ const TERMINAL_EXES: &[&str] = &[
     "qoder.exe",
     "trae.exe",
     "trae cn.exe",
+    "idea64.exe",
+    "pycharm64.exe",
+    "webstorm64.exe",
+    "goland64.exe",
+    "clion64.exe",
+    "rider64.exe",
+    "phpstorm64.exe",
+    "rubymine64.exe",
+    "datagrip64.exe",
+    "studio64.exe",
 ];
+
+/// 用户补充的常用编辑器/终端程序名（第 7 波）：内置名单没覆盖的小众终端或
+/// 自带终端的编辑器（如 Sublime、Nova 的用户自报家门）。匹配与内置名单
+/// 同一套「路径以名单里的名字结尾」口径，大小写差异由调用方归一。
+fn process_matches_list(process: &str, extras: &[String]) -> bool {
+    let path_suffix = |exe: &str| match process.strip_suffix(exe) {
+        Some(prefix) => prefix.is_empty() || prefix.ends_with('\\') || prefix.ends_with('/'),
+        None => false,
+    };
+    TERMINAL_EXES.iter().any(|exe| path_suffix(exe))
+        || extras
+            .iter()
+            .any(|exe| path_suffix(exe.trim().to_lowercase().as_str()))
+}
 
 /// 进程是否是已知的终端宿主：可执行文件路径以名单里的文件名结尾即算。
 /// 结尾处必须正好是路径分隔符或整个字符串（`zcode.exe` 不能因为以
 /// `code.exe` 结尾就算成 VS Code）。
 pub fn is_known_terminal_process(process: &str) -> bool {
+    is_known_terminal_process_with(&[], process)
+}
+
+/// 带用户补充名单的版本（第 7 波）：内置名单之外，用户补充的程序名同样算
+/// 已知终端/编辑器。补充名单里的大小写差异在比对前归一为小写。
+pub fn is_known_terminal_process_with(extras: &[String], process: &str) -> bool {
     let process = process.trim().to_lowercase();
     if process.is_empty() {
         return false;
     }
-    TERMINAL_EXES.iter().any(|exe| {
-        match process.strip_suffix(exe) {
-            Some(prefix) => prefix.is_empty() || prefix.ends_with('\\') || prefix.ends_with('/'),
-            None => false,
-        }
-    })
+    process_matches_list(&process, extras)
 }
 
 /// 这些助手的会话跑在自家图形窗口里（有自己的深链/直达开关/专属聚焦链路），
@@ -152,10 +181,56 @@ pub fn folder_name(cwd: &str) -> String {
     (name.chars().count() >= 2).then_some(name).unwrap_or_default()
 }
 
+/// 终端窗口匹配规则（第 7 波 terminal-match-rules）。
+///
+/// 默认值即改动前行为：不严格、无补充名单。`strict` 开启后，只认已知终端
+/// /编辑器进程（内置名单 + 补充名单）拥有的窗口——记事本、浏览器这类标题
+/// 碰巧带项目文件夹名的窗口不再误中；`extra_exes` 是用户补充的常用编辑器
+/// /终端程序名，与内置名单同一套「路径以名单里的名字结尾」口径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchRules {
+    /// 严格模式：非已知终端/编辑器进程的窗口一律不算候选。
+    pub strict: bool,
+    /// 用户补充的程序名清单（如 `idea64.exe`、`warp.exe`），比对前转小写。
+    pub extra_exes: Vec<String>,
+}
+
+impl Default for MatchRules {
+    fn default() -> Self {
+        Self {
+            strict: false,
+            extra_exes: Vec::new(),
+        }
+    }
+}
+
+impl MatchRules {
+    /// 进程是否算已知的终端/编辑器：补充名单在严格与非严格两档同样生效。
+    fn process_is_known(&self, process: &str) -> bool {
+        is_known_terminal_process_with(&self.extra_exes, process)
+    }
+}
+
 /// 一扇窗口与会话项目目录的匹配强度。cwd 为空时一律对不上。
+///
+/// 保留无参规则的原签名给旧调用方与测试：行为等同 [`match_window_with_rules`]
+/// 配默认规则（不严格、无补充名单）。
 pub fn match_window(probe: &WindowProbe, cwd: &str) -> Option<MatchTier> {
+    match_window_with_rules(probe, cwd, &MatchRules::default())
+}
+
+/// 带规则的匹配（第 7 波）：严格模式下，进程不是已知终端/编辑器的窗口
+/// 一律不算候选——标题碰巧带项目名的记事本、浏览器不再误切。
+pub fn match_window_with_rules(
+    probe: &WindowProbe,
+    cwd: &str,
+    rules: &MatchRules,
+) -> Option<MatchTier> {
     let cwd_norm = normalize_path(cwd);
     if cwd_norm.is_empty() {
+        return None;
+    }
+    if rules.strict && !rules.process_is_known(&probe.process) {
         return None;
     }
     let title_norm = normalize_path(&probe.title);
@@ -171,7 +246,7 @@ pub fn match_window(probe: &WindowProbe, cwd: &str) -> Option<MatchTier> {
     if !folder.is_empty() && title_norm.contains(&folder) {
         return Some(MatchTier::FolderName);
     }
-    if is_known_terminal_process(&probe.process) {
+    if rules.process_is_known(&probe.process) {
         return Some(MatchTier::KnownTerminal);
     }
     None
@@ -184,10 +259,23 @@ pub fn match_window(probe: &WindowProbe, cwd: &str) -> Option<MatchTier> {
 /// 最近用过的那扇。只有已知终端、又不止一扇时宁可不猜：标题都对不上的
 /// 好几扇终端，猜中的把握不到一半，切错窗口比打开目录更添乱。
 pub fn pick_best_window(probes: &[WindowProbe], cwd: &str) -> Option<(usize, MatchTier)> {
+    pick_best_window_with_rules(probes, cwd, &MatchRules::default())
+}
+
+/// 带规则的候选排序（第 7 波）：排序与「多扇不猜」口径与 [`pick_best_window`]
+/// 完全一致，单窗匹配走 [`match_window_with_rules`]。
+pub fn pick_best_window_with_rules(
+    probes: &[WindowProbe],
+    cwd: &str,
+    rules: &MatchRules,
+) -> Option<(usize, MatchTier)> {
     if cwd.trim().is_empty() {
         return None;
     }
-    let ranks: Vec<Option<MatchTier>> = probes.iter().map(|p| match_window(p, cwd)).collect();
+    let ranks: Vec<Option<MatchTier>> = probes
+        .iter()
+        .map(|p| match_window_with_rules(p, cwd, rules))
+        .collect();
     for tier in [
         MatchTier::ExactPath,
         MatchTier::FolderName,
@@ -208,6 +296,17 @@ pub fn pick_best_window(probes: &[WindowProbe], cwd: &str) -> Option<(usize, Mat
         }
     }
     None
+}
+
+/// 某个助手是否在「优先切回终端窗口」清单里（第 7 波 agent-handoff-preference）。
+///
+/// 同时具备桌面端与命令行版的助手（如 Codex，深链只会拉起桌面端），用户把
+/// 它放进清单后，点击卡片优先切回发起会话的终端窗口。比对不区分大小写；
+/// 清单为空、agent 为空一律不命中——默认全部「自动（按助手默认方式）」，
+/// 与改动前行为完全一致。
+pub fn agent_is_terminal_first(agent: &str, list: &[String]) -> bool {
+    let agent = agent.trim().to_lowercase();
+    !agent.is_empty() && list.iter().any(|id| id.trim().to_lowercase() == agent)
 }
 
 #[cfg(test)]
@@ -421,5 +520,156 @@ mod tests {
             None
         );
         assert_eq!(pick_best_window(&[probe("e:/proj", "cmd.exe")], ""), None);
+    }
+
+    // ---------------- 第 7 波：内置补充名单 / 匹配规则 / 优先切终端 ----------------
+
+    #[test]
+    fn jetbrains_and_warp_exes_are_recognized() {
+        // 第 7 波顺手补进内置名单的 JetBrains 各家 64 位启动器与 Warp。
+        assert!(is_known_terminal_process(
+            r"C:\Program Files\JetBrains\IntelliJ IDEA 2024.2\bin\idea64.exe"
+        ));
+        assert!(is_known_terminal_process(
+            r"D:\tools\PyCharm 2024.1\bin\pycharm64.exe"
+        ));
+        assert!(is_known_terminal_process(r"E:\...\WebStorm\bin\webstorm64.exe"));
+        assert!(is_known_terminal_process(r"E:\...\GoLand 2024.2\bin\goland64.exe"));
+        assert!(is_known_terminal_process(r"E:\...\CLion\bin\clion64.exe"));
+        assert!(is_known_terminal_process(r"E:\...\Rider\bin\rider64.exe"));
+        assert!(is_known_terminal_process(r"E:\...\PhpStorm\bin\phpstorm64.exe"));
+        assert!(is_known_terminal_process(r"E:\...\RubyMine\bin\rubymine64.exe"));
+        assert!(is_known_terminal_process(r"E:\...\DataGrip\bin\datagrip64.exe"));
+        assert!(is_known_terminal_process(
+            r"C:\Program Files\Android\Android Studio\bin\studio64.exe"
+        ));
+        assert!(is_known_terminal_process(r"C:\Users\me\AppData\Local\warp\warp.exe"));
+        // 结尾必须是整段名字：`myidea64.exe` 不能因为以 `idea64.exe` 结尾就算成 IDEA。
+        assert!(!is_known_terminal_process(r"E:\software\myidea64.exe"));
+    }
+
+    #[test]
+    fn extra_exes_are_recognized_by_with_variant() {
+        // 补充名单里的程序与内置名单同一套「路径以名单里的名字结尾」口径。
+        let extras = vec!["sublime_text.exe".to_string()];
+        assert!(is_known_terminal_process_with(
+            &extras,
+            r"C:\Program Files\Sublime Text\sublime_text.exe"
+        ));
+        assert!(is_known_terminal_process_with(&extras, r"C:\SUBLIME_TEXT.EXE"));
+        // 没配补充名单时同样的进程不算（内置名单没有它）。
+        assert!(!is_known_terminal_process(r"C:\Program Files\Sublime Text\sublime_text.exe"));
+        // 大小写差异在比对前归一。
+        assert!(is_known_terminal_process_with(
+            &extras,
+            r"c:\program files\sublime text\SUBLIME_TEXT.EXE"
+        ));
+        // 空补充名单与旧行为完全一致。
+        assert_eq!(
+            is_known_terminal_process_with(&[], r"C:\Windows\system32\cmd.exe"),
+            is_known_terminal_process(r"C:\Windows\system32\cmd.exe")
+        );
+    }
+
+    #[test]
+    fn strict_rules_exclude_unknown_process_windows() {
+        const CWD: &str = r"E:\project\code\agentbell";
+        let loose = MatchRules::default();
+        let mut strict = MatchRules::default();
+        strict.strict = true;
+
+        // 记事本标题碰巧带文件夹名：宽松模式按文件夹名档算（改动前的误中现象），
+        // 严格模式一律不算候选。
+        let notepad = probe("agentbell 笔记 - 记事本", "notepad.exe");
+        assert_eq!(match_window(&notepad, CWD), Some(MatchTier::FolderName));
+        assert_eq!(
+            match_window_with_rules(&notepad, CWD, &loose),
+            Some(MatchTier::FolderName)
+        );
+        assert_eq!(match_window_with_rules(&notepad, CWD, &strict), None);
+
+        // 严格模式对已知终端照常工作：完整路径、文件夹名、仅终端三档都在。
+        let wt = probe("agentbell 笔记", r"C:\...\WindowsTerminal.exe");
+        assert_eq!(
+            match_window_with_rules(&wt, CWD, &strict),
+            Some(MatchTier::FolderName)
+        );
+        let pwsh = probe("Windows PowerShell", r"C:\...\powershell.exe");
+        assert_eq!(
+            match_window_with_rules(&pwsh, r"E:\proj", &strict),
+            Some(MatchTier::KnownTerminal)
+        );
+
+        // 补充名单让小众编辑器在严格模式下同样算已知：不配就不算。
+        let mut strict_with_extras = MatchRules::default();
+        strict_with_extras.strict = true;
+        strict_with_extras.extra_exes = vec!["sublime_text.exe".to_string()];
+        let sublime = probe("agentbell - Sublime Text", r"C:\...\sublime_text.exe");
+        assert_eq!(
+            match_window_with_rules(&sublime, CWD, &strict_with_extras),
+            Some(MatchTier::FolderName)
+        );
+        assert_eq!(match_window_with_rules(&sublime, CWD, &strict), None);
+
+        // 严格规则不影响空 cwd 的判定：一律对不上。
+        assert_eq!(match_window_with_rules(&pwsh, "  ", &strict), None);
+    }
+
+    #[test]
+    fn pick_best_with_rules_follows_strict_and_extras() {
+        let rules = MatchRules::default();
+        // 不带规则的原函数与新函数在默认规则下结论一致（改动前行为不变）。
+        let probes = vec![
+            probe("demo - Visual Studio Code", r"C:\Code\Code.exe"),
+            probe("demo 笔记 - 记事本", "notepad.exe"),
+        ];
+        assert_eq!(
+            pick_best_window(&probes, r"E:\proj\demo"),
+            Some((0, MatchTier::FolderName))
+        );
+        assert_eq!(
+            pick_best_window_with_rules(&probes, r"E:\proj\demo", &rules),
+            Some((0, MatchTier::FolderName))
+        );
+
+        // 严格模式：记事本出局，只剩已知终端。
+        let mut strict = MatchRules::default();
+        strict.strict = true;
+        assert_eq!(
+            pick_best_window_with_rules(&probes, r"E:\proj\demo", &strict),
+            Some((0, MatchTier::FolderName)),
+            "已知编辑器仍按文件夹名档挑中"
+        );
+
+        // 补充名单让名单外的编辑器参与排序：严格模式下，未登记程序名的窗口
+        // 即使标题含完整路径也不算候选；登记进补充名单后按完整路径挑中。
+        let mut strict_with_extras = MatchRules::default();
+        strict_with_extras.strict = true;
+        strict_with_extras.extra_exes = vec!["sublime_text.exe".to_string()];
+        let outsider = vec![probe(
+            "E:/proj/demo — Sublime Text",
+            r"C:\Program Files\Sublime Text\sublime_text.exe",
+        )];
+        assert_eq!(
+            pick_best_window_with_rules(&outsider, r"E:\proj\demo", &strict),
+            None,
+            "严格模式且名单外：不算候选"
+        );
+        assert_eq!(
+            pick_best_window_with_rules(&outsider, r"E:\proj\demo", &strict_with_extras),
+            Some((0, MatchTier::ExactPath))
+        );
+    }
+
+    #[test]
+    fn agent_is_terminal_first_matches_case_insensitive() {
+        let list = vec!["codex".to_string(), "mybot".to_string()];
+        assert!(agent_is_terminal_first("codex", &list));
+        assert!(agent_is_terminal_first("Codex", &list), "大小写写歪也认得出");
+        assert!(agent_is_terminal_first(" codex ", &list), "首尾空白不影响");
+        assert!(!agent_is_terminal_first("workbuddy", &list));
+        assert!(!agent_is_terminal_first("", &list));
+        // 空清单一律不命中：默认「自动」＝现状行为。
+        assert!(!agent_is_terminal_first("codex", &[]));
     }
 }

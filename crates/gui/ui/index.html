@@ -413,6 +413,16 @@
   html[data-density="large"] .rdup { font-size: 12.5px; }
   html[data-density="large"] .rx { font-size: 15px; padding: 4px 9px; }
   html[data-density="large"] .hempty { padding: 34px 16px; font-size: 14px; }
+
+  /* ---------------- 减弱动态效果（第 7 波 reduce-motion） ---------------- */
+  /* 宿主推送开关后给 html 挂 reduce-motion 类：提醒直接平稳出现——卡片不弹跳
+     入场（基础态的透明/位移一并还原为可见）、不播脉冲光圈；细横条直接显现、
+     到点直接收起。倒计时细条是收起时刻的真实指示，保留不动。 */
+  html.reduce-motion .card { opacity: 1; transform: none; }
+  html.reduce-motion .card.enter { animation: none; }
+  html.reduce-motion .card.pulse.enter { animation: none; }
+  html.reduce-motion .bar.enter { animation: none; opacity: 1; }
+  html.reduce-motion .bar.leave { animation: none; }
 </style>
 </head>
 <body>
@@ -537,6 +547,11 @@
     window.agentbellDensity = function (name) {
       density = DENSITY[name] ? name : "standard";
       document.documentElement.dataset.density = density;
+    };
+    // 减弱动态效果（第 7 波 reduce-motion）：宿主推送开关，页面给 html 挂/摘
+    // reduce-motion 类，卡片与细横条随之取消弹跳、脉冲与滑动等动画。
+    window.agentbellReduceMotion = function (on) {
+      document.documentElement.classList.toggle("reduce-motion", Boolean(on));
     };
     // 宿主确认卡片窗口可见后的重排：单卡按新档重新量高；列表/历史按新档的
     // 行高与上限重算窗口高度。

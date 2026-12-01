@@ -185,6 +185,12 @@
     pointer-events: none;
   }
   body.on .back-hint { opacity: 1; }
+
+  /* 减弱动态效果（第 7 波 reduce-motion）：遮罩与中央确认卡直接显现，
+     不做淡入与缩放过渡；退回提示小字同样随开关即刻显隐。 */
+  html.reduce-motion #veil { transition: none; }
+  html.reduce-motion #panel { transition: none; }
+  html.reduce-motion .back-hint { transition: none; }
 </style>
 </head>
 <body class="level-2">
@@ -246,6 +252,12 @@
       if (themeRoot.classList.contains("no-lightdark")) return;
       themeRoot.style.colorScheme =
         mode === "dark" ? "dark" : mode === "light" ? "light" : "";
+    };
+
+    // 减弱动态效果（第 7 波 reduce-motion）：宿主推送开关，页面给 html 挂/摘
+    // reduce-motion 类，遮罩与确认卡随之直接显现、不再播淡入缩放过渡。
+    window.agentbellReduceMotion = function (on) {
+      document.documentElement.classList.toggle("reduce-motion", Boolean(on));
     };
 
     function relativeTime(iso) {

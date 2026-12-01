@@ -312,6 +312,12 @@
       <span>防窥模式（隐藏详情与项目名）</span>
     </label>
     <p class="hint">开着时弹出的卡片、待处理列表、全屏确认卡与 Windows 系统通知只显示助手名、提醒类型与对话标题，正文详情与项目名不再展示——投屏开会或有人围观时也不泄密；历史留底不受影响，事后回看仍是完整内容，托盘「显示最后一条」也照常看全。默认关。</p>
+    <label class="toggle">
+      <input type="checkbox" id="reduceMotion" />
+      <span class="switch"></span>
+      <span>减弱弹窗与光晕动态效果</span>
+    </label>
+    <p class="hint">开着时提醒直接平稳出现：卡片不再弹跳入场、不播脉冲光圈，细横条直接显现，边缘光晕改为柔和常亮不闪烁，全屏遮罩直接显现。对反复闪烁眼花、远程桌面动画卡顿的场合有用；默认关，保留全部现有动画。</p>
     <div class="row">
       <span>托盘左键</span>
       <div class="seg" id="trayClickSeg" role="radiogroup" aria-label="托盘图标左键单击的动作">
@@ -401,6 +407,24 @@
       <span>自动识别终端窗口</span>
     </label>
     <p class="hint">点「打开窗口」时，自动找出标题或进程对得上项目目录的终端窗口切到前台，找不到再打开项目文件夹，不用逐个应用手动配置跳转。默认开。</p>
+    <label class="toggle sub" id="terminalStrictToggle">
+      <input type="checkbox" id="terminalStrictMatch" />
+      <span class="switch"></span>
+      <span>仅匹配终端和编辑器窗口</span>
+    </label>
+    <div class="kw-row sub" id="terminalExtraRow">
+      <span>补充程序名</span>
+      <textarea id="terminalExtraExes" aria-label="补充常用编辑器或终端程序名" placeholder="例如：idea64.exe, pycharm64.exe, warp.exe"></textarea>
+    </div>
+    <p class="hint">开着「仅匹配」后，网页或记事本标题碰巧带项目名也不会误切，只认内置的终端与编辑器（Windows Terminal、VS Code、Cursor、JetBrains 各家、Warp 等）；小众软件在「补充程序名」里填程序名即可（逗号分隔，没写 .exe 也行）。默认关。</p>
+    <div class="row sub" id="codexHandoffRow">
+      <span>Codex 回跳</span>
+      <div class="seg" id="codexHandoffSeg" role="radiogroup" aria-label="Codex 点击卡片后的回跳方式">
+        <button type="button" role="radio" data-v="auto">桌面端直达</button>
+        <button type="button" role="radio" data-v="terminal_first">优先切回终端</button>
+      </div>
+    </div>
+    <p class="hint">Codex 既有桌面端又有命令行版：桌面端直达＝点卡片按默认方式拉起桌面应用（默认）；优先切回终端＝点卡片先找发起会话的终端窗口切回去，找不到再拉桌面端。适合一直在终端里跑 Codex 命令行的人。</p>
   </section>
 
   <section>
@@ -1166,6 +1190,12 @@
     document.getElementById("capsulePosRow").classList.toggle("off", !settings.indicator_capsule);
     // 保留天数只对「保留提醒历史」生效：开关关着就整行变灰。
     document.getElementById("historyDaysRow").classList.toggle("off", !settings.history_keep);
+    // 仅匹配开关、补充程序名与 Codex 回跳都属于「自动识别终端窗口」的从属项：
+    // 识别总开关关着就整行变灰。
+    const terminalOff = !settings.auto_detect_terminal;
+    document.getElementById("terminalStrictToggle").classList.toggle("off", terminalOff);
+    document.getElementById("terminalExtraRow").classList.toggle("off", terminalOff);
+    document.getElementById("codexHandoffRow").classList.toggle("off", terminalOff);
   }
 
   function paintVoiceExtras() {
@@ -1296,6 +1326,8 @@
     document.getElementById("indCapsule").checked = settings.indicator_capsule;
     document.getElementById("maskEnabled").checked = settings.mask_enabled;
     document.getElementById("autoDetectTerminal").checked = settings.auto_detect_terminal;
+    document.getElementById("terminalStrictMatch").checked = settings.terminal_strict_match;
+    document.getElementById("reduceMotion").checked = Boolean(settings.reduce_motion);
     document.getElementById("ackDoubleClick").checked = settings.ack_double_click;
     document.getElementById("privacyHideDetails").checked = settings.privacy_hide_details;
     document.getElementById("historyKeep").checked = settings.history_keep;
@@ -1368,6 +1400,10 @@
 
     // 屏蔽词（第 6 波）：清单拼回输入框，逗号加空格分隔，便于阅读。
     document.getElementById("mutedKeywords").value = (settings.muted_keywords || []).join(", ");
+    // 补充程序名（第 7 波）：清单拼回输入框，逗号加空格分隔。
+    document.getElementById("terminalExtraExes").value = (settings.terminal_extra_exes || []).join(", ");
+    // Codex 回跳方式（第 7 波）：清单里登记了 codex 即「优先切回终端」。
+    paintSeg(document.getElementById("codexHandoffSeg"), isAgentTerminalFirst("codex") ? "terminal_first" : "auto");
 
     paintVoiceSelection();
   }
@@ -1614,9 +1650,60 @@
     paintTimesOff();
     save();
   });
-  // 自动识别终端窗口（1.3 组 1 第 4 条）：开关即时生效，下一次点击就按新行为走。
+  // 自动识别终端窗口（1.3 组 1 第 4 条）：开关即时生效，下一次点击就按新行为走；
+  // 仅匹配、补充程序名与 Codex 回跳三个从属行跟着置灰/点亮。
   document.getElementById("autoDetectTerminal").addEventListener("change", (e) => {
     settings.auto_detect_terminal = e.target.checked;
+    paintTimesOff();
+    save();
+  });
+  // 仅匹配终端和编辑器窗口（第 7 波）：开关即时生效，下一次回跳按新行为走。
+  document.getElementById("terminalStrictMatch").addEventListener("change", (e) => {
+    settings.terminal_strict_match = e.target.checked;
+    save();
+  });
+  // 补充程序名（第 7 波）：与后台同一套清洗口径（拆分隔符、去空白、剔空、
+  // 按小写去重；.exe 后缀由后台补齐）。打字期间不保存，防抖 800ms 或失焦时才存。
+  let exeDebounce = null;
+  function saveTerminalExtraExes() {
+    if (!settings) return;
+    const seen = [];
+    for (const part of String(document.getElementById("terminalExtraExes").value).split(/[,\n\r，；;]/)) {
+      const name = part.trim();
+      if (!name) continue;
+      const lc = name.toLowerCase();
+      if (!seen.some((kept) => kept.toLowerCase() === lc)) seen.push(name);
+    }
+    settings.terminal_extra_exes = seen;
+    save();
+  }
+  const terminalExtraExesEl = document.getElementById("terminalExtraExes");
+  terminalExtraExesEl.addEventListener("input", () => {
+    if (!settings) return;
+    clearTimeout(exeDebounce);
+    exeDebounce = setTimeout(saveTerminalExtraExes, 800);
+  });
+  terminalExtraExesEl.addEventListener("change", () => {
+    clearTimeout(exeDebounce);
+    saveTerminalExtraExes();
+  });
+  // Codex 回跳方式（第 7 波）：清单里登记 codex 即「优先切回终端」，下一次点击生效。
+  // 比对与后台 agent_is_terminal_first 同一套口径：清单与查询两侧都去首尾
+  // 空白、不区分大小写（手改 settings.json 写成大写且未再触发保存时，后台
+  // 命中、这里也要命中，否则界面显示与实际回跳行为互相矛盾）。
+  function isAgentTerminalFirst(id) {
+    if (!settings || !Array.isArray(settings.terminal_first_agents)) return false;
+    const want = String(id).trim().toLowerCase();
+    return settings.terminal_first_agents.some((a) => String(a).trim().toLowerCase() === want);
+  }
+  function setAgentTerminalFirst(id, on) {
+    if (!settings.terminal_first_agents) settings.terminal_first_agents = [];
+    settings.terminal_first_agents = settings.terminal_first_agents.filter((a) => a !== id);
+    if (on) settings.terminal_first_agents.push(id);
+  }
+  // 减弱弹窗与光晕动态效果（第 7 波）：开关即时生效，后台把新档推给三个自绘页面。
+  document.getElementById("reduceMotion").addEventListener("change", (e) => {
+    settings.reduce_motion = e.target.checked;
     save();
   });
   // 确认需二次点击（本次任务 2）：开关即时生效，下一次点「知道了」按新行为走。
@@ -1865,6 +1952,12 @@
   bindSeg(document.getElementById("quickMuteSeg"), {
     current: () => settings.quick_mute_mins,
     set: (v) => { settings.quick_mute_mins = Number(v); }
+  });
+  // Codex 回跳方式（第 7 波 agent-handoff-preference）：桌面端直达（默认）或
+  // 优先切回终端窗口，下一次点击卡片生效。
+  bindSeg(document.getElementById("codexHandoffSeg"), {
+    current: () => (isAgentTerminalFirst("codex") ? "terminal_first" : "auto"),
+    set: (v) => { setAgentTerminalFirst("codex", v === "terminal_first"); }
   });
 
   // ---- 全局快捷键（本批）：开关与键位改动即时生效 ----

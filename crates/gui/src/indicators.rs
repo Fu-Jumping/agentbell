@@ -199,6 +199,9 @@ fn sync_glow(app: &AppHandle, state: &AppState, enabled: bool, tier: Option<Resi
     }
     match tier {
         Some(tier) => {
+            // 展示前同步一次减弱动态档（第 7 波 reduce-motion）：启动那一刻的
+            // 推送可能落在页面脚本加载完成之前；开着时光晕改为柔和常亮。
+            crate::win::push_current_reduce_motion(state, &window);
             // 新状态到达：作废还挂着的「渐隐后隐藏」定时，重新点亮并盖满主屏。
             bump_epoch(&state.glow_epoch);
             let payload = json!({ "tier": tier.key() }).to_string();

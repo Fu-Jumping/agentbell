@@ -693,6 +693,52 @@ pub fn muted_keyword_hit(keywords: &[String], title: &str, message: &str) -> Opt
     })
 }
 
+/// 「补充终端/编辑器程序名」存盘前的清洗（第 7 波 terminal-match-rules）：
+/// 逐条去首尾空白、转小写、剔空条目、没写后缀的自动补上 `.exe`（匹配按
+/// 「路径以名单里的名字结尾」进行，补齐后两种写法收成同一条），词条里还夹着
+/// 中英文逗号/分号/换行时再拆一次——设置页输入框已按分隔符拆好，这里兜住
+/// 手改 settings.json 直接写整串的情况。空条目必须剔除：空串做后缀匹配
+/// 会把一切进程都认成终端。
+pub fn sanitize_exe_names(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        for part in item.split([',', '，', ';', '；', '\n', '\r']) {
+            let mut name = part.trim().to_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            if !name.ends_with(".exe") {
+                name.push_str(".exe");
+            }
+            if out.iter().any(|kept| kept == &name) {
+                continue;
+            }
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// 「优先切回终端窗口」的助手清单存盘前的清洗（第 7 波 agent-handoff-preference）：
+/// 逐条去首尾空白、转小写（助手标识一律小写）、剔空条目、按小写去重；
+/// 词条里还夹着中英文逗号/换行时再拆一次，兜住手改配置文件的整串写法。
+pub fn sanitize_agent_ids(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        for part in item.split([',', '，', '\n', '\r']) {
+            let id = part.trim().to_lowercase();
+            if id.is_empty() {
+                continue;
+            }
+            if out.iter().any(|kept| kept == &id) {
+                continue;
+            }
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -948,6 +994,27 @@ pub struct Settings {
     /// 「额度已重置，可继续使用」通报。作为「配额用量告警」的从属子项，
     /// 主开关关闭时不生效。默认关（与现状到达重置时刻仅静默重新武装一致）。
     pub usage_reset_notify: bool,
+    /// 终端窗口匹配严格度（第 7 波 terminal-match-rules）：开着时点击卡片
+    /// 回跳只认已知终端/编辑器进程（内置名单 + [`terminal_extra_exes`] 补充
+    /// 名单）拥有的窗口——记事本、浏览器标题碰巧带项目文件夹名不再误切。
+    /// 默认关（与现状的宽松匹配完全一致）。
+    pub terminal_strict_match: bool,
+    /// 补充常用编辑器或终端程序名（第 7 波 terminal-match-rules）：内置名单
+    /// （含 JetBrains 各家与 Warp）之外的小众终端、自带终端的编辑器在此登记
+    /// 程序名（如 `idea64.exe`、`warp.exe`），与内置名单同一套匹配口径。
+    /// 默认空（只有内置名单）。存盘前经 [`sanitize_exe_names`] 清洗。
+    pub terminal_extra_exes: Vec<String>,
+    /// 优先切回终端窗口的助手清单（第 7 波 agent-handoff-preference）：同时
+    /// 具备桌面端与命令行版的助手（如 Codex，深链只会拉起桌面端）在此登记
+    /// 后，点击卡片优先切回发起会话的终端窗口，找不到候选再走桌面端深链等
+    /// 默认落点。默认空（全部「自动」＝桌面端直达，与现状完全一致）。
+    /// 存盘前经 [`sanitize_agent_ids`] 清洗。
+    pub terminal_first_agents: Vec<String>,
+    /// 减弱弹窗与光晕动态效果（第 7 波 reduce-motion）：开着时提醒卡片不再
+    /// 弹跳入场、不播脉冲光圈，细横条直接显现/消失，边缘光晕改为柔和常亮
+    /// 不闪烁，全屏遮罩直接显现不做淡入缩放。对动画敏感、远程桌面掉帧的
+    /// 场合用。默认关（保留全部现有动画，与现状完全一致）。
+    pub reduce_motion: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -1088,6 +1155,14 @@ impl Default for Settings {
             // 的行为完全一致。
             muted_keywords: Vec::new(),
             usage_reset_notify: false,
+            // 第 7 波四项：严格匹配默认关（宽松匹配＝现状）、补充程序名默认空
+            // （只有内置名单＝现状）、优先切终端清单默认空（全部自动＝桌面端
+            // 直达＝现状）、减弱动画默认关（保留全部动画＝现状）——四个默认
+            // 都与改动前的行为完全一致。
+            terminal_strict_match: false,
+            terminal_extra_exes: Vec::new(),
+            terminal_first_agents: Vec::new(),
+            reduce_motion: false,
         }
     }
 }
@@ -1479,6 +1554,12 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     // （muted_keyword_hit）同一套口径。
     next.muted_keywords = sanitize_muted_keywords(next.muted_keywords);
 
+    // 终端匹配的补充程序名（第 7 波）：存盘前清洗——去空白、转小写、补 .exe
+    // 后缀、剔空条目、去重，磁盘上永远是规范形态，与匹配判定同一套口径。
+    next.terminal_extra_exes = sanitize_exe_names(next.terminal_extra_exes);
+    // 优先切回终端的助手清单（第 7 波）：同样清洗成小写规范形态。
+    next.terminal_first_agents = sanitize_agent_ids(next.terminal_first_agents);
+
     if next.autostart != previous.autostart {
         let result = if next.autostart {
             autostart::enable()
@@ -1510,6 +1591,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     // 可见时页面按新档重排量高并回调 resize_card（宿主按新宽度与高度上限重摆），
     // 隐藏时页面记住档位，下次展示直接按新档排。
     let density_changed = next.card_density != previous.card_density;
+    // 减弱动态效果（第 7 波 reduce-motion）变化：立即推给卡片、遮罩与光晕
+    // 三个自绘页面，切换即时生效。
+    let reduce_motion_changed = next.reduce_motion != previous.reduce_motion;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state);
@@ -1525,6 +1609,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     }
     if density_changed {
         crate::win::apply_card_density(state);
+    }
+    if reduce_motion_changed {
+        crate::win::apply_reduce_motion(state);
     }
     save_async(next);
     Ok(())
@@ -3403,5 +3490,115 @@ mod tests {
         // 空词条目（防御）：不命中，绝不把空串当词匹配一切。
         let with_blank = vec![String::new(), "   ".to_string()];
         assert_eq!(muted_keyword_hit(&with_blank, "任意标题", "任意说明"), None);
+    }
+
+    // ---------------- 第 7 波三项：终端匹配规则 / 优先切终端 / 减弱动画 ----------------
+
+    /// 四项新设置的默认值全部保持现状行为：严格匹配关（宽松匹配＝现状）、
+    /// 补充程序名空（只有内置名单＝现状）、优先切终端清单空（全部自动＝
+    /// 桌面端直达＝现状）、减弱动画关（保留全部动画＝现状）。旧版
+    /// settings.json 缺这些字段时同样各取默认；存盘读回字段名原样落盘。
+    #[test]
+    fn wave7_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert!(
+            !settings.terminal_strict_match,
+            "严格匹配默认关（宽松匹配＝现状）"
+        );
+        assert!(
+            settings.terminal_extra_exes.is_empty(),
+            "补充程序名默认空（只有内置名单＝现状）"
+        );
+        assert!(
+            settings.terminal_first_agents.is_empty(),
+            "优先切终端默认空（全部自动＝桌面端直达＝现状）"
+        );
+        assert!(
+            !settings.reduce_motion,
+            "减弱动画默认关（保留全部动画＝现状）"
+        );
+
+        // 旧版 settings.json 缺这四个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true, "voice": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(!settings.terminal_strict_match);
+        assert!(settings.terminal_extra_exes.is_empty());
+        assert!(settings.terminal_first_agents.is_empty());
+        assert!(!settings.reduce_motion);
+
+        // 存盘读回：开关原样、清单字段名原样写进设置文件。
+        let mut settings = Settings::default();
+        settings.terminal_strict_match = true;
+        settings.terminal_extra_exes = vec!["idea64.exe".into(), "Warp".into()];
+        settings.terminal_first_agents = vec!["codex".into()];
+        settings.reduce_motion = true;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.terminal_strict_match);
+        // serde 往返原样保存；转小写、补 .exe 后缀等清洗发生在保存生效
+        // （apply_settings）时，由 sanitize_exe_names 的专项检查覆盖。
+        assert_eq!(
+            parsed.terminal_extra_exes,
+            vec!["idea64.exe".to_string(), "Warp".to_string()]
+        );
+        assert_eq!(parsed.terminal_first_agents, vec!["codex".to_string()]);
+        assert!(parsed.reduce_motion);
+        assert!(
+            raw.contains("terminal_strict_match")
+                && raw.contains("terminal_extra_exes")
+                && raw.contains("terminal_first_agents")
+                && raw.contains("reduce_motion"),
+            "字段名应原样写进设置文件"
+        );
+    }
+
+    /// 补充程序名清洗（第 7 波）：去空白、转小写、补 .exe 后缀、再拆分隔符、
+    /// 剔空条目、按小写去重。纯分隔符输入得到空清单——空串做后缀匹配会把
+    /// 一切进程都认成终端。
+    #[test]
+    fn sanitize_exe_names_trims_lowercases_and_appends_exe() {
+        assert_eq!(
+            sanitize_exe_names(vec!["  Idea64.exe  ".into(), "warp".into(), "WARP.EXE".into()]),
+            vec!["idea64.exe".to_string(), "warp.exe".to_string()],
+            "转小写、补后缀、去重"
+        );
+        // 词条里夹着分隔符：界面已拆好，这里兜住手改配置文件的整串写法。
+        assert_eq!(
+            sanitize_exe_names(vec!["sublime_text, nova; 某终端\nkitty".into()]),
+            vec![
+                "sublime_text.exe".to_string(),
+                "nova.exe".to_string(),
+                "某终端.exe".to_string(),
+                "kitty.exe".to_string()
+            ],
+            "逗号/分号/换行都当分隔符，中文条目不损坏"
+        );
+        assert_eq!(
+            sanitize_exe_names(vec!["  ".into(), "".into(), "，;".into()]),
+            Vec::<String>::new(),
+            "空条目剔除，绝不留下空串做后缀匹配"
+        );
+        assert!(sanitize_exe_names(vec![]).is_empty());
+    }
+
+    /// 优先切回终端的助手清单清洗（第 7 波）：去空白、转小写、剔空、去重。
+    #[test]
+    fn sanitize_agent_ids_trims_lowercases_and_dedups() {
+        assert_eq!(
+            sanitize_agent_ids(vec!["  Codex  ".into(), "CODEX".into(), "mybot".into()]),
+            vec!["codex".to_string(), "mybot".to_string()],
+            "转小写、去重"
+        );
+        assert_eq!(
+            sanitize_agent_ids(vec!["codex, trae\n".into()]),
+            vec!["codex".to_string(), "trae".to_string()],
+            "逗号与换行再拆一次"
+        );
+        assert_eq!(
+            sanitize_agent_ids(vec!["  ".into(), "，".into()]),
+            Vec::<String>::new(),
+            "空条目剔除"
+        );
     }
 }

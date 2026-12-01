@@ -211,6 +211,9 @@
   .primary:hover { filter: brightness(1.09); }
   .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
   .ghost:hover { background: var(--ghost-bg-hover); }
+  /* 危险动作进入二次确认态（恢复默认设置 / 清空历史）：醒目的红色字与边框。 */
+  .ghost.danger { color: #dc2626; border-color: #dc2626; background: transparent; }
+  .ghost.danger:hover { background: rgba(220, 38, 38, 0.08); }
 </style>
 </head>
 <body>
@@ -294,6 +297,17 @@
       <span>防窥模式（隐藏详情与项目名）</span>
     </label>
     <p class="hint">开着时弹出的卡片、待处理列表、全屏确认卡与 Windows 系统通知只显示助手名、提醒类型与对话标题，正文详情与项目名不再展示——投屏开会或有人围观时也不泄密；历史留底不受影响，事后回看仍是完整内容，托盘「显示最后一条」也照常看全。默认关。</p>
+    <div class="row">
+      <span>托盘左键</span>
+      <div class="seg" id="trayClickSeg" role="radiogroup" aria-label="托盘图标左键单击的动作">
+        <button type="button" role="radio" data-v="smart">智能切换</button>
+        <button type="button" role="radio" data-v="pending_list">待处理列表</button>
+        <button type="button" role="radio" data-v="history">历史记录</button>
+        <button type="button" role="radio" data-v="settings">设置</button>
+        <button type="button" role="radio" data-v="toggle_pause">暂停恢复</button>
+      </div>
+    </div>
+    <p class="hint">点任务栏右下角托盘小图标执行的动作：智能切换＝待处理 2 条及以上开列表、否则显示最后一条卡片（默认）；其余固定打开对应入口或切换暂停。右键菜单不受影响。</p>
     <div class="row">
       <span>点击卡片</span>
       <div class="seg" id="cardClickSeg" role="radiogroup" aria-label="点击卡片标题或正文空白处的动作">
@@ -637,7 +651,7 @@
       <span class="switch"></span>
       <span>保留提醒历史</span>
     </label>
-    <p class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。关掉后不再新增留底，已有的留底原样保留，想清空就点下面的「打开数据文件夹」手动删。</p>
+    <p class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。关掉后不再新增留底，已有的留底原样保留，想清空就点下面的「清空历史记录」。</p>
     <div class="row sub" id="historyDaysRow">
       <span>保留天数</span>
       <div class="seg" id="historyDaysSeg" role="radiogroup" aria-label="历史保留天数">
@@ -660,6 +674,7 @@
     <div class="row">
       <button type="button" class="ghost mini" id="openHistory">打开历史记录</button>
       <button type="button" class="ghost mini" id="openDataFolder">打开数据文件夹</button>
+      <button type="button" class="ghost mini" id="clearHistory">清空历史记录</button>
     </div>
     <p class="hint">数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</p>
   </section>
@@ -718,6 +733,7 @@
   <footer>
     <span class="hint" id="saveHint">更改会自动保存并立即生效</span>
     <div class="btns">
+      <button id="resetDefaults" class="ghost" type="button">恢复默认设置</button>
       <button id="test" class="ghost" type="button">发送测试提醒</button>
       <button id="close" class="primary" type="button">关闭</button>
     </div>
@@ -1247,6 +1263,7 @@
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
     paintSeg(document.getElementById("densitySeg"), settings.card_density);
+    paintSeg(document.getElementById("trayClickSeg"), settings.tray_click_action);
     paintSeg(document.getElementById("cardClickSeg"), settings.card_click_action);
     paintSeg(document.getElementById("ackScopeSeg"), settings.ack_scope);
     paintSeg(document.getElementById("suppressedSeg"), settings.suppressed_alert);
@@ -1692,6 +1709,11 @@
     current: () => settings.card_click_action,
     set: (v) => { settings.card_click_action = v; }
   });
+  // 托盘左键动作（第 4 波）：下一次点托盘小图标按新档执行。
+  bindSeg(document.getElementById("trayClickSeg"), {
+    current: () => settings.tray_click_action,
+    set: (v) => { settings.tray_click_action = v; }
+  });
   // 知道了范围（第 1 波）：卡片「知道了」与点击卡片的「确认掉」共用，下一次点击生效。
   bindSeg(document.getElementById("ackScopeSeg"), {
     current: () => settings.ack_scope,
@@ -1796,6 +1818,76 @@
   // （留底、设置、接入备份都在那里），方便自查与清理。
   document.getElementById("openDataFolder").addEventListener("click", () => {
     invoke("open_data_folder").catch(() => {});
+  });
+  // 一键清空历史（第 4 波）：二次确认后安全清空留底文件；设置与待处理列表
+  // 不受影响。留底清空后重拉两份清单——设置里留存的屏蔽助手 / 专属音 / 屏蔽
+  // 项目配置仍要在设置页列得出来，用户才有地方取消。
+  document.getElementById("clearHistory").addEventListener("click", () => {
+    const btn = document.getElementById("clearHistory");
+    if (!settings) return;
+    armConfirm(
+      btn,
+      "再点一次确认清空",
+      "清空会删掉全部过往留底且不能找回；设置与待处理列表不受影响。再点一次确认。",
+      () => {
+        invoke("clear_history")
+          .then((cleared) => {
+            setSaveHint("已清空 " + cleared + " 条历史留底");
+            loadAgents();
+            loadProjects();
+          })
+          .catch((err) => setSaveHint("清空历史失败：" + err, true));
+      }
+    );
+  });
+
+  // ---- 危险动作的二次确认（清空历史 / 恢复默认共用） ----
+
+  // 第一次点击把按钮变成红色的「再点一次…」，2 秒内点第二次才执行，
+  // 超时自动还原；期间再点别的设置不受影响。
+  function armConfirm(btn, armedText, armedHint, done) {
+    if (btn.classList.contains("danger")) {
+      btn.classList.remove("danger");
+      btn.textContent = btn.dataset.idleText;
+      clearTimeout(btn._armTimer);
+      done();
+      return;
+    }
+    btn.dataset.idleText = btn.textContent;
+    btn.classList.add("danger");
+    btn.textContent = armedText;
+    setSaveHint(armedHint, true);
+    btn._armTimer = setTimeout(() => {
+      btn.classList.remove("danger");
+      btn.textContent = btn.dataset.idleText;
+      setSaveHint("");
+    }, 2000);
+  }
+
+  // ---- 恢复默认设置（第 4 波） ----
+
+  // 二次确认后把全部配置恢复为出厂默认并立即同步生效（后台走与保存同一套
+  // 生效流程），返回的默认设置直接拿来整页重画。开机自动启动同样恢复为
+  // 默认的「开」，确认提示里已写明。
+  document.getElementById("resetDefaults").addEventListener("click", () => {
+    const btn = document.getElementById("resetDefaults");
+    if (!settings) return;
+    armConfirm(
+      btn,
+      "再点一次确认恢复",
+      "恢复默认会把全部配置（含开机自动启动）恢复为出厂默认并立即生效。再点一次确认。",
+      () => {
+        invoke("reset_settings")
+          .then((value) => {
+            settings = value;
+            render();
+            fitWindow();
+            refreshHotkeyStatus();
+            setSaveHint("已恢复默认设置");
+          })
+          .catch((err) => setSaveHint("恢复默认设置失败：" + err, true));
+      }
+    );
   });
 
   // ---- 选文件 ----

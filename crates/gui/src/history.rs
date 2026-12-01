@@ -50,6 +50,22 @@ pub fn append_to(path: &Path, reminder: &Reminder) {
     }
 }
 
+/// 清空留底文件内容（第 4 波「一键清空历史」）：整份清掉历史条目，返回
+/// 清掉的条数。与追加写、按天清理共用同一把进程内写锁，清空期间到达的
+/// 新提醒不会被写花；文件不存在或没有条目时返回 0，不做无谓的改写。
+/// 只清内容不删文件：后续追加照常落回同一份文件，回看视图立即变空。
+pub fn clear_file(path: &Path) -> usize {
+    let _guard = write_lock().lock().unwrap();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let count = raw.lines().filter(|line| !line.trim().is_empty()).count();
+    if count > 0 {
+        let _ = std::fs::write(path, "");
+    }
+    count
+}
+
 /// 读出历史条目，最新的排在前面。损坏的行跳过，不中断整个视图；
 /// 最多取文件里最新的 [`HISTORY_VIEW_MAX`] 条。
 pub fn entries_from(path: &Path) -> Vec<Reminder> {
@@ -432,6 +448,46 @@ mod tests {
         let missing = temp_file("prune-missing");
         std::fs::remove_file(&missing).ok();
         assert_eq!(prune_expired(&missing, 7), 0);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(missing.parent().unwrap());
+    }
+
+    // ---------------- 一键清空历史（第 4 波 history-clear） ----------------
+
+    /// clear_file 端到端：清空返回条数、回看视图立即变空；坏行也一并清掉；
+    /// 清空后同一份文件还能照常追加新提醒；文件不存在或已是空的返回 0。
+    #[test]
+    fn clear_file_empties_history_and_stays_appendable() {
+        let path = temp_file("clear");
+
+        append_to(&path, &reminder("c-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
+        append_to(&path, &reminder("c-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let _ = writeln!(file, "{{broken half line");
+        }
+
+        let cleared = clear_file(&path);
+        assert_eq!(cleared, 3, "两条正常留底与一条坏行都计入清理数");
+        assert!(entries_from(&path).is_empty(), "清空后回看应为空");
+        assert!(find_in(&path, "c-1").is_none(), "清空后按 id 找不回旧条目");
+        // 只清内容不删文件：后续追加照常落回同一份文件。
+        append_to(&path, &reminder("c-3", "codex", "2026-11-28T12:00:00+08:00"));
+        let entries = entries_from(&path);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "c-3");
+
+        // 再清一次：清掉刚追加的那条。
+        assert_eq!(clear_file(&path), 1);
+        // 已是空文件：再清返回 0，不再改写。
+        assert_eq!(clear_file(&path), 0);
+
+        // 文件不存在：返回 0，不报错。
+        let missing = temp_file("clear-missing");
+        std::fs::remove_file(&missing).ok();
+        assert_eq!(clear_file(&missing), 0);
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         let _ = std::fs::remove_dir_all(missing.parent().unwrap());

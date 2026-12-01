@@ -58,6 +58,8 @@ fn main() {
             indicators::capsule_open_list,
             settings::get_settings,
             settings::save_settings,
+            settings::reset_settings,
+            settings::clear_history,
             settings::hotkey_status,
             settings::screen_setup,
             settings::connected_agents,

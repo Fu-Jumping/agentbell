@@ -181,11 +181,27 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             ..
         } = event
         {
-            // 多条待处理时左键直接看列表；否则显示最后一条卡片。
-            if click_state.pending() >= 2 {
-                click_state.open_pending_list();
-            } else {
-                click_state.show_last();
+            // 左键动作可配置（第 4 波）：默认「智能切换」沿用改动前写死的规则
+            // （多条待处理开列表、否则显示最后一条）；其余档固定走单一入口，
+            // 与托盘菜单点了对应项完全一样。
+            let action = click_state
+                .settings
+                .lock()
+                .unwrap()
+                .tray_click_action;
+            match tray_click_target(action, click_state.pending()) {
+                TrayClickTarget::ShowLast => click_state.show_last(),
+                TrayClickTarget::PendingList => click_state.open_pending_list(),
+                TrayClickTarget::History => click_state.open_history(),
+                TrayClickTarget::TogglePause => {
+                    click_state.toggle_pause();
+                }
+                TrayClickTarget::Settings => {
+                    // 与托盘菜单「设置」同一入口：已开着就聚焦，没开就新建。
+                    if let Some(app) = click_state.app.get() {
+                        open_settings(&app);
+                    }
+                }
             }
         }
     });
@@ -201,6 +217,45 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let tray = builder.build(app)?;
     let _ = state.tray.set(tray);
     Ok(())
+}
+
+/// 托盘左键点击落到的动作（第 4 波 tray-left-click-action）：纯判定结果，
+/// 真正执行由托盘事件回调按它分发到既有入口（列表/卡片/历史/设置/暂停切换）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayClickTarget {
+    /// 显示最后一条卡片（显式查看，完整卡片）。
+    ShowLast,
+    /// 打开待处理列表。
+    PendingList,
+    /// 打开历史记录。
+    History,
+    /// 打开设置。
+    Settings,
+    /// 暂停/恢复切换。
+    TogglePause,
+}
+
+/// 托盘左键点击动作的判定（纯逻辑，测试覆盖）：智能切换档沿用改动前写死的
+/// 规则——待处理 2 条及以上开列表，否则显示最后一条；其余档固定走单一入口，
+/// 不看待处理数量。
+pub fn tray_click_target(
+    action: crate::settings::TrayClickAction,
+    pending_count: usize,
+) -> TrayClickTarget {
+    use crate::settings::TrayClickAction;
+    match action {
+        TrayClickAction::Smart => {
+            if pending_count >= 2 {
+                TrayClickTarget::PendingList
+            } else {
+                TrayClickTarget::ShowLast
+            }
+        }
+        TrayClickAction::PendingList => TrayClickTarget::PendingList,
+        TrayClickAction::History => TrayClickTarget::History,
+        TrayClickAction::Settings => TrayClickTarget::Settings,
+        TrayClickAction::TogglePause => TrayClickTarget::TogglePause,
+    }
 }
 
 // ---------------- 防窥模式（第 3 波 card-privacy-hide-details） ----------------
@@ -1939,6 +1994,49 @@ mod tests {
             serde_json::to_string(&shown).unwrap(),
             serde_json::to_string(&items).unwrap(),
             "防窥关着时批量副本与原清单一致"
+        );
+    }
+
+    // ---------------- 托盘左键动作（第 4 波 tray-left-click-action） ----------------
+
+    /// 左键动作的判定分支：智能切换（默认）沿用改动前写死的规则——0/1 条显示
+    /// 最后一条、2 条起开列表；其余档固定走单一入口，不看待处理数量。
+    #[test]
+    fn tray_click_target_smart_and_fixed_actions() {
+        use crate::settings::TrayClickAction;
+        // 智能切换：与改动前 on_tray_icon_event 写死的判断逐条一致。
+        assert_eq!(
+            tray_click_target(TrayClickAction::Smart, 0),
+            TrayClickTarget::ShowLast
+        );
+        assert_eq!(
+            tray_click_target(TrayClickAction::Smart, 1),
+            TrayClickTarget::ShowLast
+        );
+        assert_eq!(
+            tray_click_target(TrayClickAction::Smart, 2),
+            TrayClickTarget::PendingList
+        );
+        assert_eq!(
+            tray_click_target(TrayClickAction::Smart, 9),
+            TrayClickTarget::PendingList
+        );
+        // 固定档：无论当时挂着几条待处理，点了就是对应入口。
+        assert_eq!(
+            tray_click_target(TrayClickAction::PendingList, 0),
+            TrayClickTarget::PendingList
+        );
+        assert_eq!(
+            tray_click_target(TrayClickAction::History, 5),
+            TrayClickTarget::History
+        );
+        assert_eq!(
+            tray_click_target(TrayClickAction::Settings, 0),
+            TrayClickTarget::Settings
+        );
+        assert_eq!(
+            tray_click_target(TrayClickAction::TogglePause, 3),
+            TrayClickTarget::TogglePause
         );
     }
 }

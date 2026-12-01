@@ -517,6 +517,26 @@ impl CardDensity {
     }
 }
 
+/// 托盘图标左键单击动作（第 4 波 tray-left-click-action）：任务栏右下角的
+/// 托盘小图标是平时点得最多的入口，点一下执行哪个动作由这里决定。
+/// 右键菜单不受本项影响，各入口照常。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayClickAction {
+    /// 智能切换（默认，现状行为）：待处理 2 条及以上直接开列表，否则显示
+    /// 最后一条卡片。没有任何待处理时显示最后一条留底（也没有就不动作），
+    /// 与改动前完全一致。
+    Smart,
+    /// 打开待处理列表：与托盘菜单「待处理列表」同一入口；没有待处理时不动作。
+    PendingList,
+    /// 打开历史记录：与托盘菜单「历史提醒」同一入口。
+    History,
+    /// 打开设置：与托盘菜单「设置」同一入口（已开着就聚焦）。
+    Settings,
+    /// 暂停/恢复切换：与托盘菜单「暂停/恢复（不限时）」同一入口。
+    TogglePause,
+}
+
 /// 项目目录路径的写法归一化（第 1 波「按项目目录屏蔽」）：统一小写（Windows
 /// 路径不区分大小写）、正反斜杠统一成反斜杠、合并连续斜杠并去掉尾部斜杠、
 /// 去首尾空白。同一目录在事件载荷、历史留底与设置清单里写法各异，归一化后
@@ -750,8 +770,8 @@ pub struct Settings {
     /// 语义不变，待处理列表行内的「×」确认不在此列。默认关。
     pub ack_double_click: bool,
     /// 保留提醒历史（本次任务 1）：默认开（现状）。关掉后提醒入账不再新增
-    /// 留底，已有留底文件保持原样不动（不主动清空，想清空的用户手动删
-    /// 数据文件夹 history 里的留底文件）。
+    /// 留底，已有留底文件保持原样不动（不主动清空；想清空就点历史分区的
+    /// 「清空历史记录」，第 4 波起界面可直接清）。
     pub history_keep: bool,
     /// 历史保留天数档（本次任务 1）：固定档 3/7/30 天，界外的值在保存时
     /// 回到默认 7。程序启动与每天首次入账时按留底记录的发生时间清理过期条目。
@@ -792,6 +812,10 @@ pub struct Settings {
     /// 托盘「显示最后一条」这类显式查看保持完整（点了就是要看全）。
     /// 默认关（完整显示，与现状一致）。
     pub privacy_hide_details: bool,
+    /// 托盘图标左键单击动作（第 4 波 tray-left-click-action）：智能切换（默认，
+    /// 现状）/待处理列表/历史记录/设置/暂停恢复切换。下一次点击生效；
+    /// 右键菜单不受影响。
+    pub tray_click_action: TrayClickAction,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -918,6 +942,9 @@ impl Default for Settings {
             // 防窥模式默认关＝卡片完整显示正文与项目名的现状行为。
             card_density: CardDensity::Standard,
             privacy_hide_details: false,
+            // 第 4 波：托盘左键默认「智能切换」＝改动前写死的判断
+            // （待处理 2 条及以上开列表，否则显示最后一条），行为不变。
+            tray_click_action: TrayClickAction::Smart,
         }
     }
 }
@@ -1023,13 +1050,43 @@ pub struct AgentInfo {
     pub name: String,
 }
 
+/// 合并「历史留底里出现过的助手」与「设置里仍留有配置的助手」（纯逻辑，
+/// 测试覆盖）：只认已登记的助手标识（MCP 自报的杂散标识即使混进旧配置也
+/// 不出现），合并去重后按已知名单顺序返回，行序稳定。「清空历史记录」
+/// （第 4 波）清掉留底后，设置里留存的屏蔽助手与专属提示音登记仍靠这里
+/// 列出来，用户才有地方取消。
+fn merge_known_agents(history_seen: Vec<String>, settings_ids: Vec<String>) -> Vec<String> {
+    let known = agentbell_core::event::known_agent_ids();
+    let mut ids = history_seen;
+    for id in settings_ids {
+        if known.contains(&id.as_str()) && !ids.iter().any(|item| *item == id) {
+            ids.push(id);
+        }
+    }
+    ids.sort_by_key(|id| {
+        known
+            .iter()
+            .position(|known_id| *known_id == id.as_str())
+            .unwrap_or(usize::MAX)
+    });
+    ids
+}
+
 /// 实际接入过的助手：历史留底里出现过的助手标识（判定口径见
-/// `history::agents_seen`——装了但没发来过事件的不算，发来过的永远在列）。
+/// `history::agents_seen`——装了但没发来过事件的不算，发来过的永远在列），
+/// 再并上设置里仍留有配置的助手（按助手屏蔽清单与专属提示音登记表）——
+/// 「清空历史记录」（第 4 波）清掉留底后，这些配置仍要在设置页列得出来，
+/// 用户才有地方取消屏蔽或摘掉专属音。合并按已知名单顺序去重，行序稳定。
 /// 没接入过任何助手时返回空列表，设置页整块只留「运行出错时弹卡片」开关。
 #[tauri::command]
-pub fn connected_agents() -> Vec<AgentInfo> {
+pub fn connected_agents(state: tauri::State<'_, Arc<AppState>>) -> Vec<AgentInfo> {
     let path = crate::history::history_file();
-    crate::history::agents_seen(&path)
+    let seen = crate::history::agents_seen(&path);
+    let settings = state.settings.lock().unwrap();
+    let mut extra: Vec<String> = settings.muted_agents.clone();
+    extra.extend(settings.agent_sound_files.keys().cloned());
+    drop(settings);
+    merge_known_agents(seen, extra)
         .into_iter()
         .map(|id| AgentInfo {
             name: agentbell_core::event::agent_display_name(&id).to_string(),
@@ -1190,8 +1247,20 @@ pub fn save_settings(
 ) -> Result<(), String> {
     let started = Instant::now();
     let previous = state.settings.lock().unwrap().clone();
+    let result = apply_settings(state.inner().as_ref(), &previous, settings);
+    let elapsed = started.elapsed();
+    if elapsed > Duration::from_millis(50) {
+        crate::pipe::log(&format!("save_settings slow {}ms", elapsed.as_millis()));
+    }
+    result
+}
 
-    let mut next = settings;
+/// 把一份新设置完整落到位（保存与恢复默认共用，第 4 波抽出）：数值校验回档、
+/// 提示音路径失效清理、屏蔽目录归一化、开机自启差异登记，以及位置、常驻指示、
+/// 主题、快捷键、弹窗密度这些「改完立刻生效」的联动，最后后台写盘。
+/// 好处是「恢复默认设置」与手动保存走完全同一套生效流程——卡片位置、界面
+/// 主题、常驻指示、全局快捷键在恢复后同样立刻归位，不留下半生效状态。
+fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> Result<(), String> {
     next.voice_volume = next.voice_volume.clamp(0, 100);
     next.voice_rate = next.voice_rate.clamp(-10, 10);
     next.sound_volume = next.sound_volume.clamp(1, 100);
@@ -1283,30 +1352,45 @@ pub fn save_settings(
     let density_changed = next.card_density != previous.card_density;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
-        crate::win::reanchor_card(state.inner().as_ref());
+        crate::win::reanchor_card(state);
     }
     if indicators_changed || capsule_pos_changed {
-        crate::indicators::sync(state.inner().as_ref());
+        crate::indicators::sync(state);
     }
     if theme_changed {
-        crate::win::apply_ui_theme(state.inner().as_ref());
+        crate::win::apply_ui_theme(state);
     }
     if hotkeys_changed {
-        state.inner().sync_hotkeys();
+        state.sync_hotkeys();
     }
     if density_changed {
-        crate::win::apply_card_density(state.inner().as_ref());
+        crate::win::apply_card_density(state);
     }
     save_async(next);
-
-    let elapsed = started.elapsed();
-    if elapsed > Duration::from_millis(50) {
-        crate::pipe::log(&format!(
-            "save_settings slow {}ms position_changed={position_changed} screen_changed={screen_changed}",
-            elapsed.as_millis()
-        ));
-    }
     Ok(())
+}
+
+/// 设置页「恢复默认设置」（第 4 波 settings-reset-defaults）：全部配置恢复为
+/// 出厂默认值并立即同步生效，走与手动保存完全一致的生效流程（见
+/// [`apply_settings`]）。开机自启同样恢复为默认的「开」——此前手动关掉自启的
+/// 用户会被重新登记，二次确认文案里已写明这一点。返回恢复后的完整默认设置，
+/// 界面直接用它整页重画，不必再发一轮读取请求。
+#[tauri::command]
+pub fn reset_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<Settings, String> {
+    let previous = state.settings.lock().unwrap().clone();
+    let defaults = Settings::default();
+    apply_settings(state.inner().as_ref(), &previous, defaults.clone())?;
+    crate::pipe::log("settings reset to defaults");
+    Ok(defaults)
+}
+
+/// 设置页「清空历史记录」（第 4 波 history-clear）：安全清空留底文件内容，
+/// 返回清掉的条数。只动留底文件——设置、内存里的待处理列表、诊断流水账
+/// 一概不动；清空期间到达的新提醒照常留底，不会被写花（与追加写共用
+/// 同一把进程内写锁）。
+#[tauri::command]
+pub fn clear_history(state: tauri::State<'_, Arc<AppState>>) -> usize {
+    state.history_clear()
 }
 
 /// 设置页选自定义提示音：弹系统文件框，选中的音频复制进数据目录，返回副本路径。
@@ -2826,5 +2910,132 @@ mod tests {
         assert_eq!(CardDensity::Compact.page_name(), "compact");
         assert_eq!(CardDensity::Standard.page_name(), "standard");
         assert_eq!(CardDensity::Large.page_name(), "large");
+    }
+
+    // ---------------- 第 4 波三项：托盘左键动作 / 恢复默认 / 清空历史 ----------------
+
+    /// 托盘左键动作（第 4 波 tray-left-click-action）：默认「智能切换」＝改动前
+    /// 写死的规则，行为不变；旧版 settings.json 缺字段时同样取默认；
+    /// 各档存盘读回字段名原样落盘。
+    #[test]
+    fn wave4_tray_click_defaults_keep_current_behavior() {
+        assert_eq!(
+            Settings::default().tray_click_action,
+            TrayClickAction::Smart,
+            "托盘左键默认智能切换（现状行为）"
+        );
+
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true, "voice": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert_eq!(settings.tray_click_action, TrayClickAction::Smart);
+
+        let mut settings = Settings::default();
+        settings.tray_click_action = TrayClickAction::TogglePause;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.tray_click_action, TrayClickAction::TogglePause);
+        assert!(raw.contains("tray_click_action"), "字段名应原样写进设置文件");
+    }
+
+    /// 手改设置文件写进不认识的托盘动作档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底（智能切换）。
+    #[test]
+    fn unknown_wave4_tray_click_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "tray_click_action": "quit_app" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().tray_click_action, TrayClickAction::Smart);
+    }
+
+    /// 恢复默认设置（第 4 波 settings-reset-defaults）：改乱一批会即时生效的
+    /// 配置后走 apply_settings（与保存同一套生效流程），state 里的设置应逐项
+    /// 回到出厂默认。autostart 保持与默认一致，不在这份检查里碰注册表。
+    #[test]
+    fn reset_defaults_restores_factory_settings_through_apply() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentbell-reset-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (audio_tx, _audio_rx) = std::sync::mpsc::channel();
+        let state = AppState::new(audio_tx);
+        // 历史留底指进临时目录：万一有清理动作也不碰真实历史。
+        *state.history_file.lock().unwrap() = dir.join("reminders.jsonl");
+
+        // 把一批「保存时立即生效联动」的配置改乱（含第 1 波以来的屏蔽清单）。
+        {
+            let mut s = state.settings.lock().unwrap();
+            s.position = Position::TopLeft;
+            s.card_density = CardDensity::Large;
+            s.ui_theme = UiTheme::Light;
+            s.indicator_edge_glow = true;
+            s.indicator_capsule = true;
+            s.capsule_position = CapsulePosition::TopLeft;
+            s.hotkey_open_list = HotkeyBinding {
+                enabled: true,
+                combo: HotkeyCombo::CtrlAltB,
+            };
+            s.muted_projects = vec![r"E:\proj".into()];
+            s.muted_agents = vec!["zcode".into()];
+            s.agent_sound_files.insert("zcode".into(), r"C:\sounds\z.wav".into());
+            s.tray_click_action = TrayClickAction::History;
+            s.privacy_hide_details = true;
+            s.dnd_enabled = true;
+            s.realert = false;
+        }
+
+        let previous = state.settings.lock().unwrap().clone();
+        let defaults = Settings::default();
+        apply_settings(&state, &previous, defaults.clone()).unwrap();
+
+        let after = state.settings.lock().unwrap();
+        // 即时生效联动的各项全部归位：位置、密度、主题、常驻指示、胶囊角落、
+        // 快捷键（默认不启用、不绑定）。
+        assert_eq!(after.position, Position::BottomRight);
+        assert_eq!(after.card_density, CardDensity::Standard);
+        assert_eq!(after.ui_theme, UiTheme::FollowSystem);
+        assert!(!after.indicator_edge_glow && !after.indicator_capsule);
+        assert!(after.indicator_tray_badge, "托盘角标恢复默认开");
+        assert_eq!(after.capsule_position, CapsulePosition::BottomRight);
+        assert!(!after.hotkey_open_list.enabled);
+        assert_eq!(after.hotkey_open_list.combo, HotkeyCombo::None);
+        // 屏蔽清单与专属音登记一并清空（恢复出厂的语义）。
+        assert!(after.muted_projects.is_empty());
+        assert!(after.muted_agents.is_empty());
+        assert!(after.agent_sound_files.is_empty());
+        // 其余代表性配置同样回默认：托盘左键智能切换、防窥关、免打扰关、重呼开。
+        assert_eq!(after.tray_click_action, TrayClickAction::Smart);
+        assert!(!after.privacy_hide_details);
+        assert!(!after.dnd_enabled);
+        assert!(after.realert);
+        drop(after);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 接入过的助手清单合并（第 4 波 connected_agents 抽出的纯逻辑）：
+    /// 「清空历史记录」清掉留底后，设置里留存的屏蔽助手与专属音登记仍要在列；
+    /// 历史与存量合并去重、按已知名单顺序排；杂散标识即使混进设置也不出现。
+    #[test]
+    fn connected_agent_ids_merge_history_with_settings_leftovers() {
+        // 清空历史后：留底扫描为空，设置存量照常列出（能取消屏蔽/摘专属音）。
+        let merged = merge_known_agents(vec![], vec!["zcode".into(), "codex".into()]);
+        assert_eq!(merged, vec!["zcode".to_string(), "codex".to_string()]);
+
+        // 历史与存量合并去重，按已知名单顺序排（zcode 在 workbuddy 之前）。
+        let merged = merge_known_agents(
+            vec!["workbuddy".into()],
+            vec!["zcode".into(), "workbuddy".into()],
+        );
+        assert_eq!(merged, vec!["zcode".to_string(), "workbuddy".to_string()]);
+
+        // 双方都没有：空清单，设置页助手块不出现。
+        assert!(merge_known_agents(vec![], vec![]).is_empty());
+
+        // 杂散标识（不在已知名单，如 MCP 自报的）即使进了旧配置也不出现。
+        assert!(merge_known_agents(vec![], vec!["mybot".into()]).is_empty());
     }
 }

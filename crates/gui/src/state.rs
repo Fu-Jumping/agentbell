@@ -1192,7 +1192,7 @@ impl AppState {
         };
         if !keep {
             // 关掉开关：不再新增留底，已有留底文件保持原样（不主动清空，
-            // 保留天数清理也一并停），想清空的用户手动删数据文件夹里的文件。
+            // 保留天数清理也一并停）；想清空就点设置页的「清空历史记录」。
             crate::pipe::log(&format!("suppress history id={} reason=keep_off", reminder.id));
             return;
         }
@@ -1219,6 +1219,18 @@ impl AppState {
     pub fn history_entries(&self) -> Vec<Reminder> {
         let path = self.history_file.lock().unwrap().clone();
         crate::history::entries_from(&path)
+    }
+
+    /// 设置页「清空历史记录」（第 4 波）：安全清空留底文件内容，返回清掉的
+    /// 条数。只动留底文件：设置、内存里的待处理列表、诊断流水账一概不动；
+    /// 「保留提醒历史」开关开着与否也不影响——用户显式点了就是要清。
+    /// 清空期间到达的新提醒照常留底，与追加写共用同一把进程内写锁，
+    /// 不会把文件写花。动作（含没清到东西的）写运行流水账。
+    pub fn history_clear(&self) -> usize {
+        let path = self.history_file.lock().unwrap().clone();
+        let cleared = crate::history::clear_file(&path);
+        crate::pipe::log(&format!("history clear removed={cleared}"));
+        cleared
     }
 
     /// 按 id 找回一条历史记录（回看里点击条目回到对应对话时用）。

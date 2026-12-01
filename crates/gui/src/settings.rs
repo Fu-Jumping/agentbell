@@ -153,6 +153,33 @@ pub enum VoiceScope {
     ImportantOnly,
 }
 
+/// 语音播报内容格式（第 2 波 voice-speech-format）：每条语音念到哪一层信息。
+/// 「待确认/出错末尾追加详情」由 voice_details 单独控制，与这里的档位叠加生效。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceSpeechFormat {
+    /// 极简：只念「助手名 + 状态」，不念对话标题——嫌每次念太长的人用。
+    Minimal,
+    /// 标准：助手名 + 状态 + 对话标题（默认，现状行为）。
+    Standard,
+    /// 含项目名：开头多念项目名，几个项目同时跑时只听标题分不清是谁；
+    /// 没有真实项目名的提醒（空串、「本机」、「未命名项目」占位）自动省略，
+    /// 此时与标准档念法一致。
+    WithProject,
+}
+
+/// 多条语音撞车时的播报方式（第 2 波 voice-queue-mode）：几秒内连续弹出
+/// 好几条提醒时怎么念。只影响语音，提示音每条照常响、不受本项影响。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceQueueMode {
+    /// 依次念完（默认，现状行为）：一条不漏，新的排在后面等。
+    Sequential,
+    /// 只念最新一条（打断前一句）：新语音先清掉排队的旧语音、打断正在念的
+    /// 前一句再开始；多助手并发时耳朵清净，代价是中间几条不念。
+    InterruptLatest,
+}
+
 /// 普通级别提醒（已完成/普通通报）的提示形式（4.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -511,6 +538,12 @@ pub struct Settings {
     pub voice_id: Option<String>,
     /// 朗读语速，Windows 朗读接口的 -10（最慢）到 10（最快）；默认 -1，沿用原有略慢一档。
     pub voice_rate: i32,
+    /// 语音播报内容格式（第 2 波）：极简 / 标准（默认，现状）/ 含项目名。
+    /// 「待确认/出错念详情」的追加不受本项影响，照常叠加在末尾。
+    pub voice_speech_format: VoiceSpeechFormat,
+    /// 多条语音撞车时的播报方式（第 2 波）：依次念完（默认，现状）/
+    /// 只念最新一条（新语音打断前一句）。提示音不在此列，每条照常响。
+    pub voice_queue_mode: VoiceQueueMode,
     /// 三档提示音各自的副本路径（已完成/待确认/出错）；某档没配就退回全局 sound_file。
     pub sound_file_completed: Option<String>,
     pub sound_file_needs_input: Option<String>,
@@ -714,6 +747,11 @@ impl Default for Settings {
             voice_id: None,
             // 与此前写死的 SetRate(-1) 一致：略慢一档，中文听得更清楚。
             voice_rate: -1,
+            // 播报格式默认「标准」＝现状拼装「助手名 + 事件话术 + 对话标题」；
+            // 播报方式默认「依次念完」＝现状逐条排队——两个默认都与改动前
+            // 的行为完全一致。
+            voice_speech_format: VoiceSpeechFormat::Standard,
+            voice_queue_mode: VoiceQueueMode::Sequential,
             sound_file_completed: None,
             sound_file_needs_input: None,
             sound_file_error: None,
@@ -2558,5 +2596,72 @@ mod tests {
             Settings::default().suppressed_alert,
             SuppressedAlertBehavior::KeepSilent
         );
+    }
+
+    // ---------------- 第 2 波两项：播报内容格式 / 播报方式 ----------------
+
+    /// 两项新设置的默认值全部保持现状行为：格式取「标准」（现状拼装）、
+    /// 方式取「依次念完」（现状排队）。旧版 settings.json 缺字段时同样各取默认。
+    #[test]
+    fn wave2_voice_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert_eq!(
+            settings.voice_speech_format,
+            VoiceSpeechFormat::Standard,
+            "播报格式默认「标准：含对话标题」（现状）"
+        );
+        assert_eq!(
+            settings.voice_queue_mode,
+            VoiceQueueMode::Sequential,
+            "播报方式默认「依次念完」（现状）"
+        );
+
+        // 旧版设置文件缺这两个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true, "voice": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert_eq!(settings.voice_speech_format, VoiceSpeechFormat::Standard);
+        assert_eq!(settings.voice_queue_mode, VoiceQueueMode::Sequential);
+    }
+
+    /// 两项新设置存盘读回。
+    #[test]
+    fn wave2_voice_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.voice_speech_format = VoiceSpeechFormat::WithProject;
+        settings.voice_queue_mode = VoiceQueueMode::InterruptLatest;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.voice_speech_format, VoiceSpeechFormat::WithProject);
+        assert_eq!(parsed.voice_queue_mode, VoiceQueueMode::InterruptLatest);
+        assert!(
+            raw.contains("voice_speech_format") && raw.contains("voice_queue_mode"),
+            "字段名应原样写进设置文件"
+        );
+
+        let mut settings = Settings::default();
+        settings.voice_speech_format = VoiceSpeechFormat::Minimal;
+        settings.voice_queue_mode = VoiceQueueMode::Sequential;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.voice_speech_format, VoiceSpeechFormat::Minimal);
+        assert_eq!(parsed.voice_queue_mode, VoiceQueueMode::Sequential);
+    }
+
+    /// 手改设置文件写进不认识的第 2 波档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底。
+    #[test]
+    fn unknown_wave2_voice_values_fall_back_to_defaults() {
+        let raw = r#"{
+            "position": "top_left",
+            "voice_speech_format": "with_title_only",
+            "voice_queue_mode": "only_latest_no_interrupt"
+        }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().voice_speech_format, VoiceSpeechFormat::Standard);
+        assert_eq!(Settings::default().voice_queue_mode, VoiceQueueMode::Sequential);
     }
 }

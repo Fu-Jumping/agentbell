@@ -418,6 +418,23 @@
       <span class="switch"></span>
       <span>念出要确认的内容与出错原因</span>
     </label>
+    <div class="row sub" id="voiceFmtRow">
+      <span>播报内容</span>
+      <div class="seg" id="voiceFmtSeg" role="radiogroup" aria-label="语音播报的内容格式">
+        <button type="button" role="radio" data-v="minimal">极简</button>
+        <button type="button" role="radio" data-v="standard">标准</button>
+        <button type="button" role="radio" data-v="with_project">含项目名</button>
+      </div>
+    </div>
+    <p class="hint">每条语音念到哪一层：极简＝只念「谁完成了 / 谁需要确认」；标准＝再带对话标题（默认）；含项目名＝开头多念项目名，几个项目同时跑只听标题分不清是谁时用——本机、未命名项目这类占位自动省略。</p>
+    <div class="row sub" id="voiceQueueRow">
+      <span>连着来时</span>
+      <div class="seg" id="voiceQueueSeg" role="radiogroup" aria-label="多条语音撞车时的播报方式">
+        <button type="button" role="radio" data-v="sequential">依次念完</button>
+        <button type="button" role="radio" data-v="interrupt_latest">只念最新</button>
+      </div>
+    </div>
+    <p class="hint">几条提醒挤在一起时怎么念：依次念完＝一条不漏（默认）；只念最新＝新语音打断前一句，只听最后一条——多助手同时跑时耳朵清净。提示音不受影响，每条照常响。</p>
     <label class="toggle">
       <input type="checkbox" id="realert" />
       <span class="switch"></span>
@@ -1051,7 +1068,8 @@
 
   function paintVoiceExtras() {
     const off = !settings.voice;
-    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle"]) {
+    // 播报内容与连着来时同样只对语音播报生效：语音关着就整行变灰。
+    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle", "voiceFmtRow", "voiceQueueRow"]) {
       document.getElementById(id).classList.toggle("off", off);
     }
   }
@@ -1207,6 +1225,8 @@
     paintSeg(document.getElementById("usageScopeSeg"), settings.usage_scope);
     paintUsageTiers();
     paintSeg(document.getElementById("realertPaceSeg"), settings.realert_pace);
+    paintSeg(document.getElementById("voiceFmtSeg"), settings.voice_speech_format);
+    paintSeg(document.getElementById("voiceQueueSeg"), settings.voice_queue_mode);
     paintSeg(document.getElementById("barLingerSeg"), settings.bar_linger_secs);
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
@@ -1581,6 +1601,16 @@
   bindSeg(document.getElementById("realertPaceSeg"), {
     current: () => settings.realert_pace,
     set: (v) => { settings.realert_pace = v; }
+  });
+  // 播报内容格式（第 2 波）：每条语音念到哪一层，下一条语音生效。
+  bindSeg(document.getElementById("voiceFmtSeg"), {
+    current: () => settings.voice_speech_format,
+    set: (v) => { settings.voice_speech_format = v; }
+  });
+  // 播报方式（第 2 波）：几条语音撞车时依次念完还是只念最新一条，下一条生效。
+  bindSeg(document.getElementById("voiceQueueSeg"), {
+    current: () => settings.voice_queue_mode,
+    set: (v) => { settings.voice_queue_mode = v; }
   });
   bindSeg(document.getElementById("smallTaskSeg"), {
     current: () => settings.small_task_threshold_secs,

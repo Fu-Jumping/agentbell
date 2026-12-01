@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager};
 use crate::audio::AudioJob;
 use crate::settings::{
     AckScope, AlertStyle, HotkeyBinding, NormalStyle, RealertPace, RepeatCooldown, Settings,
-    SuppressedAlertBehavior, VoiceScope,
+    SuppressedAlertBehavior, VoiceQueueMode, VoiceScope, VoiceSpeechFormat,
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -631,7 +631,7 @@ impl AppState {
         }
         let suppress_voice = self.presence_voice_suppressed();
         if voice && !meeting && !suppress_voice && (scope == VoiceScope::All || level >= 2) {
-            let (volume, voice_id, rate) = {
+            let (volume, voice_id, rate, interrupt) = {
                 let s = self.settings.lock().unwrap();
                 // 夜间轻声：语音音量压到设置值的一半。
                 let volume = if quiet {
@@ -639,13 +639,17 @@ impl AppState {
                 } else {
                     s.voice_volume
                 };
-                (volume, s.voice_id.clone(), s.voice_rate)
+                // 播报方式（第 2 波）：选「只念最新一条」时每条语音都带打断
+                // 标志——发声通道里排队的旧语音作废，正在念的前一句被打断。
+                let interrupt = s.voice_queue_mode == VoiceQueueMode::InterruptLatest;
+                (volume, s.voice_id.clone(), s.voice_rate, interrupt)
             };
             let _ = self.audio.send(AudioJob::Speak {
                 text: speech,
                 volume,
                 voice: voice_id,
                 rate,
+                interrupt,
             });
         }
     }
@@ -822,19 +826,35 @@ impl AppState {
             volume: volume.clamp(0, 100),
             voice,
             rate: rate.clamp(-10, 10),
+            // 试念固定完整念完：点了就是要听一句，不参与播报方式的合并打断。
+            interrupt: false,
         });
     }
 
-    /// 组装语音文案：助手名 + 事件话术 + 对话标题。
-    /// 待确认与出错在「语音念详细内容」开着时，末尾追加详情的前 30 字——
-    /// 人不在屏幕前时语音是唯一信息通道，只念「需要你确认」决定不了要不要起身。
+    /// 组装语音文案（第 2 波 voice-speech-format）：按「播报内容」档拼装——
+    /// 极简＝「助手名 + 事件话术」；标准（默认，现状）＝「助手名 + 事件话术，
+    /// 对话《标题前 20 字》」；含项目名＝开头多念一句「在 项目名」，没有真实
+    /// 项目名的提醒（空串、「本机」、「未命名项目」占位）自动省略，念法与
+    /// 标准一致。待确认与出错在「语音念详细内容」开着时，末尾追加详情的
+    /// 前 30 字——人不在屏幕前时语音是唯一信息通道，只念「需要你确认」
+    /// 决定不了要不要起身。
     fn build_speech(&self, reminder: &Reminder) -> String {
-        let mut speech = format!(
-            "{} {}，对话《{}》",
-            reminder.agent_name,
-            event_speech(&reminder.event),
-            util::truncate(&reminder.title, 20)
-        );
+        let format = self.settings.lock().unwrap().voice_speech_format;
+        let status = event_speech(&reminder.event);
+        let title = util::truncate(&reminder.title, 20);
+        let mut speech = match format {
+            VoiceSpeechFormat::Minimal => format!("{} {}", reminder.agent_name, status),
+            VoiceSpeechFormat::Standard => {
+                format!("{} {}，对话《{}》", reminder.agent_name, status, title)
+            }
+            VoiceSpeechFormat::WithProject => match speech_project_name(&reminder.project) {
+                Some(project) => format!(
+                    "{} 在 {} {}，对话《{}》",
+                    reminder.agent_name, project, status, title
+                ),
+                None => format!("{} {}，对话《{}》", reminder.agent_name, status, title),
+            },
+        };
         if reminder.event == "needs_input" || reminder.event == "error" {
             let details = self.settings.lock().unwrap().voice_details;
             if details && !reminder.message.is_empty() {
@@ -2194,6 +2214,18 @@ fn minute_in_window(now_min: u32, start_min: u32, end_min: u32) -> bool {
 /// 语音念详情用的截断：直接取前 `max_chars` 个字，不加省略号（朗读时不念符号）。
 fn speech_excerpt(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
+}
+
+/// 语音里的项目名是否值得念出来（第 2 波 voice-speech-format「含项目名」档）：
+/// 空串、「本机」（配额告警这类没有工作目录的提醒自报的占位）、「未命名项目」
+/// 都不是真实的项目信息，自动省略，避免念出多余的废话；正常项目名原样返回。
+fn speech_project_name(project: &str) -> Option<&str> {
+    let trimmed = project.trim();
+    if trimmed.is_empty() || trimmed == "本机" || trimmed == "未命名项目" {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 /// 离席语音抑制纯逻辑（1.3-2）：开关开启且键鼠空闲时长小于阈值（最近几分钟内
@@ -3592,6 +3624,126 @@ mod tests {
         assert_eq!(speech_excerpt("一二三四五", 3), "一二三");
         assert_eq!(speech_excerpt("短", 30), "短");
         assert_eq!(speech_excerpt("", 30), "");
+    }
+
+    // ---------------- 第 2 波：播报内容格式与播报方式 ----------------
+
+    /// 造一条提醒：语音文案测试只关心项目名、标题与事件，其余字段凑齐即可。
+    fn reminder_for_speech(event: &str, project: &str, title: &str) -> Reminder {
+        Reminder {
+            id: "speech-test".into(),
+            agent: "workbuddy".into(),
+            agent_name: "WorkBuddy".into(),
+            event: event.into(),
+            event_label: event_label(event).to_string(),
+            level: 1,
+            title: title.into(),
+            project: project.into(),
+            session_id: "speech-session".into(),
+            session_short: "sh0rt".into(),
+            cwd: r"E:\proj-a".into(),
+            handoff: String::new(),
+            message: String::new(),
+            occurred_at: util::now_iso(),
+            duplicates: 1,
+            transient: false,
+        }
+    }
+
+    /// 项目名占位判定（第 2 波）：空串、「本机」、「未命名项目」（含首尾空白）
+    /// 都不算真实项目名，返回 None；正常项目名原样返回。
+    #[test]
+    fn speech_project_name_skips_placeholder_names() {
+        assert_eq!(speech_project_name("proj-a"), Some("proj-a"));
+        assert_eq!(speech_project_name("  agentbell "), Some("agentbell"));
+        assert_eq!(speech_project_name(""), None);
+        assert_eq!(speech_project_name("本机"), None);
+        assert_eq!(speech_project_name("未命名项目"), None);
+        assert_eq!(speech_project_name("  本机  "), None);
+    }
+
+    /// 播报内容格式三档的文案拼装：极简只念「助手 + 状态」；标准（默认，
+    /// 现状）带对话标题；含项目名在开头多念「在 项目名」。
+    #[test]
+    fn speech_format_variants_shape_the_text() {
+        let (st, _audio_rx) = state();
+        let reminder = reminder_for_speech("completed", "proj-a", "修复构建脚本");
+
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::Standard;
+        assert_eq!(
+            st.build_speech(&reminder),
+            "WorkBuddy 已完成，对话《修复构建脚本》",
+            "标准档＝现状拼装，一字不差"
+        );
+
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::Minimal;
+        assert_eq!(
+            st.build_speech(&reminder),
+            "WorkBuddy 已完成",
+            "极简档只念助手名与状态"
+        );
+
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::WithProject;
+        assert_eq!(
+            st.build_speech(&reminder),
+            "WorkBuddy 在 proj-a 已完成，对话《修复构建脚本》",
+            "含项目名档在开头多念项目名"
+        );
+    }
+
+    /// 含项目名档的占位省略：没有真实项目名的提醒自动退回标准念法，
+    /// 不念「在本机」「在未命名项目」这类废话；正常项目名照常带上。
+    #[test]
+    fn speech_with_project_omits_placeholder_names() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::WithProject;
+        for project in ["", "本机", "未命名项目"] {
+            let reminder = reminder_for_speech("completed", project, "标题");
+            assert_eq!(
+                st.build_speech(&reminder),
+                "WorkBuddy 已完成，对话《标题》",
+                "占位项目名「{project}」应自动省略"
+            );
+        }
+        let reminder = reminder_for_speech("completed", "proj-a", "标题");
+        assert_eq!(
+            st.build_speech(&reminder),
+            "WorkBuddy 在 proj-a 已完成，对话《标题》"
+        );
+    }
+
+    /// 播报方式（第 2 波）传导到语音任务：默认「依次念完」不带打断标志
+    /// （与现状完全一致）；切到「只念最新一条」后每条语音都带打断标志。
+    #[test]
+    fn queue_mode_interrupt_marks_speak_jobs() {
+        let (st, audio_rx) = state();
+
+        st.handle_event(
+            json!({
+                "kind": "event", "id": "q-1", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "q-sequential", "title_hint": "依次念完验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { .. }));
+        let AudioJob::Speak { interrupt, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有语音任务");
+        };
+        assert!(!interrupt, "默认播报方式（依次念完）不打断");
+
+        st.settings.lock().unwrap().voice_queue_mode = VoiceQueueMode::InterruptLatest;
+        st.handle_event(
+            json!({
+                "kind": "event", "id": "q-2", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "q-interrupt", "title_hint": "打断验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { .. }));
+        let AudioJob::Speak { interrupt, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应有语音任务");
+        };
+        assert!(interrupt, "「只念最新一条」应给语音任务带上打断标志");
     }
 
     // ---------------- 一键暂停（2.6） ----------------

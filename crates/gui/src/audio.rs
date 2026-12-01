@@ -22,11 +22,15 @@ pub enum AudioJob {
     Alarm { level: u8 },
     /// volume 为 0–100 的语音音量；`voice` 为本机嗓音标识（None = 系统默认人声），
     /// `rate` 为 Windows 朗读接口的语速（-10 最慢到 10 最快）。非 Windows 平台暂不使用。
+    /// `interrupt` 是多条语音撞车时的播报方式（第 2 波）：true 表示打断式——
+    /// 念这句之前先清掉排队的旧语音、打断正在念的前一句，只听最新一条；
+    /// false 表示依次念完（现状），老老实实排在后面。
     Speak {
         text: String,
         volume: u8,
         voice: Option<String>,
         rate: i32,
+        interrupt: bool,
     },
 }
 
@@ -56,8 +60,9 @@ mod imp {
     };
     use windows::Win32::Media::Multimedia::{mciGetErrorStringW, mciSendStringW};
     use windows::Win32::Media::Speech::{
-        ISpDataKey, ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory,
-        SpVoice,
+        SPF_ASYNC, SPF_DEFAULT, SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING, ISpDataKey,
+        ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory, SpVoice,
+        SPVOICESTATUS,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -97,8 +102,13 @@ mod imp {
         // MCI 播放期间会占着音频文件。放完就关掉别名，否则用户换一个同名音频时
         // 会撞上「文件正被占用」，我们自己的副本也删不掉。
         let mut holding = false;
+        // 打断式语音（第 2 波）是异步启动的：发起后发声线程不再被它堵住，
+        // 边轮询是否念完边继续收任务，新来的打断语音随时能把前一句掐掉。
+        let mut async_speaking = false;
         loop {
-            let job = if holding {
+            // 有任何一件事没完（MCI 占着文件 / 正在异步朗读）就用带超时的收发，
+            // 让新任务与「放完了」的判定都有机会被看见；否则照旧阻塞等待。
+            let job = if holding || async_speaking {
                 match rx.recv_timeout(Duration::from_millis(150)) {
                     Ok(job) => Some(job),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -123,8 +133,12 @@ mod imp {
                     volume,
                     voice: wanted,
                     rate,
+                    interrupt,
                 }) => {
                     if let Some(sp) = &voice {
+                        // 参数先行、发声在后（第 2 波打断模式的要求）：音量、语速
+                        // 与嗓音都改完，最后才让新的语音出口——正在被停止的旧语音
+                        // 不会撞上改到一半的参数。
                         unsafe {
                             let _ = sp.SetVolume(volume.clamp(1, 100) as u16);
                             // 语速按任务携带的设置执行，不再写死。
@@ -138,7 +152,10 @@ mod imp {
                             }
                             loaded_voice = wanted.clone();
                         }
-                        speak(sp, &text);
+                        speak(sp, &text, interrupt);
+                        // 打断式语音异步跑：发起后线程继续收任务；普通语音
+                        // 仍是同步念完才回来，与本项改动之前完全一致。
+                        async_speaking = interrupt;
                     }
                 }
                 None => {}
@@ -147,6 +164,13 @@ mod imp {
             if holding && mci_finished() {
                 let _ = mci(&format!("close {ALIAS}"));
                 holding = false;
+            }
+            // 异步朗读到点了就收摊：下一个任务照常接续（提示音、或下一条语音）。
+            if async_speaking {
+                match &voice {
+                    Some(sp) if voice_speaking(sp) => {}
+                    _ => async_speaking = false,
+                }
             }
         }
 
@@ -651,10 +675,34 @@ mod imp {
         format!("code={code}")
     }
 
-    fn speak(voice: &ISpVoice, text: &str) {
+    fn speak(voice: &ISpVoice, text: &str, interrupt: bool) {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
-            let _ = voice.Speak(PCWSTR(wide.as_ptr()), 0, Some(std::ptr::null_mut()));
+            let _ = voice.Speak(PCWSTR(wide.as_ptr()), speak_flags(interrupt), None);
+        }
+    }
+
+    /// 打断式朗读的标志位组装（第 2 波 voice-queue-mode）：
+    /// - 普通语音 `SPF_DEFAULT`（0）：同步念完才回来，与改动之前完全一致；
+    /// - 打断式 `SPF_ASYNC | SPF_PURGEBEFORESPEAK`：异步发起（发声线程不再被
+    ///   这一句堵住，新任务随时能到），且念这句之前先清掉排队的旧语音、
+    ///   打断正在念的前一句——「只念最新一条」的真正开关。两个标志按数值
+    ///   合并（windows crate 的标志类型没有实现按位或）。
+    pub fn speak_flags(interrupt: bool) -> u32 {
+        if interrupt {
+            (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32
+        } else {
+            SPF_DEFAULT.0 as u32
+        }
+    }
+
+    /// 朗读接口里现在有没有话正在念（第 2 波打断式异步朗读的收摊判定）。
+    /// 查询失败按「没在念」处理——宁可早一点接下一个任务，不卡住发声线程。
+    fn voice_speaking(voice: &ISpVoice) -> bool {
+        unsafe {
+            let mut status: SPVOICESTATUS = std::mem::zeroed();
+            let _ = voice.GetStatus(&mut status, std::ptr::null_mut());
+            status.dwRunningState & (SPRS_IS_SPEAKING.0 as u32) != 0
         }
     }
 }
@@ -854,6 +902,22 @@ mod tests {
         assert_eq!(imp::mci_volume(100), 1000, "刻度上限 100 → 1000");
         assert_eq!(imp::mci_volume(0), 10, "越界值钳回下限");
         assert_eq!(imp::mci_volume(255), 1000, "越界值钳回上限");
+    }
+
+    // ---------------- 打断式朗读的标志位（第 2 波） ----------------
+
+    /// 普通语音保持 0（同步念完才回来，与现状完全一致）；打断式语音用
+    /// 「异步发起（SPF_ASYNC=1）+ 念前清队（SPF_PURGEBEFORESPEAK=2）」组合——
+    /// 打断正在念的前一句，同时让发声线程不再被这一句堵住。
+    #[test]
+    fn speak_flags_enable_async_purge_only_for_interrupt() {
+        use windows::Win32::Media::Speech::{SPF_ASYNC, SPF_PURGEBEFORESPEAK};
+        assert_eq!(imp::speak_flags(false), 0, "普通语音标志不变");
+        assert_eq!(
+            imp::speak_flags(true),
+            (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
+            "打断式＝异步 + 念前清队"
+        );
     }
 
     #[test]

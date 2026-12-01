@@ -113,6 +113,21 @@
     padding: 3px 6px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel);
   }
+  /* ---- 屏蔽词输入块（第 6 波 mute-keywords）：多行文本框，与子项行同样缩进 ---- */
+  .kw-row {
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 5px 0;
+    margin-left: 44px;
+  }
+  .kw-row > span { flex: none; line-height: 30px; }
+  .kw-row textarea {
+    flex: 1;
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    padding: 5px 9px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel);
+    resize: none; line-height: 1.5; min-height: 54px;
+  }
+  .kw-row textarea:focus { border-color: var(--accent); outline: none; }
   .times { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
   .times span { color: var(--text-dim); }
 
@@ -657,11 +672,22 @@
         <button type="button" role="radio" data-v="five_hour">只盯 5 小时窗</button>
       </div>
     </div>
+    <label class="toggle sub" id="usageResetNotifyToggle">
+      <input type="checkbox" id="usageResetNotify" />
+      <span class="switch"></span>
+      <span>额度重置后通知恢复</span>
+    </label>
+    <p class="hint" id="usageResetNotifyHint">曾触发过低额度告警的额度窗口一到重置时间，就弹一次「额度已重置，可以继续使用了」；默认关，到点只在后台静默重新生效。</p>
     <p class="hint">两档阈值都是额度剩余的百分比，各允许 5–50 的整数，第二档必须低于第一档：跌破第一档先弹一张，跌破第二档再弹一张，默认 20% 与 10%。盯哪些窗口可只盯其中一个，关掉的窗口不做告警也不参与提醒状态。</p>
     <div id="agentScopeBox"></div>
     <p class="hint" id="agentScopeHint" hidden>关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
     <div id="projectScopeBox"></div>
     <p class="hint" id="projectScopeHint" hidden>关掉的项目目录不再弹卡、不出声、也不计入待处理；历史里出现过的项目自动列出，已屏蔽的项目即使历史清空也留在列表里。</p>
+    <div class="kw-row">
+      <span>屏蔽词</span>
+      <textarea id="mutedKeywords" aria-label="按关键词屏蔽的屏蔽词清单" placeholder="例如：巡检报告, deploy check"></textarea>
+    </div>
+    <p class="hint" id="mutedKeywordsHint">标题或说明里带这些词的提醒自动跳过（不弹卡、不出声、不计数），逗号或换行分隔、不区分大小写，改完自动保存；默认为空，不屏蔽任何词。</p>
     <div class="row">
       <span>语音播报</span>
       <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
@@ -1128,6 +1154,8 @@
     // 告警阈值与盯守窗口同样只对「配额用量告警」生效：开关关着整行变灰。
     document.getElementById("usageTiersRow").classList.toggle("off", !settings.usage_alert);
     document.getElementById("usageScopeRow").classList.toggle("off", !settings.usage_alert);
+    // 额度重置恢复提醒是「配额用量告警」的从属子项：主开关关着整行变灰。
+    document.getElementById("usageResetNotifyToggle").classList.toggle("off", !settings.usage_alert);
     // 重呼节奏与补念内容只对「无人回应时再喊一声」生效：开关关着整行变灰。
     document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
     document.getElementById("realertVoiceRow").classList.toggle("off", !settings.realert);
@@ -1261,6 +1289,7 @@
     document.getElementById("smallTaskSkip").checked = settings.small_task_skip;
     document.getElementById("backToChatClear").checked = settings.back_to_chat_clear;
     document.getElementById("usageAlert").checked = settings.usage_alert;
+    document.getElementById("usageResetNotify").checked = Boolean(settings.usage_reset_notify);
     document.getElementById("needsInputAutoHide").checked = settings.needs_input_auto_hide;
     document.getElementById("indTrayBadge").checked = settings.indicator_tray_badge;
     document.getElementById("indEdgeGlow").checked = settings.indicator_edge_glow;
@@ -1336,6 +1365,9 @@
     setTime("dndEnd", settings.dnd_end_min);
     setTime("quietStart", settings.quiet_start_min);
     setTime("quietEnd", settings.quiet_end_min);
+
+    // 屏蔽词（第 6 波）：清单拼回输入框，逗号加空格分隔，便于阅读。
+    document.getElementById("mutedKeywords").value = (settings.muted_keywords || []).join(", ");
 
     paintVoiceSelection();
   }
@@ -1527,6 +1559,37 @@
     settings.usage_alert = e.target.checked;
     paintTimesOff();
     save();
+  });
+  // 额度重置恢复提醒（第 6 波 quota-reset-notify）：下一轮扫描按新开关判定。
+  document.getElementById("usageResetNotify").addEventListener("change", (e) => {
+    settings.usage_reset_notify = e.target.checked;
+    save();
+  });
+  // 屏蔽词输入（第 6 波 mute-keywords）：与后台同一套清洗口径（拆分隔符、
+  // 去空白、剔空词、按小写去重）。打字期间不保存，防抖 800ms 或失焦时才存，
+  // 避免每敲一个字都触发一轮保存。
+  let kwDebounce = null;
+  function saveMutedKeywords() {
+    if (!settings) return;
+    const seen = [];
+    for (const part of String(document.getElementById("mutedKeywords").value).split(/[,\n\r，]/)) {
+      const word = part.trim();
+      if (!word) continue;
+      const lc = word.toLowerCase();
+      if (!seen.some((kept) => kept.toLowerCase() === lc)) seen.push(word);
+    }
+    settings.muted_keywords = seen;
+    save();
+  }
+  const mutedKeywordsEl = document.getElementById("mutedKeywords");
+  mutedKeywordsEl.addEventListener("input", () => {
+    if (!settings) return;
+    clearTimeout(kwDebounce);
+    kwDebounce = setTimeout(saveMutedKeywords, 800);
+  });
+  mutedKeywordsEl.addEventListener("change", () => {
+    clearTimeout(kwDebounce);
+    saveMutedKeywords();
   });
   document.getElementById("needsInputAutoHide").addEventListener("change", (e) => {
     settings.needs_input_auto_hide = e.target.checked;

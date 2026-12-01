@@ -69,8 +69,10 @@ pub struct QuotaSnapshot {
 }
 
 /// 一个窗口的告警武装状态：本窗口期内两档（第一档/第二档）是否已经报过。
-/// 窗口重置（resets_at 变化）后自动重新武装。
+/// 窗口重置（resets_at 变化）后自动重新武装。`#[serde(default)]` 让旧版
+/// quota-state.json（没有 notified_reset 字段）也能照常读出，缺的字段取默认。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WindowAlertState {
     /// 上次评估时看到的窗口重置时刻；与最新快照不同即视为新窗口。
     pub last_resets_at: i64,
@@ -78,6 +80,9 @@ pub struct WindowAlertState {
     pub fired_1: bool,
     /// 剩余跌破第二档的提醒已发过。
     pub fired_2: bool,
+    /// 「额度重置恢复提醒」（第 6 波 quota-reset-notify）：本窗口周期内已发过
+    /// 恢复提醒。与两档告警标记同一落盘口径，重启不重报；窗口轮换时清零。
+    pub notified_reset: bool,
 }
 
 /// 窗口剩余额度百分比（0–100）：100 减去已用并收边；
@@ -108,6 +113,8 @@ pub fn evaluate_window(
         state.last_resets_at = resets_at;
         state.fired_1 = false;
         state.fired_2 = false;
+        // 恢复提醒标记与两档告警同进退：新窗口周期里旧的恢复提醒不再算数。
+        state.notified_reset = false;
     }
     if remaining >= tier1 {
         return None;
@@ -125,6 +132,19 @@ pub fn evaluate_window(
         return Some(QuotaTier::Second);
     }
     None
+}
+
+/// 「额度重置恢复提醒」的触发判定（第 6 波 quota-reset-notify）：本窗口周期
+/// 触发过低额度告警（任一档）、还没发过恢复提醒、且当前时刻已到达落盘记录的
+/// 重置时刻。额度见底停手干等期间本机不会产生新的快照，所以恢复时机不能等
+/// 快照轮换，而是拿武装状态里记录的 last_resets_at 与当前时刻直接比；
+/// last_resets_at 为零（从未评估过这个窗口）不算数。调用方发送后置
+/// notified_reset，本周期内不再重复发。
+pub fn reset_notify_due(state: &WindowAlertState, now_unix: i64) -> bool {
+    state.last_resets_at > 0
+        && now_unix >= state.last_resets_at
+        && !state.notified_reset
+        && (state.fired_1 || state.fired_2)
 }
 
 /// 报告注 1 口径的重置倒计时档位：每周窗口六档（48/24/12/6/2/0.5 小时），
@@ -243,6 +263,42 @@ pub fn quota_event_payload(
         "event": EVENT_USAGE,
         // adhoc- 前缀让落点解析明确知道这是自造会话、不做深链跳转。
         "session_id": format!("adhoc-quota-{agent}-{}", window.label),
+        "title_hint": title,
+        "project": "本机",
+        "message": message,
+        "occurred_at": crate::util::now_iso(),
+    })
+}
+
+/// 组装一条「额度已重置」的恢复提醒文案（第 6 波 quota-reset-notify）。
+/// 只通知一次「可以继续干活了」；窗口此时已轮换或即将轮换，不再拼倒计时。
+/// 窗口称呼本身已带「额度」二字（如「每周额度」），直接接「已重置」。
+pub fn quota_reset_text(agent_display: &str, window_minutes: u32) -> (String, String) {
+    let title = format!(
+        "{agent_display} {}已重置",
+        window_display_name(window_minutes)
+    );
+    let message = format!(
+        "{}已重置回满，可以继续使用了。数据取自 {agent_display} 写在本机的会话记录，仅供参考。",
+        window_display_name(window_minutes)
+    );
+    (title, message)
+}
+
+/// 组装一条可直接交给后台入账的恢复提醒事件数据（第 6 波 quota-reset-notify）。
+/// 事件类型与用量告警同为 usage（普通级别通报），会话标识带 reset 前缀与
+/// 窗口短名，多个窗口同轮触发时互不合并。
+pub fn quota_reset_event_payload(agent: &str, window_minutes: u32, label: &str) -> Value {
+    let (title, message) = quota_reset_text(crate::event::agent_display_name(agent), window_minutes);
+    serde_json::json!({
+        "v": crate::event::PROTOCOL_VERSION,
+        "kind": "event",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "source": "agentbell",
+        "agent": agent,
+        "event": EVENT_USAGE,
+        // adhoc- 前缀让落点解析明确知道这是自造会话、不做深链跳转。
+        "session_id": format!("adhoc-quota-reset-{agent}-{label}"),
         "title_hint": title,
         "project": "本机",
         "message": message,
@@ -585,6 +641,7 @@ mod tests {
             last_resets_at: 0,
             fired_1: false,
             fired_2: false,
+            notified_reset: false,
         }
     }
 
@@ -671,6 +728,71 @@ mod tests {
         assert_eq!(evaluate_window(&mut state, 15, resets, 20, 10), None);
     }
 
+    // ---------------- 额度重置恢复提醒（第 6 波 quota-reset-notify） ----------------
+
+    #[test]
+    fn reset_notify_due_needs_fired_and_elapsed_reset() {
+        let mut state = fresh_state();
+        // 从未评估过（重置时刻为零）：不算数，防止空状态误触发。
+        assert!(!reset_notify_due(&state, NOW));
+        state.last_resets_at = NOW + 100;
+        // 没告警过（两档都没报）：不发。
+        assert!(!reset_notify_due(&state, NOW + 200));
+        state.fired_1 = true;
+        // 还没到重置时刻：不发。
+        assert!(!reset_notify_due(&state, NOW));
+        // 到点（含之后）：判定满足，只发一次由调用方置标记保证。
+        assert!(reset_notify_due(&state, NOW + 100));
+        assert!(reset_notify_due(&state, NOW + 150));
+        // 已通知过：不再发。
+        state.notified_reset = true;
+        assert!(!reset_notify_due(&state, NOW + 150));
+        // 第二档告警过同样算数。
+        let mut second_tier = fresh_state();
+        second_tier.last_resets_at = NOW + 100;
+        second_tier.fired_2 = true;
+        assert!(reset_notify_due(&second_tier, NOW + 100));
+    }
+
+    #[test]
+    fn window_rotation_clears_reset_notified_flag() {
+        let old_resets = NOW + 3600;
+        let new_resets = NOW + 7 * 24 * 3600;
+        let mut state = fresh_state();
+        assert_eq!(evaluate_window(&mut state, 15, old_resets, 20, 10), Some(QuotaTier::First));
+        state.notified_reset = true;
+        // 窗口轮换：恢复提醒标记与两档告警一起重新武装。
+        assert_eq!(evaluate_window(&mut state, 15, new_resets, 20, 10), Some(QuotaTier::First));
+        assert!(!state.notified_reset, "新窗口周期里旧的恢复提醒标记应清零");
+    }
+
+    #[test]
+    fn window_alert_state_tolerates_old_disk_format() {
+        // 旧版 quota-state.json 没有 notified_reset 字段：要能照常读出，取默认（未通知过）。
+        let raw = r#"{"codex|7d": {"last_resets_at": 123, "fired_1": true, "fired_2": false}}"#;
+        let states: HashMap<String, WindowAlertState> =
+            serde_json::from_str(raw).expect("旧落盘格式应能解析");
+        let saved = states.get("codex|7d").unwrap();
+        assert!(saved.fired_1);
+        assert!(!saved.notified_reset, "缺字段回到默认（未通知过恢复）");
+
+        // 新格式存盘读回，字段名原样落盘。
+        let mut states: HashMap<String, WindowAlertState> = HashMap::new();
+        states.insert(
+            state_key("codex", "5h"),
+            WindowAlertState {
+                last_resets_at: 7,
+                fired_1: true,
+                fired_2: true,
+                notified_reset: true,
+            },
+        );
+        let raw = serde_json::to_string(&states).unwrap();
+        assert!(raw.contains("notified_reset"));
+        let loaded: HashMap<String, WindowAlertState> = serde_json::from_str(&raw).unwrap();
+        assert!(loaded.get("codex|5h").unwrap().notified_reset);
+    }
+
     // ---------------- 重置倒计时档位（报告注 1 口径） ----------------
 
     #[test]
@@ -751,6 +873,35 @@ mod tests {
         assert_eq!(agentbell_level_for_usage(), 1);
     }
 
+    /// 恢复提醒（第 6 波 quota-reset-notify）：文案报「已重置、可以继续使用」，
+    /// 载荷与告警同为 usage 事件、会话标识带 reset 前缀与窗口短名。
+    #[test]
+    fn quota_reset_payload_is_a_standard_usage_event() {
+        let payload = quota_reset_event_payload("codex", 10080, "7d");
+        assert_eq!(payload["event"], "usage");
+        assert_eq!(payload["agent"], "codex");
+        assert_eq!(payload["project"], "本机");
+        let session = payload["session_id"].as_str().unwrap();
+        assert_eq!(session, "adhoc-quota-reset-codex-7d", "{session}");
+        assert_eq!(
+            payload["title_hint"].as_str().unwrap(),
+            "Codex 每周额度已重置"
+        );
+        let message = payload["message"].as_str().unwrap();
+        assert!(message.contains("可以继续使用"), "{message}");
+        assert!(message.contains("数据取自 Codex"), "{message}");
+        // 5 小时窗的窗口称呼跟着窗口分钟数走。
+        let payload = quota_reset_event_payload("codex", 300, "5h");
+        assert_eq!(
+            payload["title_hint"].as_str().unwrap(),
+            "Codex 5 小时额度已重置"
+        );
+        assert_eq!(
+            payload["session_id"].as_str().unwrap(),
+            "adhoc-quota-reset-codex-5h"
+        );
+    }
+
     fn agentbell_level_for_usage() -> u8 {
         crate::event::level_for(crate::usage::EVENT_USAGE)
     }
@@ -769,6 +920,7 @@ mod tests {
                 last_resets_at: 123,
                 fired_1: true,
                 fired_2: false,
+                notified_reset: false,
             },
         );
         save_quota_states(&path, &states);

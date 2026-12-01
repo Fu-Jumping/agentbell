@@ -1657,6 +1657,30 @@ impl AppState {
             }
         }
 
+        // 按关键词屏蔽（第 6 波 mute-keywords）：标题或说明里带屏蔽词的提醒在
+        // 入账前就滤掉——不弹卡、不出声、不计数、不留底，命中只记运行流水账。
+        // 不区分大小写；清单为空时这一步是空判断，行为与改动前完全一致。
+        // 关键词过滤放在项目屏蔽之后：二者同为入账前的清单过滤，先目录后词面。
+        {
+            let muted_keywords = self.settings.lock().unwrap().muted_keywords.clone();
+            if let Some(hit) =
+                crate::settings::muted_keyword_hit(&muted_keywords, &reminder.title, &reminder.message)
+            {
+                crate::pipe::log(&format!(
+                    "suppress event id={} reason=keyword_muted keyword={hit}",
+                    reminder.id
+                ));
+                return json!({
+                    "v": 1,
+                    "id": id,
+                    "ok": true,
+                    "accepted": false,
+                    "suppressed": true,
+                    "reason": "keyword_muted"
+                });
+            }
+        }
+
         // 忙碌阈值提醒（1.3 第 1 条）：任务从「用户发新指令」到提醒相隔不足
         // 阈值的轻级别提醒（已完成/普通通报）整体跳过——不弹卡、不出声、
         // 不计入待处理，也不算会话新动态（见下）。开始信号取本会话线索里的
@@ -5406,6 +5430,93 @@ mod tests {
         );
         assert_eq!(response["accepted"], json!(true));
         assert!(!st.current_summary().is_null(), "无目录的提醒照常弹卡");
+    }
+
+    /// 按关键词屏蔽（第 6 波）在入账最前面就滤掉标题或说明里带屏蔽词的提醒：
+    /// 不弹卡、不出声、不计数、不留底，只记运行流水账；不区分大小写；
+    /// 不含屏蔽词的提醒照常提醒。
+    #[test]
+    fn muted_keyword_suppresses_at_intake_by_title_or_message() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().muted_keywords =
+            vec!["巡检报告".to_string(), "deploy check".to_string()];
+
+        // 标题命中：整条跳过。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-kw-title", "title_hint": "定时巡检报告：一切正常"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["reason"], json!("keyword_muted"));
+        assert!(st.current_summary().is_null(), "命中的提醒不弹卡");
+        assert_eq!(st.pending(), 0, "命中的提醒不计数");
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ), "命中的提醒不出声不念话");
+        assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
+
+        // 说明命中（标题不带词）同样跳过；英文屏蔽词不区分大小写。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-kw-message", "title_hint": "任务完成",
+                "message": "已执行 Deploy Check，结果正常"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["reason"], json!("keyword_muted"));
+
+        // 不含屏蔽词的提醒照常提醒。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-kw-clean", "title_hint": "正常验收",
+                "message": "需要人工确认部署方案"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert_eq!(st.pending(), 1);
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ));
+    }
+
+    /// 关键词清单为空（默认）或只剩清洗不掉的空词条目时什么都不屏蔽：
+    /// 空串绝不当作屏蔽词，防止误填多余逗号把全部提醒都吞掉。
+    #[test]
+    fn muted_keyword_empty_list_blocks_nothing() {
+        let (st, _audio_rx) = state();
+        // 默认空清单：带词的提醒照常入账。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-kw-empty", "title_hint": "默认清单不误伤"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert!(!st.current_summary().is_null(), "空清单照常弹卡");
+
+        // 清单里混进空词条目（旁路写入未清洗的数据）时也不屏蔽一切。
+        let mut st2_settings = st.settings.lock().unwrap();
+        st2_settings.muted_keywords =
+            vec![String::new(), "   ".to_string(), "唯一真实词".to_string()];
+        drop(st2_settings);
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-kw-blank", "title_hint": "空词条目不误伤"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true), "空词条目不该屏蔽一切提醒");
     }
 
     /// 「知道了范围 = 仅当前条」时，点卡片「知道了」只撤下正在展示的这一条，

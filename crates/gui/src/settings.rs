@@ -650,6 +650,49 @@ pub fn merge_project_dirs(seen: Vec<String>, muted: Vec<String>) -> Vec<String> 
     cwds
 }
 
+/// 「按关键词屏蔽」存盘前的清洗（第 6 波 mute-keywords）：逐词去首尾空白、
+/// 剔除空词、按不区分大小写去重（保留首个原始写法）；词条里还夹着中英文
+/// 逗号或换行时再拆一次——设置页输入框已按分隔符拆好，这里兜住手改
+/// settings.json 直接写整串的情况。空词必须剔除：空串能匹配一切内容，
+/// 误填多余逗号若被当成词，会把全部提醒都屏蔽掉。
+pub fn sanitize_muted_keywords(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        for part in item.split([',', '，', '\n', '\r']) {
+            let word = part.trim();
+            if word.is_empty() {
+                continue;
+            }
+            if out.iter().any(|kept| kept.to_lowercase() == word.to_lowercase()) {
+                continue;
+            }
+            out.push(word.to_string());
+        }
+    }
+    out
+}
+
+/// 「按关键词屏蔽」的命中判定（第 6 波 mute-keywords）：不区分大小写地在
+/// 提醒标题与说明里找屏蔽词，命中返回该词（供流水账记录是哪个词拦下的），
+/// 都没命中返回 None。清单为空不命中；空词（清洗已剔除，这里防御性兜住）
+/// 不命中——绝不把空串当词，防止整批提醒被误屏蔽。
+pub fn muted_keyword_hit(keywords: &[String], title: &str, message: &str) -> Option<String> {
+    let title_lc = title.to_lowercase();
+    let message_lc = message.to_lowercase();
+    keywords.iter().find_map(|word| {
+        let word = word.trim();
+        if word.is_empty() {
+            return None;
+        }
+        let lc = word.to_lowercase();
+        if title_lc.contains(&lc) || message_lc.contains(&lc) {
+            Some(word.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -895,6 +938,16 @@ pub struct Settings {
     /// 快捷键与指令通道的无参静音共用这一入口）按这一档静音，分钟档见
     /// [`clamp_quick_mute_mins`]；托盘菜单里选定时长的静音不受影响。
     pub quick_mute_mins: u32,
+    /// 按关键词屏蔽（第 6 波 mute-keywords）：标题或说明里带这些词的提醒在
+    /// 入账前就滤掉——不弹卡、不出声、不计数、不留底，与按助手/按项目屏蔽
+    /// 同一语义；不区分大小写，命中记运行流水账。默认空（不按关键词屏蔽，
+    /// 与现状完全一致）。存盘前经 [`sanitize_muted_keywords`] 清洗。
+    pub muted_keywords: Vec<String>,
+    /// 配额重置恢复提醒（第 6 波 quota-reset-notify）：开着时，本周期触发过
+    /// 低额度告警且在盯守范围内的额度窗口，到达记录的重置时刻后弹一次
+    /// 「额度已重置，可继续使用」通报。作为「配额用量告警」的从属子项，
+    /// 主开关关闭时不生效。默认关（与现状到达重置时刻仅静默重新武装一致）。
+    pub usage_reset_notify: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -1030,6 +1083,11 @@ impl Default for Settings {
             realert_voice: RealertVoice::SoundOnly,
             beep_tone: BeepTone::ByLevel,
             quick_mute_mins: 30,
+            // 第 6 波两项：关键词屏蔽默认空清单（不按词屏蔽＝现状）；配额重置
+            // 恢复提醒默认关（到点仅静默重新武装＝现状）——两个默认都与改动前
+            // 的行为完全一致。
+            muted_keywords: Vec::new(),
+            usage_reset_notify: false,
         }
     }
 }
@@ -1415,6 +1473,11 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     projects.sort();
     projects.dedup();
     next.muted_projects = projects;
+
+    // 按关键词屏蔽（第 6 波 mute-keywords）：存盘前清洗屏蔽词——再拆分隔符、
+    // 去空白、剔空词、按小写去重，磁盘上永远是规范形态，与命中判定
+    // （muted_keyword_hit）同一套口径。
+    next.muted_keywords = sanitize_muted_keywords(next.muted_keywords);
 
     if next.autostart != previous.autostart {
         let result = if next.autostart {
@@ -3246,5 +3309,99 @@ mod tests {
         assert_eq!(Settings::default().sound_voice_gap, SoundVoiceGap::None);
         assert_eq!(Settings::default().realert_voice, RealertVoice::SoundOnly);
         assert_eq!(Settings::default().beep_tone, BeepTone::ByLevel);
+    }
+
+    // ---------------- 第 6 波两项：关键词屏蔽 / 配额重置恢复提醒 ----------------
+
+    /// 两项新设置的默认值全部保持现状行为：关键词屏蔽空清单（不按词屏蔽）、
+    /// 配额重置恢复提醒关（到点仅静默重新武装）。旧版 settings.json 缺字段时
+    /// 同样各取默认；存盘读回字段名原样落盘。
+    #[test]
+    fn wave6_defaults_and_roundtrip() {
+        let settings = Settings::default();
+        assert!(
+            settings.muted_keywords.is_empty(),
+            "关键词屏蔽默认空清单（现状行为）"
+        );
+        assert!(
+            !settings.usage_reset_notify,
+            "配额重置恢复提醒默认关（现状行为）"
+        );
+
+        // 旧版设置文件缺这两个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true, "voice": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(settings.muted_keywords.is_empty());
+        assert!(!settings.usage_reset_notify);
+
+        // 存盘读回。
+        let mut settings = Settings::default();
+        settings.muted_keywords = vec!["巡检报告".into(), "deploy check".into()];
+        settings.usage_reset_notify = true;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.muted_keywords, vec!["巡检报告".to_string(), "deploy check".to_string()]);
+        assert!(parsed.usage_reset_notify);
+        assert!(
+            raw.contains("muted_keywords") && raw.contains("usage_reset_notify"),
+            "字段名应原样写进设置文件"
+        );
+    }
+
+    /// 屏蔽词清洗（第 6 波）：去首尾空白、剔空词、词条里夹的分隔符再拆、
+    /// 按小写去重。纯逗号/换行输入清洗后必须是空清单——空串能匹配一切，
+    /// 误填多余逗号绝不能把全部提醒都屏蔽掉。
+    #[test]
+    fn sanitize_muted_keywords_trims_splits_and_drops_empty() {
+        // 常规清洗：首尾空白、空词、大小写重复都处理。
+        assert_eq!(
+            sanitize_muted_keywords(vec!["  巡检报告  ".into(), "巡检报告".into(), "".into(), "   ".into()]),
+            vec!["巡检报告".to_string()],
+            "去空白、去重、剔空词"
+        );
+        assert_eq!(
+            sanitize_muted_keywords(vec!["Deploy Check".into(), "deploy check".into()]),
+            vec!["Deploy Check".to_string()],
+            "大小写不同的重复词只留首个原始写法"
+        );
+        // 词条里还夹着分隔符：界面已拆好，这里兜住手改配置文件的整串写法。
+        assert_eq!(
+            sanitize_muted_keywords(vec!["巡检, deploy check\n每日报告".into()]),
+            vec!["巡检".to_string(), "deploy check".to_string(), "每日报告".to_string()],
+            "词条里的逗号与换行再拆一次"
+        );
+        assert_eq!(
+            sanitize_muted_keywords(vec!["a，b".into()]),
+            vec!["a".to_string(), "b".to_string()],
+            "中文逗号同样当分隔符"
+        );
+        // 关键边界：纯分隔符输入得到空清单——绝不留下空词去匹配空字符串。
+        assert_eq!(sanitize_muted_keywords(vec![",".into(), "，\n".into()]), Vec::<String>::new());
+        assert!(sanitize_muted_keywords(vec![]).is_empty());
+    }
+
+    /// 屏蔽词命中判定（第 6 波）：不区分大小写地匹配标题与说明，命中返回
+    /// 该词；清单为空、空词条目都不命中（不会因误填空词屏蔽一切）。
+    #[test]
+    fn muted_keyword_hit_matches_case_insensitive_in_title_or_message() {
+        let words = vec!["巡检报告".to_string(), "deploy check".to_string()];
+        // 标题命中（大小写不同也算）。
+        assert_eq!(
+            muted_keyword_hit(&words, "例行 DEPLOY CHECK 完成", "一切正常"),
+            Some("deploy check".to_string())
+        );
+        // 说明命中。
+        assert_eq!(
+            muted_keyword_hit(&words, "任务完成", "本条来自定时巡检报告任务"),
+            Some("巡检报告".to_string())
+        );
+        // 都不命中。
+        assert_eq!(muted_keyword_hit(&words, "任务完成", "构建通过"), None);
+        // 清单为空：什么都不命中。
+        assert_eq!(muted_keyword_hit(&[], "巡检报告", "deploy check"), None);
+        // 空词条目（防御）：不命中，绝不把空串当词匹配一切。
+        let with_blank = vec![String::new(), "   ".to_string()];
+        assert_eq!(muted_keyword_hit(&with_blank, "任意标题", "任意说明"), None);
     }
 }

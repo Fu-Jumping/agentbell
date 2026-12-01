@@ -61,6 +61,7 @@ fn main() {
             settings::hotkey_status,
             settings::screen_setup,
             settings::connected_agents,
+            settings::connected_projects,
             settings::pick_sound_file,
             settings::preview_sound,
             settings::preview_voice,

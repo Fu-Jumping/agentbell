@@ -294,6 +294,23 @@
       <span>确认需二次点击</span>
     </label>
     <p class="hint">开着时点「知道了」先变成「再点一次确认」，2 秒内再点一次才清卡，超时自动还原；待处理列表里的「×」确认不受影响。默认关。</p>
+    <div class="row">
+      <span>知道了范围</span>
+      <div class="seg" id="ackScopeSeg" role="radiogroup" aria-label="卡片「知道了」确认的范围">
+        <button type="button" role="radio" data-v="all">清空全部</button>
+        <button type="button" role="radio" data-v="current">仅当前条</button>
+      </div>
+    </div>
+    <p class="hint">多张卡片同时挂着时点「知道了」清掉哪些：清空全部＝一次清完（默认）；仅当前条＝只撤正在看的这一张，其余留在待处理列表里接着看。点击卡片的「确认掉」动作同一套规则，列表底部的「全部确认」不受影响。</p>
+    <div class="row">
+      <span>重要卡挂着时</span>
+      <div class="seg" id="suppressedSeg" role="radiogroup" aria-label="重要提醒挂着屏时后到新提醒的处理">
+        <button type="button" role="radio" data-v="keep_silent">静音</button>
+        <button type="button" role="radio" data-v="keep_sound">照常出声</button>
+        <button type="button" role="radio" data-v="replace">新卡顶上</button>
+      </div>
+    </div>
+    <p class="hint">待确认或出错卡片挂屏时又来了低一级的新提醒：静音＝不打扰（默认，新提醒留在后台）；照常出声＝原卡不动、提示音语音照放；新卡顶上＝新提醒直接弹卡，原重要提醒留在待处理列表。</p>
     <p class="hint" id="indicatorLabel">常驻提醒指示——还有几条没确认的提醒，常驻显示供组合：</p>
     <label class="toggle">
       <input type="checkbox" id="indTrayBadge" />
@@ -501,6 +518,17 @@
   <section>
     <h2>提醒范围</h2>
     <label class="toggle">
+      <input type="checkbox" id="notifyCompleted" />
+      <span class="switch"></span>
+      <span>任务完成时提醒</span>
+    </label>
+    <label class="toggle">
+      <input type="checkbox" id="notifyNotify" />
+      <span class="switch"></span>
+      <span>普通通报时提醒</span>
+    </label>
+    <p class="hint">关掉的类型不弹卡、不出声、也不计入待处理；待确认始终提醒，运行出错与配额告警各有下面的开关。默认两个都开。</p>
+    <label class="toggle">
       <input type="checkbox" id="notifyErrors" />
       <span class="switch"></span>
       <span>运行出错时弹卡片</span>
@@ -558,6 +586,8 @@
     <p class="hint">两档阈值都是额度剩余的百分比，各允许 5–50 的整数，第二档必须低于第一档：跌破第一档先弹一张，跌破第二档再弹一张，默认 20% 与 10%。盯哪些窗口可只盯其中一个，关掉的窗口不做告警也不参与提醒状态。</p>
     <div id="agentScopeBox"></div>
     <p class="hint" id="agentScopeHint" hidden>关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
+    <div id="projectScopeBox"></div>
+    <p class="hint" id="projectScopeHint" hidden>关掉的项目目录不再弹卡、不出声、也不计入待处理；历史里出现过的项目自动列出，已屏蔽的项目即使历史清空也留在列表里。</p>
     <div class="row">
       <span>语音播报</span>
       <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
@@ -887,6 +917,74 @@
       .catch(() => {});
   }
 
+  // ---- 接入过的项目（第 1 波按项目目录屏蔽） ----
+
+  // 项目目录清单由后端按历史留底里出现过的 cwd 给出，已屏蔽但历史里已不见的
+  // 目录也在列；一个都没有时整块不出现。命中判定与后台同一套归一化口径：
+  // 统一大小写、斜杠方向，去尾斜杠。
+  let projects = [];
+
+  function normalizeDir(p) {
+    let s = String(p || "").trim().replace(/[\\/]+$/, "").replace(/[\\/]+/g, "\\");
+    // 与后台同一套口径：只对 ASCII 字母做小写化（Windows 路径大小写不敏感的
+    // 比对范围），非 ASCII 字符（中文等）原样保留，避免两侧归一化结果不一致。
+    let out = "";
+    for (const ch of s) {
+      out += (ch >= "A" && ch <= "Z") ? ch.toLowerCase() : ch;
+    }
+    return out;
+  }
+  function isProjectMuted(cwd) {
+    const norm = normalizeDir(cwd);
+    return Boolean(settings && settings.muted_projects && settings.muted_projects.some((p) => normalizeDir(p) === norm));
+  }
+  function toggleProjectMuted(cwd, muted) {
+    if (!settings.muted_projects) settings.muted_projects = [];
+    const norm = normalizeDir(cwd);
+    settings.muted_projects = settings.muted_projects.filter((p) => normalizeDir(p) !== norm);
+    if (muted) settings.muted_projects.push(cwd);
+    save();
+  }
+
+  function buildProjectRows() {
+    const box = document.getElementById("projectScopeBox");
+    box.innerHTML = "";
+    document.getElementById("projectScopeHint").hidden = projects.length === 0;
+    for (let i = 0; i < projects.length; i++) {
+      const toggle = document.createElement("label");
+      toggle.className = "toggle";
+      toggle.id = "projectScope-" + i;
+      toggle.innerHTML =
+        '<input type="checkbox" />' +
+        '<span class="switch"></span>' +
+        '<span>接收 ' + projects[i].name + ' 的提醒</span>';
+      toggle.title = projects[i].cwd;
+      box.appendChild(toggle);
+      toggle.querySelector("input").addEventListener("change", (e) => {
+        if (!settings) return;
+        toggleProjectMuted(projects[i].cwd, !e.target.checked);
+      });
+    }
+    paintProjectScope();
+  }
+
+  function paintProjectScope() {
+    for (let i = 0; i < projects.length; i++) {
+      const row = document.getElementById("projectScope-" + i);
+      if (row) row.querySelector("input").checked = !isProjectMuted(projects[i].cwd);
+    }
+  }
+
+  function loadProjects() {
+    invoke("connected_projects")
+      .then((list) => {
+        projects = list || [];
+        buildProjectRows();
+        fitWindow();
+      })
+      .catch(() => {});
+  }
+
   function paintWindowDim() {
     // 通报保留档只在「默认补发」下生效；选了只补重要/全不补就整行变灰。
     document.getElementById("windowRow").classList.toggle("off", settings.replay_mode !== "normal");
@@ -1060,11 +1158,14 @@
     paintTiers();
     paintAgentSounds();
     paintAgentScope();
+    paintProjectScope();
     paintWindowDim();
     paintTimesOff();
     paintVoiceExtras();
 
     document.getElementById("notifyErrors").checked = settings.notify_errors;
+    document.getElementById("notifyCompleted").checked = settings.notify_completed;
+    document.getElementById("notifyNotify").checked = settings.notify_notify;
     document.getElementById("smallTaskSkip").checked = settings.small_task_skip;
     document.getElementById("backToChatClear").checked = settings.back_to_chat_clear;
     document.getElementById("usageAlert").checked = settings.usage_alert;
@@ -1110,6 +1211,8 @@
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
     paintSeg(document.getElementById("cardClickSeg"), settings.card_click_action);
+    paintSeg(document.getElementById("ackScopeSeg"), settings.ack_scope);
+    paintSeg(document.getElementById("suppressedSeg"), settings.suppressed_alert);
     paintSeg(document.getElementById("historyDaysSeg"), settings.history_keep_days);
     paintSeg(document.getElementById("historyTruncSeg"), settings.history_message_truncate);
     paintHotkeys();
@@ -1187,6 +1290,7 @@
         loadVoices();
         loadScreenSetup();
         loadAgents();
+        loadProjects();
         refreshHotkeyStatus();
       })
       .catch((err) => setSaveHint("读取设置失败：" + err, true));
@@ -1295,6 +1399,15 @@
 
   document.getElementById("notifyErrors").addEventListener("change", (e) => {
     settings.notify_errors = e.target.checked;
+    save();
+  });
+  // 按提醒类型开关（第 1 波）：任务完成与普通通报各自独立，下一次入账生效。
+  document.getElementById("notifyCompleted").addEventListener("change", (e) => {
+    settings.notify_completed = e.target.checked;
+    save();
+  });
+  document.getElementById("notifyNotify").addEventListener("change", (e) => {
+    settings.notify_notify = e.target.checked;
     save();
   });
   // 小任务不弹卡（1.3 第 1 条）：开关即时生效；开着时才能选忙碌阈值档。
@@ -1520,6 +1633,16 @@
   bindSeg(document.getElementById("cardClickSeg"), {
     current: () => settings.card_click_action,
     set: (v) => { settings.card_click_action = v; }
+  });
+  // 知道了范围（第 1 波）：卡片「知道了」与点击卡片的「确认掉」共用，下一次点击生效。
+  bindSeg(document.getElementById("ackScopeSeg"), {
+    current: () => settings.ack_scope,
+    set: (v) => { settings.ack_scope = v; }
+  });
+  // 重要卡挂着时（第 1 波）：后到新提醒的处理档，下一次入账生效。
+  bindSeg(document.getElementById("suppressedSeg"), {
+    current: () => settings.suppressed_alert,
+    set: (v) => { settings.suppressed_alert = v; }
   });
   // 历史保留天数（本次任务 1）：下一次清理按新档执行。
   bindSeg(document.getElementById("historyDaysSeg"), {

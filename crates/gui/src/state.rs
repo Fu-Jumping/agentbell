@@ -12,7 +12,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
 use crate::settings::{
-    AlertStyle, HotkeyBinding, NormalStyle, RealertPace, RepeatCooldown, Settings, VoiceScope,
+    AckScope, AlertStyle, HotkeyBinding, NormalStyle, RealertPace, RepeatCooldown, Settings,
+    SuppressedAlertBehavior, VoiceScope,
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -1211,6 +1212,23 @@ impl AppState {
         crate::win::show_history(self);
     }
 
+    /// 实时提醒的出声（第 1 波从正常路径抽出，供被压住时的「保留原卡但照常
+    /// 出声」档复用）：迟到超过上限的只弹卡不读出——正常送达在数秒内，迟到
+    /// 几分钟的多半是宿主积压后的补投，此时读出来已是旧闻；其余按提醒构造
+    /// 话术并放提示音与语音。
+    fn play_live_voice(&self, reminder: &Reminder, level: u8) {
+        let age_secs = occurred_age_secs(&reminder.occurred_at);
+        if age_secs > LIVE_VOICE_MAX_AGE_SECS {
+            crate::pipe::log(&format!(
+                "suppress stale voice id={} age_secs={age_secs}",
+                reminder.id
+            ));
+            return;
+        }
+        let speech = self.build_speech(reminder);
+        self.play_alert(&reminder.agent, level, speech);
+    }
+
     pub fn handle_event(&self, payload: Value, origin: EventOrigin) -> Value {
         let agent = str_field(&payload, "agent").unwrap_or("generic").to_string();
         let mut event = str_field(&payload, "event").unwrap_or("notify").to_string();
@@ -1261,6 +1279,33 @@ impl AppState {
                 "accepted": false,
                 "suppressed": true,
                 "reason": "error_alerts_disabled"
+            });
+        }
+
+        // 按提醒类型开关（第 1 波）：任务完成与普通通报各一个接收开关，关掉的
+        // 类型在入账最前面就滤掉——不弹卡、不出声、不计数、不留底，与上面的
+        // 错误开关同一语义。待确认是核心提醒保持常开；配额用量告警（usage）由
+        // 自身开关控制、不受这两个开关影响；设置页的测试提醒不走入账，同样不受影响。
+        if event == "completed" && !self.settings.lock().unwrap().notify_completed {
+            crate::pipe::log(&format!("suppress event id={id} reason=completed_alerts_disabled"));
+            return json!({
+                "v": 1,
+                "id": id,
+                "ok": true,
+                "accepted": false,
+                "suppressed": true,
+                "reason": "completed_alerts_disabled"
+            });
+        }
+        if event == "notify" && !self.settings.lock().unwrap().notify_notify {
+            crate::pipe::log(&format!("suppress event id={id} reason=notify_alerts_disabled"));
+            return json!({
+                "v": 1,
+                "id": id,
+                "ok": true,
+                "accepted": false,
+                "suppressed": true,
+                "reason": "notify_alerts_disabled"
             });
         }
 
@@ -1449,6 +1494,28 @@ impl AppState {
             }
         ));
 
+        // 按项目目录屏蔽（第 1 波）：清单里的项目一切提醒在入账前就滤掉——
+        // 不弹卡、不出声、不计数、不留底，与「按助手屏蔽」同一语义。判定按
+        // 归一化后的目录写法比对（大小写、斜杠方向、尾斜杠都算同一个目录）；
+        // 没有工作目录的提醒（配额用量告警等内部通报）不受影响。
+        {
+            let muted_projects = self.settings.lock().unwrap().muted_projects.clone();
+            if crate::settings::project_dir_muted(&muted_projects, &reminder.cwd) {
+                crate::pipe::log(&format!(
+                    "suppress event id={} reason=project_muted cwd={}",
+                    reminder.id, reminder.cwd
+                ));
+                return json!({
+                    "v": 1,
+                    "id": id,
+                    "ok": true,
+                    "accepted": false,
+                    "suppressed": true,
+                    "reason": "project_muted"
+                });
+            }
+        }
+
         // 忙碌阈值提醒（1.3 第 1 条）：任务从「用户发新指令」到提醒相隔不足
         // 阈值的轻级别提醒（已完成/普通通报）整体跳过——不弹卡、不出声、
         // 不计入待处理，也不算会话新动态（见下）。开始信号取本会话线索里的
@@ -1509,22 +1576,41 @@ impl AppState {
                 .map(|existing| existing.id.clone())
         };
         if let Some(pending_id) = suppressed_by {
+            // 重要卡挂着时后到提醒的处理（第 1 波）：默认静音压住（现状），
+            // 可选「保留原卡但照常出声」或「新提醒直接顶上屏」。同级别或更高级
+            // 的新提醒本来就不命中压制条件，任何档位都照常顶上屏，不受影响。
+            let (play_sound, replace) =
+                suppressed_alert_handling(self.settings.lock().unwrap().suppressed_alert);
+            if !replace {
+                crate::pipe::log(&format!(
+                    "suppress level={level} id={} behind pending={pending_id} sound={play_sound}",
+                    reminder.id
+                ));
+                // 被压住的重要提醒同样计入未确认清单，只是暂不展示。
+                if reminder.level >= 2 {
+                    self.push_pending(reminder.clone());
+                }
+                // 「保留原卡但照常出声」档：卡片仍让位给重要提醒，声音照常放
+                // （补发的旧闻只入账不出声，与正常路径同一口径）。
+                if play_sound && origin == EventOrigin::Live {
+                    self.play_live_voice(&reminder, level);
+                }
+                return json!({
+                    "v": 1,
+                    "id": id,
+                    "ok": true,
+                    "accepted": true,
+                    "suppressed": true,
+                    "sound_played": play_sound,
+                    "pending_reminder": pending_id
+                });
+            }
             crate::pipe::log(&format!(
-                "suppress level={level} id={} behind pending={pending_id}",
+                "replace level={level} id={} behind pending={pending_id}",
                 reminder.id
             ));
-            // 被压住的重要提醒同样计入未确认清单，只是暂不展示。
-            if reminder.level >= 2 {
-                self.push_pending(reminder.clone());
-            }
-            return json!({
-                "v": 1,
-                "id": id,
-                "ok": true,
-                "accepted": true,
-                "suppressed": true,
-                "pending_reminder": pending_id
-            });
+            // 「新提醒直接顶上屏」档：不在这里返回，直接走下面的正常弹卡流程；
+            // 原重要提醒已在其被展示时计入待处理清单，留在那里随时找回。
         }
 
         *self.current.lock().unwrap() = Some(reminder.clone());
@@ -1559,18 +1645,7 @@ impl AppState {
         }
 
         if origin == EventOrigin::Live {
-            let age_secs = occurred_age_secs(&reminder.occurred_at);
-            if age_secs > LIVE_VOICE_MAX_AGE_SECS {
-                // 迟到的实时提醒只弹卡不读出：正常送达在数秒内，迟到几分钟的
-                // 多半是宿主积压后的补投，此时读出来已是旧闻。
-                crate::pipe::log(&format!(
-                    "suppress stale voice id={} age_secs={age_secs}",
-                    reminder.id
-                ));
-            } else {
-                let speech = self.build_speech(&reminder);
-                self.play_alert(&reminder.agent, level, speech);
-            }
+            self.play_live_voice(&reminder, level);
         }
 
         // 到期自动收起（2.1 / 2.2）：普通提醒与临时提醒（工具执行失败）按设置的
@@ -1660,20 +1735,44 @@ impl AppState {
 
     // ---------------- 「知道了」二次确认（本次任务 2） ----------------
 
+    /// 卡片「知道了」与「点击卡片动作 = 确认掉」共用的确认范围（第 1 波）：
+    /// all（默认，现状）一次清空全部待处理；current 只撤下正在展示的这一条，
+    /// 其余留在待处理列表并顺带切出列表视图接着处理。没有正在展示的卡片时
+    /// 按清空全部处理（此时也没有「当前条」可确认）。待处理列表底部的
+    /// 「全部确认」按钮仍走 ack_all，不受本项影响。
+    pub fn ack_from_card(&self, reason: &str) {
+        let scope = self.settings.lock().unwrap().ack_scope;
+        match scope {
+            AckScope::All => self.ack_all(reason),
+            AckScope::Current => {
+                let current_id = self
+                    .current
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|r| r.id.clone());
+                match current_id {
+                    Some(id) => self.dismiss(&id, reason),
+                    None => self.ack_all(reason),
+                }
+            }
+        }
+    }
+
     /// 处理卡片「知道了」的一次点击（本次任务 2）：开关关着（默认）一次点击
-    /// 直接确认清卡，与原有「知道了」完全一致；开着时按二次确认窗口判定——
-    /// 窗口内第二次点击才确认，否则进入确认态并挂 2 秒到点还原定时
-    /// （代数作废旧定时，与轻量条滑走同一做法）。
+    /// 直接确认，确认范围按「知道了范围」设置（默认清空全部，现状行为）；
+    /// 开着时按二次确认窗口判定——窗口内第二次点击才确认，否则进入确认态
+    /// 并挂 2 秒到点还原定时（代数作废旧定时，与轻量条滑走同一做法）。
     pub fn ack_click(&self) {
         let enabled = self.settings.lock().unwrap().ack_double_click;
         let now = Instant::now();
         let armed = self.ack_armed_at.lock().unwrap().take();
         if ack_click_confirms(enabled, armed, now) {
-            self.ack_all("ui:ack_double");
+            self.ack_from_card("ui:ack_double");
             return;
         }
         if !enabled {
-            self.ack_all("ui:ack");
+            self.ack_from_card("ui:ack");
             return;
         }
         // 第一次点击：进入确认态。武装时刻入表、代数 +1，旧还原定时到点发现
@@ -2148,6 +2247,19 @@ fn cooldown_windows(cooldown: RepeatCooldown) -> (Duration, Duration) {
 /// 同一份判定用在免打扰/夜间轻声时段与全屏感知两处，行为口径保持一致。
 pub fn important_bypass_passes(bypass: bool, level: u8) -> bool {
     bypass && level >= 2
+}
+
+/// 重要卡挂着时后到提醒的处理（第 1 波）纯逻辑拆解，按设置档返回
+/// （照常出声, 新提醒顶上屏）两个开关：
+/// - keep_silent（默认，现状）：原卡保留、静音压住——两个开关都关；
+/// - keep_sound：原卡保留、提示音与语音照常放；
+/// - replace：新提醒直接顶上屏（原重要提醒留在待处理清单）。
+fn suppressed_alert_handling(behavior: SuppressedAlertBehavior) -> (bool, bool) {
+    match behavior {
+        SuppressedAlertBehavior::KeepSilent => (false, false),
+        SuppressedAlertBehavior::KeepSound => (true, false),
+        SuppressedAlertBehavior::Replace => (false, true),
+    }
 }
 
 /// 「知道了」二次确认的点击判定纯逻辑（本次任务 2）：确认开关开着、且距上次
@@ -4823,5 +4935,406 @@ mod tests {
         // 分发只认已登记的键位：未注册的键位按下去是无动作，不报错。
         let alien = Shortcut::from_str("ctrl+alt+b").expect("测试键位应能解析");
         st.dispatch_hotkey(alien);
+    }
+
+    // ---------------- 第 1 波四项：类型开关 / 项目屏蔽 / 知道了范围 / 压制行为 ----------------
+
+    /// 任务完成与普通通报的类型开关关掉时，对应事件在入账最前面就滤掉——
+    /// 不弹卡、不出声、不计数、不留底；重新打开后照常提醒（开关即时生效）。
+    #[test]
+    fn type_switches_suppress_completed_and_notify_at_intake() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().notify_completed = false;
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-type-done", "title_hint": "完成开关验收",
+                "message": "这一轮任务完成了，内容足够长以形成指纹。"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["reason"], json!("completed_alerts_disabled"));
+        assert!(st.current_summary().is_null(), "关掉的类型不弹卡");
+        assert_eq!(st.pending(), 0, "关掉的类型不计数");
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ), "关掉的类型不出声不念话");
+        assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
+
+        // 普通通报开关同样独立生效。
+        st.settings.lock().unwrap().notify_notify = false;
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "notify",
+                "session_id": "s-type-note", "title_hint": "通报开关验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["reason"], json!("notify_alerts_disabled"));
+        assert_eq!(st.history_entries().len(), 0);
+
+        // 重新打开后照常提醒（开关即时生效）。
+        st.settings.lock().unwrap().notify_completed = true;
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-type-done2", "title_hint": "完成开关恢复验收",
+                "message": "重新打开后这一轮任务完成，照常提醒。"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert!(!st.current_summary().is_null());
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 1, .. }
+        ));
+    }
+
+    /// 两个类型开关都关时：待确认保持常开、配额用量告警（usage）照常入账——
+    /// 类型开关不误伤这两类提醒；设置页的测试提醒不走入账（emit_test 直接
+    /// 构造提醒），同样不受影响。
+    #[test]
+    fn type_switches_spare_usage_and_needs_input() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().notify_completed = false;
+        st.settings.lock().unwrap().notify_notify = false;
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "usage",
+                "session_id": "s-type-usage", "title_hint": "用量告警不误伤"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert!(!st.current_summary().is_null(), "配额告警照常弹卡");
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 1, .. }
+        ));
+        // 配额告警的语音任务也取走，后面只看待确认的声音任务。
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { .. }
+        ));
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-type-input", "title_hint": "待确认不误伤"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert_eq!(st.pending(), 1, "待确认保持常开，照常计数");
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ));
+    }
+
+    /// 项目屏蔽在入账最前面就滤掉清单里项目的全部提醒：目录写法不同
+    /// （大小写、斜杠方向、尾斜杠）也算同一个目录；其他项目照常提醒。
+    #[test]
+    fn muted_project_suppresses_at_intake_with_normalized_path() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().muted_projects = vec![r#"E:\ProjA\"#.to_string()];
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-proj-muted", "title_hint": "项目屏蔽验收",
+                "cwd": "e:/projA"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["reason"], json!("project_muted"));
+        assert!(st.current_summary().is_null(), "屏蔽的项目不弹卡");
+        assert_eq!(st.pending(), 0, "屏蔽的项目不计数");
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ), "屏蔽的项目不出声不念话");
+        assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
+
+        // 其他项目照常提醒。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-proj-other", "title_hint": "项目屏蔽对照",
+                "cwd": r"D:\proj-b"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert_eq!(st.pending(), 1);
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ));
+
+        // 取消屏蔽后（清单即时生效）同一目录照常提醒。
+        st.ack_all("test:clear-project");
+        st.settings.lock().unwrap().muted_projects.clear();
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-proj-restored", "title_hint": "项目屏蔽恢复",
+                "cwd": r"E:\proj-a"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert_eq!(st.pending(), 1);
+    }
+
+    /// 没有工作目录的提醒（配额用量告警等内部通报）不受项目屏蔽影响：
+    /// 没有目录可比对，宁可照常提醒也不误吞。
+    #[test]
+    fn muted_project_spares_reminders_without_cwd() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().muted_projects = vec![r"E:\proj-a".to_string()];
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "usage",
+                "session_id": "s-proj-nocwd", "title_hint": "无目录告警不误伤"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["accepted"], json!(true));
+        assert!(!st.current_summary().is_null(), "无目录的提醒照常弹卡");
+    }
+
+    /// 「知道了范围 = 仅当前条」时，点卡片「知道了」只撤下正在展示的这一条，
+    /// 其余待处理留在清单里；对照默认档（清空全部）一次清完。
+    #[test]
+    fn ack_scope_current_only_dismisses_shown_card() {
+        let (st, _audio_rx) = state();
+
+        // 两条待确认（不同会话）：第二条同级不压制，照常顶上屏。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-ack-a", "title_hint": "知道了范围甲"
+            }),
+            EventOrigin::Live,
+        );
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-ack-b", "title_hint": "知道了范围乙"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.pending(), 2);
+        let shown = st
+            .current_summary()
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("第二条应正在展示")
+            .to_string();
+
+        // 仅当前条：点「知道了」只撤正在展示的这一条，另一条留在清单。
+        st.settings.lock().unwrap().ack_scope =
+            crate::settings::AckScope::Current;
+        st.ack_click();
+        assert_eq!(st.pending(), 1, "其余待处理留在清单里");
+        let remaining = st
+            .pending_items()
+            .first()
+            .map(|r| r.id.clone())
+            .expect("剩下的应是没被展示的那条");
+        assert_ne!(remaining, shown);
+        assert!(st.current_summary().is_null(), "当前卡片已撤下");
+
+        // 对照默认档（清空全部）：一次把清单清完。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-ack-c", "title_hint": "知道了范围丙"
+            }),
+            EventOrigin::Live,
+        );
+        st.settings.lock().unwrap().ack_scope =
+            crate::settings::AckScope::All;
+        st.ack_click();
+        assert_eq!(st.pending(), 0, "默认档一次清空全部（现状行为）");
+    }
+
+    /// 仅当前条档下没有正在展示的卡片时（无「当前条」可确认），按清空全部
+    /// 处理，不出错。
+    #[test]
+    fn ack_scope_current_without_shown_card_clears_all() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ack_scope =
+            crate::settings::AckScope::Current;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-ack-none", "title_hint": "无卡片时的确认"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(st.pending(), 1);
+        // 先撤掉正在展示的卡片（current 变 None），再点「知道了」。
+        let shown = st.current_summary().get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        st.dismiss(&shown, "test:hide-first");
+        st.ack_click();
+        assert_eq!(st.pending(), 0, "无当前条时退回清空全部");
+    }
+
+    /// 压制行为纯逻辑：默认静音压住（现状）、照常出声、新卡顶上，三档的
+    /// （照常出声, 新提醒顶上屏）两个开关各归各位。
+    #[test]
+    fn suppressed_alert_handling_pure_logic() {
+        use crate::settings::SuppressedAlertBehavior as B;
+        assert_eq!(
+            suppressed_alert_handling(B::KeepSilent),
+            (false, false),
+            "默认：原卡保留、静音"
+        );
+        assert_eq!(
+            suppressed_alert_handling(B::KeepSound),
+            (true, false),
+            "照常出声：原卡保留、声音放"
+        );
+        assert_eq!(
+            suppressed_alert_handling(B::Replace),
+            (false, true),
+            "新卡顶上：不保留原卡展示"
+        );
+    }
+
+    /// 默认档（静音压住）与改造前完全一致：挂待确认时来了任务完成，
+    /// 完成卡被压住——原卡不动、无声音、不入待处理。
+    #[test]
+    fn suppressed_alert_silent_by_default_like_before() {
+        let (st, audio_rx) = state();
+        assert_eq!(
+            st.settings.lock().unwrap().suppressed_alert,
+            crate::settings::SuppressedAlertBehavior::KeepSilent
+        );
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-sup-a", "title_hint": "压制默认档占卡"
+            }),
+            EventOrigin::Live,
+        );
+        let _ = audio_rx.try_recv().unwrap(); // 占卡那条的提示音
+        let _ = audio_rx.try_recv().unwrap(); // 占卡那条的语音
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-sup-b", "title_hint": "压制默认档压住",
+                "message": "另一会话任务完成，被重要卡压住时应无动静。"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["sound_played"], json!(false));
+        assert!(!st.current_summary().is_null());
+        assert_eq!(
+            st.current_summary().get("id").and_then(|v| v.as_str()),
+            st.pending_items().first().map(|r| r.id.as_str()),
+            "屏上仍是占卡那条待确认"
+        );
+        assert_eq!(st.pending(), 1, "被压住的轻级别提醒不进待处理");
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ), "默认档完全静音");
+    }
+
+    /// 「保留原卡但照常出声」档：挂待确认时来了任务完成——原卡不动、
+    /// 完成提醒的提示音与语音照常放；轻级别提醒不进待处理。
+    #[test]
+    fn suppressed_alert_keep_sound_plays_but_keeps_card() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().suppressed_alert =
+            crate::settings::SuppressedAlertBehavior::KeepSound;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-sup-keep-a", "title_hint": "照常出声占卡"
+            }),
+            EventOrigin::Live,
+        );
+        let _ = audio_rx.try_recv().unwrap();
+        let _ = audio_rx.try_recv().unwrap();
+
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "completed",
+                "session_id": "s-sup-keep-b", "title_hint": "照常出声压住",
+                "message": "另一会话任务完成，声音应照常放出来。"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(true));
+        assert_eq!(response["sound_played"], json!(true));
+        assert_eq!(st.pending(), 1, "轻级别提醒不进待处理");
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 1, .. }
+        ), "完成提醒的提示音照常放");
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { .. }
+        ), "完成提醒的语音照常念");
+    }
+
+    /// 「新提醒直接顶上屏」档：挂出错卡时来了待确认——待确认直接弹卡，
+    /// 出错卡留在待处理清单里随时找回，声音照常。
+    #[test]
+    fn suppressed_alert_replace_puts_new_card_on_top() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().suppressed_alert =
+            crate::settings::SuppressedAlertBehavior::Replace;
+        st.settings.lock().unwrap().notify_errors = true;
+
+        // 挂一张出错卡（级别 3）。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "error",
+                "session_id": "s-sup-rep-a", "title_hint": "顶上屏占卡的出错"
+            }),
+            EventOrigin::Live,
+        );
+        let error_id = st.current_summary().get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        assert_eq!(st.pending(), 1);
+        let _ = audio_rx.try_recv().unwrap();
+        let _ = audio_rx.try_recv().unwrap();
+
+        // 更低一级的待确认（级别 2）到达：命中压制条件，但按本档直接顶上屏。
+        let response = st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "id": "sup-rep-b", "session_id": "s-sup-rep-b", "title_hint": "顶上屏的待确认"
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(response["suppressed"], json!(null), "顶上屏走正常入账响应");
+        assert_eq!(
+            st.current_summary().get("id").and_then(|v| v.as_str()),
+            Some("sup-rep-b"),
+            "新提醒直接顶上屏"
+        );
+        assert_eq!(st.pending(), 2, "原出错卡留在待处理清单里");
+        assert!(
+            st.pending_items().iter().any(|r| r.id == error_id),
+            "原重要提醒随时找回"
+        );
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 2, .. }
+        ), "顶上屏的待确认照常出声");
     }
 }

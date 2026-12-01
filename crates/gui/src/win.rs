@@ -938,7 +938,9 @@ pub fn card_blank_click_inner(state: &AppState, id: Option<String>) {
     match action {
         CardClickAction::Session => open_session_inner(state, id),
         CardClickAction::Workspace => open_workspace_inner(state, id),
-        CardClickAction::Ack => state.ack_all("ui:card_click"),
+        // 「确认掉」与卡片「知道了」按钮同一套范围规则（第 1 波）：默认清空
+        // 全部（现状），选「仅当前条」时只撤正在展示的这一条。
+        CardClickAction::Ack => state.ack_from_card("ui:card_click"),
     }
 }
 

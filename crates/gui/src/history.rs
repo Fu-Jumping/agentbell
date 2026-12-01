@@ -156,6 +156,34 @@ pub fn agents_seen(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// 历史留底里出现过的项目目录（第 1 波「按项目目录屏蔽」的快捷开关数据源）：
+/// 收集所有非空 cwd，按文件中出现顺序首次出现即收录。去重按归一化后的写法
+/// （settings::normalize_dir_path——统一大小写、斜杠方向与尾斜杠）判定，
+/// 同一目录的不同写法只出一行，展示保留首次出现的原样写法。坏行与缺 cwd
+/// 的行跳过，不中断扫描。
+pub fn projects_seen(path: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut seen_norms: Vec<String> = Vec::new();
+    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(cwd) = value.get("cwd").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let cwd = cwd.trim();
+        let norm = crate::settings::normalize_dir_path(cwd);
+        if !norm.is_empty() && !seen_norms.contains(&norm) {
+            seen_norms.push(norm);
+            seen.push(cwd.to_string());
+        }
+    }
+    seen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +337,43 @@ mod tests {
         let path = temp_file("seen-missing");
         std::fs::remove_file(&path).ok();
         assert!(agents_seen(&path).is_empty());
+    }
+
+    // ---------------- 出现过的项目目录（第 1 波按项目目录屏蔽） ----------------
+
+    /// projects_seen 按出现顺序收集非空 cwd；同一目录的不同写法（大小写、
+    /// 斜杠方向、尾斜杠）按归一化判定只算一个，展示保留首次出现的写法；
+    /// 坏行、缺 cwd、空 cwd 的行跳过；文件不存在返回空列表。
+    #[test]
+    fn projects_seen_collects_deduped_nonempty_cwds() {
+        let path = temp_file("projects-seen");
+
+        // 直接追加宽松 JSON 行：覆盖不同写法、空 cwd、坏行与缺字段行。
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, r#"{{"id":"p-1","cwd":"E:\\ProjA"}}"#).unwrap();
+            writeln!(file, r#"{{"id":"p-2","cwd":"e:/proja/"}}"#).unwrap();
+            writeln!(file, r#"{{"id":"p-3","cwd":"D:\\proj-b"}}"#).unwrap();
+            writeln!(file, r#"{{"id":"p-4","cwd":""}}"#).unwrap();
+            writeln!(file, "{{broken half line").unwrap();
+            writeln!(file, r#"{{"id":"p-5"}}"#).unwrap();
+            writeln!(file, r#"{{"id":"p-6","cwd":"E:\\ProjA"}}"#).unwrap();
+        }
+
+        let seen = projects_seen(&path);
+        assert_eq!(seen.len(), 2, "同目录不同写法只算一个，空 cwd 与坏行跳过");
+        assert_eq!(seen[0], r"E:\ProjA", "保留首次出现的写法");
+        assert_eq!(seen[1], r"D:\proj-b", "按文件中出现顺序返回");
+
+        std::fs::remove_file(&path).ok();
+        assert!(projects_seen(&path).is_empty(), "文件不存在返回空列表");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     // ---------------- 保留天数清理（本次任务 1） ----------------

@@ -407,6 +407,82 @@ impl Default for HotkeyBinding {
     }
 }
 
+/// 卡片上的「知道了」与「点击卡片动作 = 确认掉」共用的确认范围（第 1 波）：
+/// 多个对话并行挂着待处理时，点一张卡是否连带清掉其他对话的提醒。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AckScope {
+    /// 清空全部待处理（默认，现状行为）：一次点击连后台挂着的其他提醒一起清。
+    All,
+    /// 仅确认当前这一条：只撤下正在展示的这张卡，其余留在待处理列表并顺带
+    /// 切出列表视图接着处理。
+    Current,
+}
+
+/// 重要卡片挂着时后到新提醒的处理（第 1 波）：待确认/出错卡正占着屏幕、
+/// 又来了级别更低的提醒（例如挂待确认时任务完成、挂出错时来了待确认）时怎么办。
+/// 同级别或更高级的新提醒不受本项影响，照常顶上屏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuppressedAlertBehavior {
+    /// 保留原卡且静音（默认，现状行为）：新提醒只在后台入账，一点动静没有。
+    KeepSilent,
+    /// 保留原卡但照常出声：原卡不动，新提醒的提示音与语音照常放。
+    KeepSound,
+    /// 新提醒直接顶上屏：原重要提醒留在待处理列表里随时找回。
+    Replace,
+}
+
+/// 项目目录路径的写法归一化（第 1 波「按项目目录屏蔽」）：统一小写（Windows
+/// 路径不区分大小写）、正反斜杠统一成反斜杠、合并连续斜杠并去掉尾部斜杠、
+/// 去首尾空白。同一目录在事件载荷、历史留底与设置清单里写法各异，归一化后
+/// 才能比对命中；非 ASCII 字符（中文路径等）不受小写化影响。
+pub fn normalize_dir_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    let mut out = String::with_capacity(trimmed.len());
+    let mut last_was_slash = false;
+    for ch in trimmed.chars() {
+        if ch == '/' || ch == '\\' {
+            if last_was_slash {
+                continue; // 合并连续斜杠
+            }
+            out.push('\\');
+            last_was_slash = true;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            last_was_slash = false;
+        }
+    }
+    out
+}
+
+/// 「按项目目录屏蔽」的命中判定（第 1 波）：事件里的工作目录归一化后与屏蔽
+/// 清单逐条比对。清单为空、事件没有工作目录（配额用量告警这类无目录的内部
+/// 提醒）都不命中。
+pub fn project_dir_muted(muted: &[String], cwd: &str) -> bool {
+    let norm = normalize_dir_path(cwd);
+    !norm.is_empty() && muted.iter().any(|entry| normalize_dir_path(entry) == norm)
+}
+
+/// 合并「历史出现过的项目目录」与「已屏蔽的项目目录」（第 1 波）：按归一化
+/// 写法去重，同一目录只出一行。历史里有的沿用留底里首次出现的原样写法；
+/// 清单里多出的（已屏蔽但历史已不见）按清单写法补在后面——清单存盘前已被
+/// normalize_dir_path 归一化成规范写法，与留底里的原样写法精确比较永远
+/// 对不上，合并必须走同一套归一化口径，否则同一目录会在设置页出现两行。
+pub fn merge_project_dirs(seen: Vec<String>, muted: Vec<String>) -> Vec<String> {
+    let mut cwds = seen;
+    let mut norms: Vec<String> = cwds.iter().map(|cwd| normalize_dir_path(cwd)).collect();
+    for cwd in muted {
+        let norm = normalize_dir_path(&cwd);
+        if norm.is_empty() || norms.contains(&norm) {
+            continue;
+        }
+        norms.push(norm);
+        cwds.push(cwd);
+    }
+    cwds
+}
+
 /// 用户可调的全部设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -599,6 +675,23 @@ pub struct Settings {
     pub hotkey_toggle_pause: HotkeyBinding,
     /// 全局快捷键（本批）：静音切换的绑定。默认不启用、不绑定。
     pub hotkey_toggle_mute: HotkeyBinding,
+    /// 按提醒类型开关（第 1 波）：任务完成（completed）时是否提醒。
+    /// 关掉后不弹卡、不出声、不计数、不留底。默认开（与现状完全一致）。
+    pub notify_completed: bool,
+    /// 按提醒类型开关（第 1 波）：普通通报（notify）时是否提醒。
+    /// 关掉后不弹卡、不出声、不计数、不留底。默认开（与现状完全一致）。
+    /// 待确认保持常开；运行出错由 notify_errors、配额告警由 usage_alert 各自控制。
+    pub notify_notify: bool,
+    /// 按项目目录屏蔽（第 1 波）：清单里的项目目录一切提醒在入账前就滤掉——
+    /// 不弹卡、不出声、不计数、不留底，与按助手屏蔽同一语义。默认空（全部
+    /// 项目正常提醒）；比对按归一化后的写法（见 [`normalize_dir_path`]）。
+    pub muted_projects: Vec<String>,
+    /// 卡片「知道了」与「点击卡片动作 = 确认掉」的确认范围（第 1 波）：
+    /// 清空全部（默认，现状）或仅确认当前这一条。
+    pub ack_scope: AckScope,
+    /// 重要卡片挂着时后到新提醒的处理（第 1 波）：保留原卡且静音（默认，现状）/
+    /// 保留原卡但照常出声 / 新提醒直接顶上屏。
+    pub suppressed_alert: SuppressedAlertBehavior,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -708,6 +801,14 @@ impl Default for Settings {
             hotkey_open_list: HotkeyBinding::default(),
             hotkey_toggle_pause: HotkeyBinding::default(),
             hotkey_toggle_mute: HotkeyBinding::default(),
+            // 按提醒类型开关（第 1 波）：任务完成与普通通报默认都提醒（现状行为）；
+            // 项目屏蔽默认空清单；「知道了」默认一次清空全部；重要卡挂着时后到
+            // 提醒默认静音压住——四个默认都与改动前的行为完全一致。
+            notify_completed: true,
+            notify_notify: true,
+            muted_projects: Vec::new(),
+            ack_scope: AckScope::All,
+            suppressed_alert: SuppressedAlertBehavior::KeepSilent,
         }
     }
 }
@@ -824,6 +925,33 @@ pub fn connected_agents() -> Vec<AgentInfo> {
         .map(|id| AgentInfo {
             name: agentbell_core::event::agent_display_name(&id).to_string(),
             id,
+        })
+        .collect()
+}
+
+/// 设置页「接入过的项目」一行（第 1 波按项目目录屏蔽）的数据。
+#[derive(Debug, Serialize)]
+pub struct ProjectInfo {
+    /// 项目目录（事件载荷与历史留底里的工作目录 cwd）。
+    pub cwd: String,
+    /// 界面显示名（末级目录名）。
+    pub name: String,
+}
+
+/// 实际出现过的项目目录（第 1 波按项目目录屏蔽的快捷开关数据）：历史留底里
+/// 出现过的 cwd，再并上清单里仍被屏蔽、但历史中已不见的目录——已屏蔽的项目
+/// 即使历史清空也留在列表里，随时可以恢复。合并按归一化去重
+/// （见 [`merge_project_dirs`]），同一目录只出一行。一个都没有时返回空列表，
+/// 设置页整块不出现。
+#[tauri::command]
+pub fn connected_projects(state: tauri::State<'_, Arc<AppState>>) -> Vec<ProjectInfo> {
+    let path = crate::history::history_file();
+    let muted = state.settings.lock().unwrap().muted_projects.clone();
+    let cwds = merge_project_dirs(crate::history::projects_seen(&path), muted);
+    cwds.into_iter()
+        .map(|cwd| ProjectInfo {
+            name: agentbell_core::util::project_name(&cwd),
+            cwd,
         })
         .collect()
 }
@@ -998,6 +1126,19 @@ pub fn save_settings(
     next
         .agent_sound_files
         .retain(|_, path| std::path::Path::new(path).is_file());
+
+    // 按项目目录屏蔽（第 1 波）：存盘前把目录写法归一化（统一大小写与斜杠方向、
+    // 去尾斜杠、合并连续斜杠），去掉空串并去重——磁盘上永远是规范形态，
+    // 与命中判定（project_dir_muted）同一套口径。
+    let mut projects: Vec<String> = next
+        .muted_projects
+        .iter()
+        .map(|p| normalize_dir_path(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    projects.sort();
+    projects.dedup();
+    next.muted_projects = projects;
 
     if next.autostart != previous.autostart {
         let result = if next.autostart {
@@ -2260,5 +2401,162 @@ mod tests {
         let unique = ids.iter().collect::<std::collections::HashSet<_>>();
         assert_eq!(unique.len(), ids.len(), "各档键位应互不相同");
         assert_eq!(HotkeyCombo::None.accelerator(), None, "none 不换算键位");
+    }
+
+    // ---------------- 第 1 波四项：类型开关 / 项目屏蔽 / 知道了范围 / 压制行为 ----------------
+
+    /// 五项新设置的默认值全部保持现状行为：类型开关都开、项目屏蔽空清单、
+    /// 「知道了」一次清空全部、重要卡挂着时后到提醒静音压住。
+    /// 旧版 settings.json 缺这些字段时同样各取默认。
+    #[test]
+    fn wave1_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert!(settings.notify_completed, "任务完成提醒默认开（现状）");
+        assert!(settings.notify_notify, "普通通报提醒默认开（现状）");
+        assert!(settings.muted_projects.is_empty(), "项目屏蔽默认空清单");
+        assert_eq!(settings.ack_scope, AckScope::All, "知道了默认清空全部（现状）");
+        assert_eq!(
+            settings.suppressed_alert,
+            SuppressedAlertBehavior::KeepSilent,
+            "重要卡挂着时后到提醒默认静音（现状）"
+        );
+
+        // 旧版设置文件缺这五个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(settings.notify_completed);
+        assert!(settings.notify_notify);
+        assert!(settings.muted_projects.is_empty());
+        assert_eq!(settings.ack_scope, AckScope::All);
+        assert_eq!(
+            settings.suppressed_alert,
+            SuppressedAlertBehavior::KeepSilent
+        );
+    }
+
+    /// 第 1 波五项设置存盘读回。
+    #[test]
+    fn wave1_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.notify_completed = false;
+        settings.notify_notify = false;
+        settings.muted_projects = vec![r"E:\proj-a".into(), r"D:\proj-b".into()];
+        settings.ack_scope = AckScope::Current;
+        settings.suppressed_alert = SuppressedAlertBehavior::KeepSound;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(!parsed.notify_completed && !parsed.notify_notify);
+        assert_eq!(parsed.muted_projects.len(), 2);
+        assert_eq!(parsed.ack_scope, AckScope::Current);
+        assert_eq!(
+            parsed.suppressed_alert,
+            SuppressedAlertBehavior::KeepSound
+        );
+        assert!(raw.contains("notify_completed") && raw.contains("muted_projects"));
+
+        let mut settings = Settings::default();
+        settings.suppressed_alert = SuppressedAlertBehavior::Replace;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            parsed.suppressed_alert,
+            SuppressedAlertBehavior::Replace
+        );
+    }
+
+    /// 目录写法归一化（第 1 波）：大小写、正反斜杠、尾斜杠、连续斜杠、首尾
+    /// 空白都统一；非 ASCII（中文路径）不受小写化影响；空串与纯斜杠归一为空串。
+    #[test]
+    fn normalize_dir_path_unifies_case_slashes_and_trailing() {
+        assert_eq!(
+            normalize_dir_path(r#"E:\Proj-A\"#),
+            normalize_dir_path("e:/proj-a")
+        );
+        assert_eq!(
+            normalize_dir_path(r#"  E:\\proj\\a\\  "#),
+            r"e:\proj\a",
+            "合并连续斜杠、去首尾空白"
+        );
+        assert_eq!(normalize_dir_path(r"E:\项目\目录"), r"e:\项目\目录", "中文路径原样保留");
+        assert_eq!(normalize_dir_path(""), "");
+        assert_eq!(normalize_dir_path(r"\\"), "", "纯斜杠归一为空串");
+        assert_eq!(
+            normalize_dir_path(r"D:\TEST\Dir/"),
+            normalize_dir_path(r"d:\test\dir"),
+            "正反斜杠混合也算同一个目录"
+        );
+    }
+
+    /// 项目屏蔽命中判定（第 1 波）：清单里任意写法都能命中同一目录的不同写法；
+    /// 清单为空、目录为空（配额告警这类无目录的内部提醒）都不命中。
+    #[test]
+    fn project_dir_muted_matches_normalized_paths() {
+        let muted = vec![r#"E:\Proj-A\"#.to_string()];
+        assert!(project_dir_muted(&muted, r"e:/proj-a"));
+        assert!(project_dir_muted(&muted, r"E:\proj-a"));
+        assert!(
+            !project_dir_muted(&muted, r"E:\proj-a\sub"),
+            "按目录精确匹配，子目录不在屏蔽范围"
+        );
+        assert!(!project_dir_muted(&muted, r"E:\proj-b"), "其他项目不命中");
+        assert!(!project_dir_muted(&muted, ""), "没有目录的提醒不命中");
+        assert!(!project_dir_muted(&[], r"E:\proj-a"), "空清单不命中");
+    }
+
+    /// 项目清单合并（第 1 波）：屏蔽清单存盘前已归一化成规范写法（如 e:\proja），
+    /// 与历史留底里的原样写法（如 E:\ProjA）精确比较对不上——合并必须按
+    /// 归一化去重，同一目录只出一行、展示沿用首次出现的写法；清单里多出的
+    /// 目录补在后面；空串与纯斜杠条目不进结果。
+    #[test]
+    fn merge_project_dirs_dedups_by_normalized_path() {
+        // 历史原样写法 + 清单里的规范写法：同一目录只保留一行（原样写法）。
+        let merged = merge_project_dirs(
+            vec![r"E:\ProjA".to_string(), r"D:\proj-b".to_string()],
+            vec![r"e:\proja".to_string()],
+        );
+        assert_eq!(
+            merged,
+            vec![r"E:\ProjA".to_string(), r"D:\proj-b".to_string()],
+            "清单里的规范写法与历史重复时不再追加"
+        );
+
+        // 屏蔽了历史中已不见的目录：按清单写法补在后面，随时恢复。
+        let merged = merge_project_dirs(
+            vec![r"E:\ProjA".to_string()],
+            vec![r"d:\gone-project".to_string()],
+        );
+        assert_eq!(merged, vec![r"E:\ProjA".to_string(), r"d:\gone-project".to_string()]);
+
+        // 大小写与斜杠方向不同的写法也算同一个目录。
+        let merged = merge_project_dirs(
+            vec![r"E:\ProjA\".to_string()],
+            vec![r#"e:/proja/"#.to_string()],
+        );
+        assert_eq!(merged, vec![r"E:\ProjA\".to_string()], "不同写法同一目录只出一行");
+
+        // 清单里的空串与纯斜杠条目不进结果。
+        let merged = merge_project_dirs(vec![], vec![String::new(), r#"\\"#.to_string()]);
+        assert!(merged.is_empty(), "空串与纯斜杠不产生列表行");
+    }
+
+    /// 手改设置文件写进不认识的第 1 波档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底。
+    #[test]
+    fn unknown_wave1_values_fall_back_to_defaults() {
+        let raw = r#"{
+            "position": "top_left",
+            "ack_scope": "only_this_row",
+            "suppressed_alert": "flash_all"
+        }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().ack_scope, AckScope::All);
+        assert_eq!(
+            Settings::default().suppressed_alert,
+            SuppressedAlertBehavior::KeepSilent
+        );
     }
 }

@@ -421,6 +421,15 @@
       <span class="vol-val" id="soundVolumeVal"></span>
     </div>
     <p class="hint" id="soundVolHint">音量仅对自定义提示音生效；系统默认音只有 Windows 的三档轻重，调不了。</p>
+    <div class="row" id="beepToneRow">
+      <span>音色风格</span>
+      <div class="seg" id="beepToneSeg" role="radiogroup" aria-label="系统默认提示音的音色风格">
+        <button type="button" role="radio" data-v="by_level">按轻重</button>
+        <button type="button" role="radio" data-v="all_soft">全部柔和</button>
+        <button type="button" role="radio" data-v="all_crisp">全部清脆</button>
+      </div>
+    </div>
+    <p class="hint" id="beepToneHint">只对系统默认提示音生效：按轻重＝完成用星号轻音、待确认用感叹号、出错与重呼升级用重警报音（默认）；全部柔和统一星号轻音，全部清脆统一感叹号音。自定义提示音自带音色，不受影响。</p>
     <label class="toggle">
       <input type="checkbox" id="voice" />
       <span class="switch"></span>
@@ -464,6 +473,16 @@
       </div>
     </div>
     <p class="hint">几条提醒挤在一起时怎么念：依次念完＝一条不漏（默认）；只念最新＝新语音打断前一句，只听最后一条——多助手同时跑时耳朵清净。提示音不受影响，每条照常响。</p>
+    <div class="row sub" id="soundGapRow">
+      <span>停顿间隔</span>
+      <div class="seg" id="soundGapSeg" role="radiogroup" aria-label="提示音与语音之间的停顿间隔">
+        <button type="button" role="radio" data-v="none">不停顿</button>
+        <button type="button" role="radio" data-v="secs_0_5">0.5 秒</button>
+        <button type="button" role="radio" data-v="secs_1">1 秒</button>
+        <button type="button" role="radio" data-v="secs_1_5">1.5 秒</button>
+      </div>
+    </div>
+    <p class="hint">提示音与语音同时响时，先响一声、隔一小段再念内容，免得语音盖住提示音的开头；默认不停顿（现状）。提示音关着时不插停顿。</p>
     <label class="toggle">
       <input type="checkbox" id="realert" />
       <span class="switch"></span>
@@ -478,6 +497,15 @@
       </div>
     </div>
     <p class="hint">重要提醒没人理就隔一阵再喊一声、再升级成更重的警告音，跑满轮数停止：温和＝60 秒首呼、3 分钟升级、共 2 轮；标准（默认）＝30 秒、2 分钟、3 轮；执着＝30 秒、90 秒、5 轮。点了「知道了」或该对话有新动静就停。</p>
+    <div class="row sub" id="realertVoiceRow">
+      <span>补念内容</span>
+      <div class="seg" id="realertVoiceSeg" role="radiogroup" aria-label="无人回应重呼时是否再念一遍内容">
+        <button type="button" role="radio" data-v="sound_only">仅提示音</button>
+        <button type="button" role="radio" data-v="on_escalation">升级时再念</button>
+        <button type="button" role="radio" data-v="every_round">每次都念</button>
+      </div>
+    </div>
+    <p class="hint">重呼时顺带把内容再念一遍，回屋一听就知道谁在等：升级时再念＝只在换成重警报音的那一刻念；每次都念＝每轮两次都念。照常受静音、免打扰、会议模式与语音开关约束，默认仅提示音（现状）。</p>
   </section>
 
   <section>
@@ -700,6 +728,16 @@
       <select id="hkComboMute" aria-label="静音切换的键位组合"></select>
     </div>
     <p class="hint hk-bad" id="hkBadMute" hidden>键位被占用，换个组合。</p>
+    <div class="row sub" id="quickMuteRow">
+      <span>静音时长</span>
+      <div class="seg" id="quickMuteSeg" role="radiogroup" aria-label="静音快捷键一次静音多久">
+        <button type="button" role="radio" data-v="15">15 分钟</button>
+        <button type="button" role="radio" data-v="30">30 分钟</button>
+        <button type="button" role="radio" data-v="60">60 分钟</button>
+        <button type="button" role="radio" data-v="120">120 分钟</button>
+      </div>
+    </div>
+    <p class="hint">按一下静音快捷键静音多久：默认 30 分钟（现状），再按一次或托盘菜单随时取消；托盘菜单里选定时长的静音不受这里影响。</p>
     <p class="hint">改动即时生效：换键位先让出旧组合再占新组合；退出本程序时键位自动全部让出。</p>
   </section>
 
@@ -831,7 +869,8 @@
     const fixed = settings.sound_volume_mode === "fixed";
     document.getElementById("soundVolSlider").classList.toggle("off", !fixed);
     const dim = !settings.sound;
-    for (const id of ["soundVolRow", "soundVolSlider", "soundVolHint"]) {
+    // 音色风格只对系统默认提示音生效，提示音关着同样跟着变灰。
+    for (const id of ["soundVolRow", "soundVolSlider", "soundVolHint", "beepToneRow", "beepToneHint"]) {
       document.getElementById(id).classList.toggle("dim", dim);
     }
   }
@@ -1089,8 +1128,12 @@
     // 告警阈值与盯守窗口同样只对「配额用量告警」生效：开关关着整行变灰。
     document.getElementById("usageTiersRow").classList.toggle("off", !settings.usage_alert);
     document.getElementById("usageScopeRow").classList.toggle("off", !settings.usage_alert);
-    // 重呼节奏只对「无人回应时再喊一声」生效：开关关着就整行变灰。
+    // 重呼节奏与补念内容只对「无人回应时再喊一声」生效：开关关着整行变灰。
     document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
+    document.getElementById("realertVoiceRow").classList.toggle("off", !settings.realert);
+    // 快捷静音时长只对「静音切换」快捷键生效：该行没启用就整行变灰。
+    document.getElementById("quickMuteRow").classList.toggle(
+      "off", !(settings.hotkey_toggle_mute && settings.hotkey_toggle_mute.enabled));
     // 胶囊位置只对「悬浮胶囊」生效：开关关着就整行变灰。
     document.getElementById("capsulePosRow").classList.toggle("off", !settings.indicator_capsule);
     // 保留天数只对「保留提醒历史」生效：开关关着就整行变灰。
@@ -1099,8 +1142,8 @@
 
   function paintVoiceExtras() {
     const off = !settings.voice;
-    // 播报内容与连着来时同样只对语音播报生效：语音关着就整行变灰。
-    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle", "voiceFmtRow", "voiceQueueRow"]) {
+    // 播报内容、连着来时与停顿间隔同样只对语音播报生效：语音关着就整行变灰。
+    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle", "voiceFmtRow", "voiceQueueRow", "soundGapRow"]) {
       document.getElementById(id).classList.toggle("off", off);
     }
   }
@@ -1250,6 +1293,7 @@
     paintSeg(document.getElementById("windowSeg"), settings.notify_replay_window);
     paintSeg(document.getElementById("screenSeg"), settings.card_screen);
     paintSeg(document.getElementById("soundVolSeg"), settings.sound_volume_mode);
+    paintSeg(document.getElementById("beepToneSeg"), settings.beep_tone);
     paintSeg(document.getElementById("cooldownSeg"), settings.repeat_cooldown);
     paintSeg(document.getElementById("rapidRepeatSeg"), settings.rapid_repeat_threshold);
     paintSeg(document.getElementById("smallTaskSeg"), settings.small_task_threshold_secs);
@@ -1257,8 +1301,10 @@
     paintSeg(document.getElementById("usageScopeSeg"), settings.usage_scope);
     paintUsageTiers();
     paintSeg(document.getElementById("realertPaceSeg"), settings.realert_pace);
+    paintSeg(document.getElementById("realertVoiceSeg"), settings.realert_voice);
     paintSeg(document.getElementById("voiceFmtSeg"), settings.voice_speech_format);
     paintSeg(document.getElementById("voiceQueueSeg"), settings.voice_queue_mode);
+    paintSeg(document.getElementById("soundGapSeg"), settings.sound_voice_gap);
     paintSeg(document.getElementById("barLingerSeg"), settings.bar_linger_secs);
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
@@ -1269,6 +1315,7 @@
     paintSeg(document.getElementById("suppressedSeg"), settings.suppressed_alert);
     paintSeg(document.getElementById("historyDaysSeg"), settings.history_keep_days);
     paintSeg(document.getElementById("historyTruncSeg"), settings.history_message_truncate);
+    paintSeg(document.getElementById("quickMuteSeg"), settings.quick_mute_mins);
     paintHotkeys();
 
     const soundVolume = document.getElementById("soundVolume");
@@ -1630,6 +1677,11 @@
     set: (v) => { settings.sound_volume_mode = v; },
     after: paintSoundVolume
   });
+  // 音色风格（第 5 波 system-beep-tone）：只对系统默认提示音生效，下一条提醒生效。
+  bindSeg(document.getElementById("beepToneSeg"), {
+    current: () => settings.beep_tone,
+    set: (v) => { settings.beep_tone = v; }
+  });
   bindSeg(document.getElementById("cooldownSeg"), {
     current: () => settings.repeat_cooldown,
     set: (v) => { settings.repeat_cooldown = v; }
@@ -1642,6 +1694,12 @@
     current: () => settings.realert_pace,
     set: (v) => { settings.realert_pace = v; }
   });
+  // 补念内容（第 5 波 realert-repeat-voice）：重呼时是否顺带再念一遍内容，
+  // 下一轮重呼生效；仍受静音、免打扰、会议模式与语音开关约束。
+  bindSeg(document.getElementById("realertVoiceSeg"), {
+    current: () => settings.realert_voice,
+    set: (v) => { settings.realert_voice = v; }
+  });
   // 播报内容格式（第 2 波）：每条语音念到哪一层，下一条语音生效。
   bindSeg(document.getElementById("voiceFmtSeg"), {
     current: () => settings.voice_speech_format,
@@ -1651,6 +1709,11 @@
   bindSeg(document.getElementById("voiceQueueSeg"), {
     current: () => settings.voice_queue_mode,
     set: (v) => { settings.voice_queue_mode = v; }
+  });
+  // 停顿间隔（第 5 波 sound-voice-gap）：提示音与语音之间的停顿，下一条提醒生效。
+  bindSeg(document.getElementById("soundGapSeg"), {
+    current: () => settings.sound_voice_gap,
+    set: (v) => { settings.sound_voice_gap = v; }
   });
   bindSeg(document.getElementById("smallTaskSeg"), {
     current: () => settings.small_task_threshold_secs,
@@ -1734,6 +1797,12 @@
     current: () => settings.history_message_truncate,
     set: (v) => { settings.history_message_truncate = v; }
   });
+  // 快捷静音时长（第 5 波 quick-mute-duration）：下一次按静音快捷键生效，
+  // 托盘菜单选定时长的静音不受影响。
+  bindSeg(document.getElementById("quickMuteSeg"), {
+    current: () => settings.quick_mute_mins,
+    set: (v) => { settings.quick_mute_mins = Number(v); }
+  });
 
   // ---- 全局快捷键（本批）：开关与键位改动即时生效 ----
   // 后台保存时先解绑旧键再绑新键；新键位被占用时保存仍成功，
@@ -1742,6 +1811,7 @@
     document.getElementById(row.enable).addEventListener("change", (e) => {
       if (!settings) return;
       settings[row.field].enabled = e.target.checked;
+      paintTimesOff();   // 快捷静音时长跟着「静音切换」的启停置灰/点亮
       save();
       refreshHotkeyStatus();
     });

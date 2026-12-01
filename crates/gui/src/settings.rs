@@ -537,6 +537,69 @@ pub enum TrayClickAction {
     TogglePause,
 }
 
+/// 提示音与语音的停顿间隔（第 5 波 sound-voice-gap）：提示音与语音同时响时，
+/// 在同一条提醒的「提示音起播 → 语音开念」之间插一小段停顿，先响一声引起
+/// 注意再清楚念出内容。停顿只插在这两件事之间：发声线程与其余音频任务
+/// 不受拖慢，没发提示音的场合（提示音开关关着）不插停顿。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundVoiceGap {
+    /// 不停顿（默认，现状行为）：提示音与语音照旧先后紧挨着发出。
+    None,
+    /// 0.5 秒。
+    #[serde(rename = "secs_0_5")]
+    HalfSecond,
+    /// 1 秒。
+    #[serde(rename = "secs_1")]
+    OneSecond,
+    /// 1.5 秒。
+    #[serde(rename = "secs_1_5")]
+    OneAndHalfSeconds,
+}
+
+impl SoundVoiceGap {
+    /// 档位换算成停顿时长；默认档必须是零时长，与改动前逐字一致。
+    pub fn duration(self) -> Duration {
+        match self {
+            Self::None => Duration::ZERO,
+            Self::HalfSecond => Duration::from_millis(500),
+            Self::OneSecond => Duration::from_secs(1),
+            Self::OneAndHalfSeconds => Duration::from_millis(1500),
+        }
+    }
+}
+
+/// 无人回应重呼时是否顺带补念语音（第 5 波 realert-repeat-voice）：重呼本就
+/// 只放提示音不念话（默认，现状），离屏错过了第一遍播报时听不出是谁在等。
+/// 补念的语音照常受静音、免打扰、全屏感知、会议模式、离席感知与语音总开关
+/// 约束，文案按说话时刻的当前设置重新组装。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RealertVoice {
+    /// 仅重放提示音（默认，现状行为）：重呼只有声、不念话。
+    SoundOnly,
+    /// 升级提醒时再念一遍：只在每轮换成重警报音的升级时刻补念。
+    OnEscalation,
+    /// 每次重呼都再念一遍：每轮的普通重放与升级时刻都补念。
+    EveryRound,
+}
+
+/// 系统默认提示音的音色档（第 5 波 system-beep-tone）：Windows 系统音只有
+/// 三档固定的轻重，重警报音（出错与重呼升级）在安静环境里特别刺耳。本项
+/// 把所有走系统默认提示音的场合统一到一档音色，不用到处找音频文件。
+/// 仅系统默认音生效：自定义提示音自带音色，不受影响。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeepTone {
+    /// 按轻重区分（默认，现状行为）：普通用星号轻音、待确认用感叹号提醒、
+    /// 出错与重呼升级用重警报音。
+    ByLevel,
+    /// 全部柔和：统一星号轻音（含重呼升级的强制重警报音）。
+    AllSoft,
+    /// 全部清脆：统一感叹号音（含重呼升级的强制重警报音）。
+    AllCrisp,
+}
+
 /// 项目目录路径的写法归一化（第 1 波「按项目目录屏蔽」）：统一小写（Windows
 /// 路径不区分大小写）、正反斜杠统一成反斜杠、合并连续斜杠并去掉尾部斜杠、
 /// 去首尾空白。同一目录在事件载荷、历史留底与设置清单里写法各异，归一化后
@@ -816,6 +879,22 @@ pub struct Settings {
     /// 现状）/待处理列表/历史记录/设置/暂停恢复切换。下一次点击生效；
     /// 右键菜单不受影响。
     pub tray_click_action: TrayClickAction,
+    /// 提示音与语音的停顿间隔（第 5 波 sound-voice-gap）：同时开提示音与语音时，
+    /// 在同一条提醒的提示音与语音之间插入的停顿。默认不停顿（现状行为）；
+    /// 停顿由异步等待承担，不拖慢发声线程与其余音频任务。
+    pub sound_voice_gap: SoundVoiceGap,
+    /// 无人回应重呼时是否顺带补念语音（第 5 波 realert-repeat-voice）：仅提示音
+    /// （默认，现状）/升级时再念/每次都念。重呼关闭时本项不起作用；补念照常
+    /// 受静音、免打扰、全屏感知、会议模式、离席感知与语音总开关约束。
+    pub realert_voice: RealertVoice,
+    /// 系统默认提示音的音色档（第 5 波 system-beep-tone）：按轻重区分（默认，
+    /// 现状）/全部柔和/全部清脆。仅走系统默认提示音的场合生效（含自定义音频
+    /// 放不出来时退回的系统音与重呼升级的强制重警报音）；自定义提示音不受影响。
+    pub beep_tone: BeepTone,
+    /// 快捷静音默认时长（第 5 波 quick-mute-duration）：无参的静音切换（全局
+    /// 快捷键与指令通道的无参静音共用这一入口）按这一档静音，分钟档见
+    /// [`clamp_quick_mute_mins`]；托盘菜单里选定时长的静音不受影响。
+    pub quick_mute_mins: u32,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -945,6 +1024,12 @@ impl Default for Settings {
             // 第 4 波：托盘左键默认「智能切换」＝改动前写死的判断
             // （待处理 2 条及以上开列表，否则显示最后一条），行为不变。
             tray_click_action: TrayClickAction::Smart,
+            // 第 5 波四项：停顿间隔默认不停顿、重呼默认仅提示音、音色默认按轻重
+            // 区分、快捷静音默认 30 分钟——四个默认都与改动前写死的行为完全一致。
+            sound_voice_gap: SoundVoiceGap::None,
+            realert_voice: RealertVoice::SoundOnly,
+            beep_tone: BeepTone::ByLevel,
+            quick_mute_mins: 30,
         }
     }
 }
@@ -1219,6 +1304,17 @@ fn clamp_history_keep_days(days: u32) -> u32 {
     }
 }
 
+/// 「快捷静音默认时长」只认这几档（第 5 波 quick-mute-duration）：
+/// 15/30/60/120 分钟。设置页分段按钮只会送出这几档；手改设置文件等旁路
+/// 送来别的值时回到默认 30 分钟（与原有写死的静音时长一致）。
+/// 保存与无参静音切换（state::toggle_mute）共用同一套口径。
+pub fn clamp_quick_mute_mins(mins: u32) -> u32 {
+    match mins {
+        15 | 30 | 60 | 120 => mins,
+        _ => 30,
+    }
+}
+
 impl HistoryMessageTruncate {
     /// 留底说明按当前档收紧（本次任务 2）：完整原样返回；100/50 字按字符数
     /// 截前缀（中英文都按字数算，不按字节）；只留类型则说明清空——
@@ -1275,6 +1371,7 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     next.rapid_repeat_threshold = clamp_rapid_repeat_threshold(next.rapid_repeat_threshold);
     next.bar_linger_secs = clamp_bar_linger_secs(next.bar_linger_secs);
     next.history_keep_days = clamp_history_keep_days(next.history_keep_days);
+    next.quick_mute_mins = clamp_quick_mute_mins(next.quick_mute_mins);
     for mins in [
         &mut next.quiet_start_min,
         &mut next.quiet_end_min,
@@ -3037,5 +3134,117 @@ mod tests {
 
         // 杂散标识（不在已知名单，如 MCP 自报的）即使进了旧配置也不出现。
         assert!(merge_known_agents(vec![], vec!["mybot".into()]).is_empty());
+    }
+
+    // ---------------- 第 5 波四项：停顿间隔 / 重呼补念 / 音色档 / 快捷静音时长 ----------------
+
+    /// 四项新设置的默认值全部保持现状行为：不停顿、仅重放提示音、按轻重
+    /// 区分、静音 30 分钟。旧版 settings.json 缺字段时同样各取默认。
+    #[test]
+    fn wave5_sound_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert_eq!(
+            settings.sound_voice_gap,
+            SoundVoiceGap::None,
+            "停顿间隔默认不停顿（现状）"
+        );
+        assert_eq!(
+            settings.realert_voice,
+            RealertVoice::SoundOnly,
+            "重呼默认仅重放提示音（现状）"
+        );
+        assert_eq!(
+            settings.beep_tone,
+            BeepTone::ByLevel,
+            "音色默认按轻重区分（现状）"
+        );
+        assert_eq!(settings.quick_mute_mins, 30, "快捷静音默认 30 分钟（现状）");
+
+        // 旧版设置文件缺这四个字段时各取默认。
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true, "voice": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert_eq!(settings.sound_voice_gap, SoundVoiceGap::None);
+        assert_eq!(settings.realert_voice, RealertVoice::SoundOnly);
+        assert_eq!(settings.beep_tone, BeepTone::ByLevel);
+        assert_eq!(settings.quick_mute_mins, 30);
+    }
+
+    /// 四项新设置存盘读回，字段名原样写进设置文件。
+    #[test]
+    fn wave5_sound_settings_roundtrip() {
+        let mut settings = Settings::default();
+        settings.sound_voice_gap = SoundVoiceGap::OneSecond;
+        settings.realert_voice = RealertVoice::EveryRound;
+        settings.beep_tone = BeepTone::AllSoft;
+        settings.quick_mute_mins = 120;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.sound_voice_gap, SoundVoiceGap::OneSecond);
+        assert_eq!(parsed.realert_voice, RealertVoice::EveryRound);
+        assert_eq!(parsed.beep_tone, BeepTone::AllSoft);
+        assert_eq!(parsed.quick_mute_mins, 120);
+        assert!(
+            raw.contains("sound_voice_gap")
+                && raw.contains("realert_voice")
+                && raw.contains("beep_tone")
+                && raw.contains("quick_mute_mins"),
+            "字段名应原样写进设置文件"
+        );
+
+        let mut settings = Settings::default();
+        settings.sound_voice_gap = SoundVoiceGap::HalfSecond;
+        settings.realert_voice = RealertVoice::OnEscalation;
+        settings.beep_tone = BeepTone::AllCrisp;
+        settings.quick_mute_mins = 15;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.sound_voice_gap, SoundVoiceGap::HalfSecond);
+        assert_eq!(parsed.realert_voice, RealertVoice::OnEscalation);
+        assert_eq!(parsed.beep_tone, BeepTone::AllCrisp);
+        assert_eq!(parsed.quick_mute_mins, 15);
+    }
+
+    /// 停顿间隔各档的时长换算：默认档必须是零时长（与改动前逐字一致）。
+    #[test]
+    fn sound_voice_gap_durations_match_options() {
+        assert_eq!(SoundVoiceGap::None.duration(), Duration::ZERO, "默认不停顿");
+        assert_eq!(SoundVoiceGap::HalfSecond.duration(), Duration::from_millis(500));
+        assert_eq!(SoundVoiceGap::OneSecond.duration(), Duration::from_secs(1));
+        assert_eq!(
+            SoundVoiceGap::OneAndHalfSeconds.duration(),
+            Duration::from_millis(1500)
+        );
+    }
+
+    /// 快捷静音时长只认 15/30/60/120 分钟；旁路送来的界外值回到默认 30 分钟
+    /// （与原有写死的时长一致）。
+    #[test]
+    fn quick_mute_mins_accepts_only_known_steps() {
+        for mins in [15, 30, 60, 120] {
+            assert_eq!(clamp_quick_mute_mins(mins), mins);
+        }
+        assert_eq!(clamp_quick_mute_mins(0), 30, "界外的值回到默认 30 分钟");
+        assert_eq!(clamp_quick_mute_mins(45), 30);
+        assert_eq!(clamp_quick_mute_mins(240), 30);
+    }
+
+    /// 手改设置文件写进不认识的第 5 波档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底。
+    #[test]
+    fn unknown_wave5_values_fall_back_to_defaults() {
+        let raw = r#"{
+            "position": "top_left",
+            "sound_voice_gap": "secs_3",
+            "realert_voice": "only_once",
+            "beep_tone": "all_loud"
+        }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().sound_voice_gap, SoundVoiceGap::None);
+        assert_eq!(Settings::default().realert_voice, RealertVoice::SoundOnly);
+        assert_eq!(Settings::default().beep_tone, BeepTone::ByLevel);
     }
 }

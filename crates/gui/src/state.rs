@@ -12,8 +12,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::audio::AudioJob;
 use crate::settings::{
-    AckScope, AlertStyle, HotkeyBinding, NormalStyle, RealertPace, RepeatCooldown, Settings,
-    SuppressedAlertBehavior, VoiceQueueMode, VoiceScope, VoiceSpeechFormat,
+    AckScope, AlertStyle, BeepTone, HotkeyBinding, NormalStyle, RealertPace, RealertVoice,
+    RepeatCooldown, Settings, SuppressedAlertBehavior, VoiceQueueMode, VoiceScope,
+    VoiceSpeechFormat,
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -337,13 +338,19 @@ impl AppState {
         remaining
     }
 
-    /// 无参调用时切换：静音中则取消，否则默认静音 30 分钟。
+    /// 无参调用时切换：静音中则取消，否则按「快捷静音默认时长」档静音
+    /// （第 5 波 quick-mute-duration，默认 30 分钟＝原有写死的时长）。
+    /// 全局快捷键与指令通道的无参静音共用本入口；托盘菜单里选定时长的
+    /// 静音走各自明确的分钟数，不受本项影响。
     pub fn toggle_mute(&self) -> bool {
         if self.is_muted() {
             self.mute_for_minutes(0);
             false
         } else {
-            self.mute_for_minutes(30);
+            let mins = crate::settings::clamp_quick_mute_mins(
+                self.settings.lock().unwrap().quick_mute_mins,
+            );
+            self.mute_for_minutes(u64::from(mins));
             true
         }
     }
@@ -644,14 +651,39 @@ impl AppState {
                 let interrupt = s.voice_queue_mode == VoiceQueueMode::InterruptLatest;
                 (volume, s.voice_id.clone(), s.voice_rate, interrupt)
             };
-            let _ = self.audio.send(AudioJob::Speak {
+            let speak = AudioJob::Speak {
                 text: speech,
                 volume,
                 voice: voice_id,
                 rate,
                 interrupt,
-            });
+            };
+            // 停顿间隔（第 5 波 sound-voice-gap）：本条提醒刚发了提示音、间隔
+            // 档又不是「不停顿」时，把语音推后一小段再念，免得语音盖住提示音
+            // 的开头。提示音没发（开关关着）不插停顿；等待由异步任务承担，
+            // 发声线程与其余音频任务不受拖慢。默认不停顿，与改动前逐字一致。
+            let gap = if sound {
+                self.settings.lock().unwrap().sound_voice_gap.duration()
+            } else {
+                Duration::ZERO
+            };
+            self.send_speak_after_gap(speak, gap);
         }
+    }
+
+    /// 把语音任务按「提示音→语音」停顿间隔送进音频通道（第 5 波
+    /// sound-voice-gap）：间隔为零当场发送（与改动前完全一致）；否则由异步
+    /// 任务等满间隔再发——发声线程不被占住，排队的其他音频任务照常处理。
+    fn send_speak_after_gap(&self, speak: AudioJob, gap: Duration) {
+        if gap.is_zero() {
+            let _ = self.audio.send(speak);
+            return;
+        }
+        let audio = self.audio.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(gap).await;
+            let _ = audio.send(speak);
+        });
     }
 
     /// 组装一条提示音任务。会议模式与夜间轻声时段一律换成最轻的星号音
@@ -668,7 +700,7 @@ impl AppState {
                 volume: None,
             };
         }
-        let (file, volume) = {
+        let (file, volume, level) = {
             let s = self.settings.lock().unwrap();
             let tier = match level {
                 2 => s.sound_file_needs_input.clone(),
@@ -684,7 +716,11 @@ impl AppState {
             } else {
                 None
             };
-            (file, volume)
+            // 音色档（第 5 波 system-beep-tone）：走系统默认提示音的场合按音色档
+            // 换算级别；自定义音频自带音色不受影响，放不出来退回的系统音同样
+            // 按音色档出声。
+            let level = tone_adjusted_level(level, s.beep_tone);
+            (file, volume, level)
         };
         AudioJob::Sound { level, file, volume }
     }
@@ -703,14 +739,22 @@ impl AppState {
         let bypass = self.settings.lock().unwrap().dnd_important_bypass;
         let light = (self.meeting_active() || self.in_quiet_window())
             && !important_bypass_passes(bypass, level);
-        let level = if light { 1 } else { level };
+        // 音色档（第 5 波 system-beep-tone）：轻声/会议的强制轻音仍优先于音色档。
+        let tone = self.settings.lock().unwrap().beep_tone;
+        let level = if light {
+            1
+        } else {
+            tone_adjusted_level(level, tone)
+        };
         let _ = self.audio.send(AudioJob::Alarm { level });
     }
 
     /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则，
     /// 含助手专属音），`heavy=true` 换成最重的错误档系统警告音。会议模式与夜间
     /// 轻声时段一并降到最轻档（重要例外开着时放行，重呼本就只挂重要提醒）；
-    /// 静音、免打扰时段与全屏感知下不出声（重呼只有声、不念话）。
+    /// 静音、免打扰时段与全屏感知下不出声。升级的强制重警报音同样按音色档
+    /// （第 5 波 system-beep-tone）换算——全部柔和/全部清脆时不再用最重的
+    /// 错误档音；轻声/会议的强制轻音仍优先于音色档。
     fn play_realert_sound(&self, agent: &str, level: u8, heavy: bool) {
         if self.sound_fully_suppressed(level) {
             return;
@@ -718,15 +762,65 @@ impl AppState {
         let bypass = self.settings.lock().unwrap().dnd_important_bypass;
         let light = (self.meeting_active() || self.in_quiet_window())
             && !important_bypass_passes(bypass, level);
+        let tone = self.settings.lock().unwrap().beep_tone;
         if heavy {
             let _ = self.audio.send(AudioJob::Sound {
-                level: if light { 1 } else { 3 },
+                level: if light {
+                    1
+                } else {
+                    tone_adjusted_level(3, tone)
+                },
                 file: None,
                 volume: None,
             });
         } else {
             let _ = self.audio.send(self.alert_sound_job(agent, level, light));
         }
+    }
+
+    /// 重呼时刻的补念语音（第 5 波 realert-repeat-voice）：只念话、不放提示音
+    /// （提示音由重呼自己的任务放）。判断链与 play_alert 的语音支路同口径，
+    /// 每次补念都重新复核：静音/一键暂停、免打扰时段（带重要例外）、全屏感知
+    /// （带重要例外）、会议模式、离席感知、语音总开关；夜间轻声时段语音音量
+    /// 照旧减半。文案按说话时刻的当前设置重新组装——重呼等待期间设置可能
+    /// 已换档。重呼只挂重要提醒（级别 ≥2），与「仅重要」的语音范围档天然兼容。
+    fn play_realert_voice(&self, reminder: &Reminder) {
+        let level = reminder.level;
+        if self.sound_fully_suppressed(level) {
+            return;
+        }
+        if self.meeting_active() {
+            return;
+        }
+        if self.presence_voice_suppressed() {
+            return;
+        }
+        let speech = self.build_speech(reminder);
+        let quiet = self.in_quiet_window()
+            && !important_bypass_passes(
+                self.settings.lock().unwrap().dnd_important_bypass,
+                level,
+            );
+        let (voice_on, volume, voice_id, rate, interrupt) = {
+            let s = self.settings.lock().unwrap();
+            let volume = if quiet {
+                s.voice_volume / 2
+            } else {
+                s.voice_volume
+            };
+            let interrupt = s.voice_queue_mode == VoiceQueueMode::InterruptLatest;
+            (s.voice, volume, s.voice_id.clone(), s.voice_rate, interrupt)
+        };
+        if !voice_on {
+            return;
+        }
+        let _ = self.audio.send(AudioJob::Speak {
+            text: speech,
+            volume,
+            voice: voice_id,
+            rate,
+            interrupt,
+        });
     }
 
     /// 无人回应重呼是否该停，只认两个信号：
@@ -765,7 +859,9 @@ impl AppState {
     /// 给一条已弹出的重要提醒挂上无人回应重呼：按设置的「节奏」档执行
     /// （本次任务 3）——每轮先隔首呼延时重放原提示音，再在本轮末尾换成最重的
     /// 错误档警告音；跑满档位轮数即停止（标准档约 6 分钟、执着档约 7 分半），
-    /// 卡片继续挂着。取消信号不变：点了「知道了」或该会话有新动态。
+    /// 卡片继续挂着。「补念内容」档（第 5 波 realert-repeat-voice）开着时，
+    /// 对应时刻顺带再念一遍内容（判断链见 play_realert_voice）。取消信号
+    /// 不变：点了「知道了」或该会话有新动态。
     fn spawn_realert(&self, reminder: &Reminder) {
         let Some(state) = self.self_ref.get().and_then(|w| w.upgrade()) else {
             return;
@@ -782,6 +878,11 @@ impl AppState {
         let id = reminder.id.clone();
         let agent = reminder.agent.clone();
         let level = reminder.level;
+        // 补念档在发起时读取；语音文案按每一轮说话时刻的当前设置现场组装。
+        let voice_mode = self.settings.lock().unwrap().realert_voice;
+        // 整条提醒的快照：补念的文案要用到标题、项目、详情等，等待期间提醒
+        // 可能已被确认、内存里的 current/pending 已清空，快照保证文案拿得到。
+        let snapshot = reminder.clone();
         let (first_delay, round_secs, rounds) =
             realert_pace_params(self.settings.lock().unwrap().realert_pace);
         tauri::async_runtime::spawn(async move {
@@ -791,11 +892,17 @@ impl AppState {
                     return;
                 }
                 state.play_realert_sound(&agent, level, false);
+                if realert_round_speaks(voice_mode, false) {
+                    state.play_realert_voice(&snapshot);
+                }
                 tokio::time::sleep(round_secs - first_delay).await;
                 if state.realert_finished(&id, &key, seq) {
                     return;
                 }
                 state.play_realert_sound(&agent, level, true);
+                if realert_round_speaks(voice_mode, true) {
+                    state.play_realert_voice(&snapshot);
+                }
             }
         });
     }
@@ -804,14 +911,16 @@ impl AppState {
     /// `path` 用于试听刚选好、还没落盘的文件；不传就按当前设置放。
     /// 音量跟随当前设置（2.4）；放不出自定义音时退回的系统提示音不带音量。
     pub fn preview_sound(&self, path: Option<String>) {
-        let (chosen, volume) = {
+        let (chosen, volume, tone) = {
             let s = self.settings.lock().unwrap();
-            (s.sound_file.clone(), s.sound_volume_value())
+            (s.sound_file.clone(), s.sound_volume_value(), s.beep_tone)
         };
         let file = custom_path(path.or(chosen));
         let volume = file.as_ref().map(|_| volume).flatten();
+        // 试听按当前音色档放系统默认音（第 5 波 system-beep-tone）：听到什么
+        // 就是提醒时会响的什么；自定义音频自带音色，级别不影响它。
         let _ = self.audio.send(AudioJob::Sound {
-            level: 1,
+            level: tone_adjusted_level(1, tone),
             file,
             volume,
         });
@@ -2340,6 +2449,30 @@ fn realert_pace_params(pace: RealertPace) -> (Duration, Duration, u32) {
     }
 }
 
+/// 系统默认提示音的音色档换算（第 5 波 system-beep-tone 的纯逻辑）：按轻重
+/// 区分（默认）原样放行；全部柔和统一压成最轻的星号音（级别 1）；全部清脆
+/// 统一换成感叹号音（级别 2）。换算发生在任务下发前：系统音的轻重由级别
+/// 决定，换级别即换音色；重呼升级写死的级别 3 同样按档换算。轻声/会议的
+/// 强制轻音在调用侧先行短路，优先于音色档。
+fn tone_adjusted_level(level: u8, tone: BeepTone) -> u8 {
+    match tone {
+        BeepTone::ByLevel => level,
+        BeepTone::AllSoft => 1,
+        BeepTone::AllCrisp => 2,
+    }
+}
+
+/// 重呼的某一时刻该不该补念语音（第 5 波 realert-repeat-voice 的纯逻辑）：
+/// 「仅重放提示音」从不念（默认，与现状一致）；「升级提醒时再念一遍」只在
+/// 换成重警报音的升级时刻念；「每次重呼都再念一遍」两个时刻都念。
+fn realert_round_speaks(mode: RealertVoice, heavy: bool) -> bool {
+    match mode {
+        RealertVoice::SoundOnly => false,
+        RealertVoice::OnEscalation => heavy,
+        RealertVoice::EveryRound => true,
+    }
+}
+
 /// 会议模式时长档（本次任务 5）的纯逻辑校验：只认 30/60/180 分钟，
 /// 旁路送来的界外值回到默认 1 小时（现状行为）。
 fn clamp_meeting_mins(mins: u64) -> u64 {
@@ -2403,7 +2536,7 @@ fn prompt_arrived(prev: Option<&str>, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::CardClickAction;
+    use crate::settings::{CardClickAction, SoundVoiceGap};
     use serde_json::json;
 
     fn state() -> (Arc<AppState>, mpsc::Receiver<AudioJob>) {
@@ -5500,5 +5633,298 @@ mod tests {
             audio_rx.try_recv().unwrap(),
             AudioJob::Sound { level: 2, .. }
         ), "顶上屏的待确认照常出声");
+    }
+
+    // ---------------- 第 5 波四项：停顿间隔 / 重呼补念 / 音色档 / 快捷静音时长 ----------------
+
+    /// 停顿间隔（第 5 波 sound-voice-gap）：选了停顿档时，提示音立即入队、
+    /// 语音等满间隔才入队，中间不插队其他任务。默认档（不停顿）与改动前
+    /// 逐字一致——由既有用例守住，这里不重复。
+    #[test]
+    fn sound_voice_gap_delays_only_the_speak_job() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().sound_voice_gap = SoundVoiceGap::OneSecond;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-gap", "title_hint": "停顿间隔验收"
+            }),
+            EventOrigin::Live,
+        );
+        // 提示音立即入队。
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound {
+                level: 2,
+                file: None,
+                volume: None
+            }
+        ));
+        // 停顿期内语音不应已经排队。
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "停顿期内语音不应已经排队"
+        );
+        // 等满间隔后语音到达（留足余量，轮询到点为止）。
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut speak_seen = false;
+        while Instant::now() < deadline {
+            match audio_rx.try_recv() {
+                Ok(AudioJob::Speak { .. }) => {
+                    speak_seen = true;
+                    break;
+                }
+                Ok(job) => panic!("停顿期内不该有其他音频任务，却收到 {job:?}"),
+                Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(50)),
+                Err(err) => panic!("音频通道异常断开：{err:?}"),
+            }
+        }
+        assert!(speak_seen, "等满停顿间隔后语音应入队");
+    }
+
+    /// 没发提示音（提示音开关关着）时不插停顿：语音照旧立即入队——停顿只插
+    /// 在「紧随同一条提醒的提示音与语音之间」。
+    #[test]
+    fn sound_voice_gap_skipped_when_sound_is_off() {
+        let (st, audio_rx) = state();
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.sound_voice_gap = SoundVoiceGap::OneAndHalfSeconds;
+            s.sound = false;
+        }
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-gap-nosound", "title_hint": "无提示音不停顿验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }),
+            "没发提示音时语音应立即入队"
+        );
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    /// 音色档换算（纯逻辑）：按轻重区分原样放行（现状）；全部柔和统一星号
+    /// 轻音；全部清脆统一感叹号音——含重呼升级写死的级别 3。
+    #[test]
+    fn tone_adjusted_level_follows_setting() {
+        assert_eq!(tone_adjusted_level(1, BeepTone::ByLevel), 1);
+        assert_eq!(tone_adjusted_level(2, BeepTone::ByLevel), 2);
+        assert_eq!(tone_adjusted_level(3, BeepTone::ByLevel), 3, "按轻重区分＝现状");
+        for level in [1u8, 2, 3] {
+            assert_eq!(
+                tone_adjusted_level(level, BeepTone::AllSoft),
+                1,
+                "全部柔和统一星号轻音"
+            );
+            assert_eq!(
+                tone_adjusted_level(level, BeepTone::AllCrisp),
+                2,
+                "全部清脆统一感叹号音"
+            );
+        }
+    }
+
+    /// 音色档对入账提示音生效：待确认默认感叹号音，全部柔和后换最轻星号音；
+    /// 出错档在清脆档下也不再是最重的错误档音。
+    #[test]
+    fn beep_tone_respects_setting_on_alert_sound() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().beep_tone = BeepTone::AllSoft;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-tone", "title_hint": "音色柔和验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 1, .. }),
+            "全部柔和：待确认也用星号轻音"
+        );
+        let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
+        st.ack_all("test:clear-tone");
+
+        st.settings.lock().unwrap().beep_tone = BeepTone::AllCrisp;
+        st.settings.lock().unwrap().notify_errors = true;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "error",
+                "session_id": "s-tone2", "title_hint": "音色清脆验收"
+            }),
+            EventOrigin::Live,
+        );
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 2, .. }),
+            "全部清脆：出错也用感叹号音，不再是最重的错误档音"
+        );
+    }
+
+    /// 音色档对重呼升级的强制重警报音同样生效（写死的级别 3 按档换算）；
+    /// 夜间轻声时段的强制轻音仍优先于「全部清脆」。
+    #[test]
+    fn beep_tone_applies_to_realert_heavy_and_yields_to_quiet() {
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().beep_tone = BeepTone::AllSoft;
+        st.play_realert_sound("workbuddy", 2, true);
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 1, .. }),
+            "全部柔和：重呼升级也不用重警报音"
+        );
+
+        // 夜间轻声时段：强制最轻音优先于音色档。
+        let (start, end) = window_covering_now();
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.beep_tone = BeepTone::AllCrisp;
+            s.quiet_enabled = true;
+            s.quiet_start_min = start;
+            s.quiet_end_min = end;
+        }
+        st.play_realert_sound("workbuddy", 2, true);
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 1, .. }),
+            "轻声时段强制轻音优先于全部清脆"
+        );
+    }
+
+    /// 重呼补念档的纯逻辑：默认档从不补念（与现状一致）；升级档只在升级时刻
+    /// 念；每次都念档两个时刻都念。
+    #[test]
+    fn realert_round_speaks_follows_setting() {
+        assert!(!realert_round_speaks(RealertVoice::SoundOnly, false));
+        assert!(
+            !realert_round_speaks(RealertVoice::SoundOnly, true),
+            "默认档与现状一致：从不补念"
+        );
+        assert!(!realert_round_speaks(RealertVoice::OnEscalation, false));
+        assert!(
+            realert_round_speaks(RealertVoice::OnEscalation, true),
+            "升级时刻补念"
+        );
+        assert!(realert_round_speaks(RealertVoice::EveryRound, false));
+        assert!(realert_round_speaks(RealertVoice::EveryRound, true));
+    }
+
+    /// 补念语音照常走判断链：静音、免打扰时段、会议模式、语音总开关任一生效
+    /// 都不念；时段外照常念、文案按当前播报格式现场组装；夜间轻声时段念但
+    /// 音量减半。
+    #[test]
+    fn realert_voice_respects_suppression_chain() {
+        let (st, audio_rx) = state();
+        let reminder = Reminder {
+            id: "rv-1".into(),
+            agent: "workbuddy".into(),
+            agent_name: "WorkBuddy".into(),
+            event: "needs_input".into(),
+            event_label: event_label("needs_input").to_string(),
+            level: 2,
+            title: "补念验收".into(),
+            project: "proj-a".into(),
+            session_id: "s-rv".into(),
+            session_short: "rv01".into(),
+            cwd: r"E:\proj-a".into(),
+            handoff: String::new(),
+            message: "需要确认的内容".into(),
+            occurred_at: util::now_iso(),
+            duplicates: 1,
+            transient: false,
+        };
+
+        // 静音中不补念。
+        *st.mute_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+        st.play_realert_voice(&reminder);
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "静音中不补念"
+        );
+        *st.mute_until.lock().unwrap() = None;
+
+        // 语音总开关关着不补念。
+        st.settings.lock().unwrap().voice = false;
+        st.play_realert_voice(&reminder);
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "语音开关关着不补念"
+        );
+        st.settings.lock().unwrap().voice = true;
+
+        // 会议模式不出语音。
+        *st.meeting_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(600));
+        st.play_realert_voice(&reminder);
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "会议模式不补念"
+        );
+        *st.meeting_until.lock().unwrap() = None;
+
+        // 免打扰时段（无重要例外）不补念。
+        let (start, end) = window_covering_now();
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.dnd_enabled = true;
+            s.dnd_start_min = start;
+            s.dnd_end_min = end;
+        }
+        st.play_realert_voice(&reminder);
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "免打扰时段不补念"
+        );
+
+        // 时段外照常补念：文案按当前播报格式（默认标准档）现场组装。
+        st.settings.lock().unwrap().dnd_enabled = false;
+        st.play_realert_voice(&reminder);
+        let AudioJob::Speak { text, volume, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("应补念语音");
+        };
+        assert!(text.contains("WorkBuddy 需要你确认"), "{text}");
+        assert_eq!(volume, 80, "非轻声时段按设置音量全量念");
+
+        // 夜间轻声时段：补念但音量减半（80 → 40）。
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.quiet_enabled = true;
+            s.quiet_start_min = start;
+            s.quiet_end_min = end;
+        }
+        st.play_realert_voice(&reminder);
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { volume: 40, .. }),
+            "轻声时段补念音量减半"
+        );
+    }
+
+    /// 快捷静音时长档（第 5 波 quick-mute-duration）：无参切换按设置档静音，
+    /// 默认 30 分钟与现状一致；换档后下一次切换按新档执行。剩余秒数允许
+    /// 刚过整秒刻度的 1 秒计时误差。
+    #[test]
+    fn toggle_mute_uses_quick_mute_setting() {
+        let (st, _audio_rx) = state();
+        // 默认 30 分钟（现状）。
+        assert!(st.toggle_mute());
+        let secs = st.mute_remaining_secs().expect("切换后应处于限时静音中");
+        assert!((1799..=1800).contains(&secs), "默认档应约 30 分钟，实际 {secs}");
+        // 再按一次取消。
+        assert!(!st.toggle_mute());
+        assert_eq!(st.mute_remaining_secs(), None);
+
+        // 换 15 分钟档。
+        st.settings.lock().unwrap().quick_mute_mins = 15;
+        assert!(st.toggle_mute());
+        let secs = st.mute_remaining_secs().expect("15 分钟档应静音中");
+        assert!((899..=900).contains(&secs), "15 分钟档应约 15 分钟，实际 {secs}");
+        assert!(!st.toggle_mute());
+
+        // 换 2 小时档。
+        st.settings.lock().unwrap().quick_mute_mins = 120;
+        assert!(st.toggle_mute());
+        let secs = st.mute_remaining_secs().expect("2 小时档应静音中");
+        assert!((7199..=7200).contains(&secs), "2 小时档应约 120 分钟，实际 {secs}");
     }
 }

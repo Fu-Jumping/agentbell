@@ -1330,6 +1330,14 @@ impl AppState {
         crate::history::entries_from(&path)
     }
 
+    /// 全量历史条目（第 8 波 history-export 导出用）：与回看同一份重定向
+    /// 路径（测试可指进临时目录），但不受回看 200 条上限约束，按文件写入序
+    /// （旧→新）返回。
+    pub fn history_all_entries(&self) -> Vec<Reminder> {
+        let path = self.history_file.lock().unwrap().clone();
+        crate::history::all_entries(&path)
+    }
+
     /// 设置页「清空历史记录」（第 4 波）：安全清空留底文件内容，返回清掉的
     /// 条数。只动留底文件：设置、内存里的待处理列表、诊断流水账一概不动；
     /// 「保留提醒历史」开关开着与否也不影响——用户显式点了就是要清。

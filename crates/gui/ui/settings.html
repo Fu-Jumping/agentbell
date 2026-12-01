@@ -754,7 +754,11 @@
       <button type="button" class="ghost mini" id="openDataFolder">打开数据文件夹</button>
       <button type="button" class="ghost mini" id="clearHistory">清空历史记录</button>
     </div>
-    <p class="hint">数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</p>
+    <div class="row">
+      <button type="button" class="ghost mini" id="exportHistoryCsv">导出 CSV</button>
+      <button type="button" class="ghost mini" id="exportHistoryJson">导出 JSON</button>
+    </div>
+    <p class="hint">导出保存全部留底（不止回看窗口里的最新 200 条）：CSV 可用表格软件直接双击打开、中文不乱码，JSON 是逐行留底的原始格式。数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</p>
   </section>
 
   <section>
@@ -816,6 +820,15 @@
       </div>
     </div>
     <p class="hint">启动补发＝程序重新打开后把积压的提醒补弹出来。通报保留只对普通通报生效，待确认与出错积多久都补发。</p>
+  </section>
+
+  <section>
+    <h2>备份</h2>
+    <div class="row">
+      <button type="button" class="ghost mini" id="exportSettings">导出设置</button>
+      <button type="button" class="ghost mini" id="importSettings">导入设置</button>
+    </div>
+    <p class="hint">导出把当前全部配置存成 JSON 文件，换电脑或重装前留底；导入先检查文件再立即生效：开机自动启动保持本机现状不变，别的电脑才有的自定义提示音与朗读人声自动回到系统默认，检查不过原设置原样不动。</p>
   </section>
 
   <footer>
@@ -2065,6 +2078,54 @@
           .catch((err) => setSaveHint("清空历史失败：" + err, true));
       }
     );
+  });
+
+  // ---- 备份与历史导出（第 8 波） ----
+
+  // 系统文件框是模态的：进行中挡住其余导出/导入按钮，避免叠出两个框。
+  // 各命令统一约定：返回路径＝保存成功（提示去向），返回 null＝用户取消
+  // （原样静默），报错＝明确标红且当前设置不动。
+  let dialogBusy = false;
+  function runDialog(doneText, task) {
+    if (dialogBusy) return;
+    dialogBusy = true;
+    setSaveHint("正在打开文件框…");
+    task()
+      .then((path) => setSaveHint(path ? doneText + path : ""))
+      .catch((err) => setSaveHint("操作失败：" + err, true))
+      .then(() => { dialogBusy = false; });
+  }
+
+  document.getElementById("exportSettings").addEventListener("click", () => {
+    runDialog("已导出设置到 ", () => invoke("export_settings"));
+  });
+  document.getElementById("exportHistoryCsv").addEventListener("click", () => {
+    runDialog("已导出历史记录到 ", () => invoke("export_history_csv"));
+  });
+  document.getElementById("exportHistoryJson").addEventListener("click", () => {
+    runDialog("已导出历史记录到 ", () => invoke("export_history_json"));
+  });
+
+  // 导入设置：后台先校验文件，不合格明确报错且当前设置原样不动；合格则
+  // 立即生效并返回新设置，这里拿它整页重画（快捷键可能随导入变化，重查注册状态）。
+  document.getElementById("importSettings").addEventListener("click", () => {
+    if (dialogBusy) return;
+    dialogBusy = true;
+    setSaveHint("正在打开文件框…");
+    invoke("import_settings")
+      .then((value) => {
+        if (!value) {
+          setSaveHint("");
+          return;
+        }
+        settings = value;
+        render();
+        fitWindow();
+        refreshHotkeyStatus();
+        setSaveHint("已导入设置并生效");
+      })
+      .catch((err) => setSaveHint("导入失败：" + err, true))
+      .then(() => { dialogBusy = false; });
   });
 
   // ---- 危险动作的二次确认（清空历史 / 恢复默认共用） ----

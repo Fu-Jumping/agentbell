@@ -82,6 +82,19 @@ pub fn entries_from(path: &Path) -> Vec<Reminder> {
     items
 }
 
+/// 读出全量历史条目（第 8 波 history-export 导出留档用）：不受回看窗口
+/// [`HISTORY_VIEW_MAX`] 的 200 条上限约束，文件里能解析的条目全部返回，
+/// 按文件写入序（旧→新）排列；坏行跳过，文件不存在返回空列表。
+pub fn all_entries(path: &Path) -> Vec<Reminder> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
 /// 按 id 找回一条历史记录（历史回看里点击条目回到对应对话时用）。
 pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -140,6 +153,81 @@ where
         }
     }
     (kept, removed)
+}
+
+/// 把单个字段写进表格 CSV 前的转义（第 8 波 history-export，纯逻辑）：
+/// 1. 防公式误解析：以 = + - @ 或制表符/回车开头的字段会被表格软件当成
+///    公式执行（=cmd() 这类内容有实际风险），前置单引号让它按纯文本展示；
+/// 2. 含逗号、引号或换行的字段整体用引号包裹，字段内部的引号翻倍，
+///    保证一列就是一列、不会被内容里的逗号拆散。
+pub(crate) fn csv_field(raw: &str) -> String {
+    let mut value = raw.to_string();
+    if let Some(first) = value.chars().next() {
+        if matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r') {
+            value.insert(0, '\'');
+        }
+    }
+    if value.contains([',', '"', '\n', '\r']) {
+        value = format!("\"{}\"", value.replace('"', "\"\""));
+    }
+    value
+}
+
+/// 留底发生时间的表格显示形态：RFC3339 原始写法转成本地「年-月-日 时:分:秒」，
+/// 解析不了的原样保留（坏时间不弄丢记录）。
+fn occurred_display(at: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(at) {
+        Ok(time) => time
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        Err(_) => at.to_string(),
+    }
+}
+
+/// 把全量留底整理成表格 CSV 内容（第 8 波 history-export）：首行表头，
+/// 每条留底一行、按传入顺序（all_entries 给出的是旧→新）；文件以 UTF-8 的
+/// BOM 标记开头，Excel 直接双击打开中文不乱码。逐行换行结尾统一。
+pub fn history_csv(entries: &[Reminder]) -> String {
+    const HEADERS: [&str; 8] = [
+        "发生时间", "助手", "类型", "标题", "项目", "说明", "重复次数", "工作目录",
+    ];
+    let mut out = String::from("\u{feff}");
+    out.push_str(
+        &HEADERS
+            .iter()
+            .map(|h| csv_field(h))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    out.push('\n');
+    for entry in entries {
+        let cells = [
+            occurred_display(&entry.occurred_at),
+            entry.agent_name.clone(),
+            entry.event_label.clone(),
+            entry.title.clone(),
+            entry.project.clone(),
+            entry.message.clone(),
+            entry.duplicates.to_string(),
+            entry.cwd.clone(),
+        ];
+        out.push_str(
+            &cells
+                .iter()
+                .map(|c| csv_field(c))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push('\n');
+    }
+    out
+}
+
+/// 把全量留底整理成 JSON 数组（第 8 波 history-export）：逐行留底的原始
+/// 记录原样进数组，方便搬去别的工具或与导出文件比对。
+pub fn history_json(entries: &[Reminder]) -> String {
+    serde_json::to_string_pretty(entries).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// 历史留底里出现过的助手标识（3.4 专属提示音 / 2.7 按助手开关的
@@ -491,5 +579,155 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         let _ = std::fs::remove_dir_all(missing.parent().unwrap());
+    }
+
+    // ---------------- 导出历史记录（第 8 波 history-export） ----------------
+
+    /// all_entries 全量读取：超过回看窗口 200 条上限的旧条目也全部返回，
+    /// 按文件写入序（旧→新）排列；坏行跳过；文件不存在返回空列表。
+    #[test]
+    fn all_entries_returns_full_history_in_file_order() {
+        let path = temp_file("all");
+        // 追加 2 条「新」记录，再补 HISTORY_VIEW_MAX 条更早写入的旧记录：
+        // 总量超过回看上限，全量读取必须一条不少。
+        append_to(&path, &reminder("new-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
+        append_to(&path, &reminder("new-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        for i in 0..HISTORY_VIEW_MAX {
+            append_to(&path, &reminder(&format!("old-{i}"), "workbuddy", "2026-11-28T09:00:00+08:00"));
+        }
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let _ = writeln!(file, "{{broken half line");
+        }
+
+        let entries = all_entries(&path);
+        assert_eq!(
+            entries.len(),
+            HISTORY_VIEW_MAX + 2,
+            "全量导出不受回看 200 条上限约束，坏行跳过"
+        );
+        assert_eq!(entries[0].id, "new-1", "按文件写入序（旧→新）返回");
+        assert_eq!(entries[1].id, "new-2");
+        assert_eq!(entries.last().unwrap().id, format!("old-{}", HISTORY_VIEW_MAX - 1));
+
+        // 回看窗口照旧只取最新 200 条：两条导出口径互不干扰。
+        assert_eq!(entries_from(&path).len(), HISTORY_VIEW_MAX);
+
+        std::fs::remove_file(&path).ok();
+        assert!(all_entries(&path).is_empty(), "文件不存在返回空列表");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// csv_field 转义：普通字段原样；= + - @ 与制表符开头前置单引号防公式
+    /// 误解析；含逗号/引号/换行整体包裹、内部引号翻倍；两类叠加时先防公式
+    /// 再包裹，两层都要生效。
+    #[test]
+    fn csv_field_escapes_and_neutralizes_formulas() {
+        assert_eq!(csv_field("普通说明"), "普通说明");
+        assert_eq!(csv_field(""), "");
+        // 公式前缀字符：前置单引号，表格软件按文本展示不再执行。制表符与
+        // 回车还会让字段被整体包裹，此时单引号紧跟开引号之后——两种形态
+        // 都必须能查出「单引号 + 原前缀字符」。
+        for prefix in ['=', '+', '-', '@', '\t', '\r'] {
+            let raw = format!("{prefix}cmd 字段");
+            let escaped = csv_field(&raw);
+            let bare = escaped.trim_start_matches('"');
+            assert!(
+                bare.starts_with('\''),
+                "{prefix} 开头应前置单引号，实际 {escaped}"
+            );
+            assert!(bare.contains(&raw), "原内容不丢失，实际 {escaped}");
+        }
+        // 防公式前缀在首字符之外不生效：中间的等号无需处理。
+        assert_eq!(csv_field("a=b"), "a=b");
+        // 含逗号：整体包裹。
+        assert_eq!(csv_field("说明,带逗号"), "\"说明,带逗号\"");
+        // 含引号：包裹 + 内部引号翻倍。
+        assert_eq!(csv_field("他说\"你好\""), "\"他说\"\"你好\"\"\"");
+        // 含换行：包裹，一行不会裂成多行。
+        assert_eq!(csv_field("第一行\n第二行"), "\"第一行\n第二行\"");
+        // 两类叠加：公式前缀与逗号同时出现，先加引号前缀再整体包裹。
+        assert_eq!(csv_field("=1+1,危险"), "\"'=1+1,危险\"");
+    }
+
+    /// history_csv 端到端：UTF-8 BOM 开头（Excel 双击打开中文不乱码）、
+    /// 表头齐全、每条留底一行、发生时间转本地时分秒、坏时间原样保留。
+    #[test]
+    fn history_csv_starts_with_bom_and_lists_entries() {
+        let entries = vec![
+            reminder("e-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+            {
+                let mut r = reminder("e-2", "zcode", "不是时间");
+                r.message = "=危险公式, 带逗号".into();
+                r.duplicates = 3;
+                r
+            },
+        ];
+        let csv = history_csv(&entries);
+
+        // BOM 标记在文件最前，紧跟表头。
+        assert!(csv.starts_with('\u{feff}'), "CSV 应以 UTF-8 BOM 开头");
+        let lines: Vec<&str> = csv.trim_start_matches('\u{feff}').lines().collect();
+        assert_eq!(lines.len(), 3, "表头 + 每条留底一行");
+        assert_eq!(
+            lines[0],
+            "发生时间,助手,类型,标题,项目,说明,重复次数,工作目录"
+        );
+        assert!(
+            lines[1].contains(",WorkBuddy,待处理,留底验收,测试项目,"),
+            "助手用展示名、类型与标题按列排开，实际 {}",
+            lines[1]
+        );
+        // 防公式与包裹转义在导出行里生效。
+        assert!(
+            lines[2].contains("\"'=危险公式, 带逗号\",3"),
+            "公式前缀要被中和、逗号不能拆列，实际 {}",
+            lines[2]
+        );
+
+        // 空历史也能生成（只有 BOM + 表头），交给命令层决定要不要拦下。
+        let empty = history_csv(&[]);
+        let lines: Vec<&str> = empty.trim_start_matches('\u{feff}').lines().collect();
+        assert_eq!(lines.len(), 1);
+    }
+
+    /// 发生时间的显示转换：RFC3339 转「年-月-日 时:分:秒」（与本地时区同一
+    /// 口径，避免检查绑死某台机器的时区）；解析不了的原样保留不弄丢记录。
+    #[test]
+    fn occurred_display_formats_to_local_or_keeps_raw() {
+        let t = chrono::DateTime::parse_from_rfc3339("2026-11-28T10:00:00+08:00").unwrap();
+        assert_eq!(
+            occurred_display("2026-11-28T10:00:00+08:00"),
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        );
+        assert_eq!(occurred_display("不是时间"), "不是时间");
+        assert_eq!(occurred_display(""), "");
+    }
+
+    /// history_json：原始记录原样进数组，解析回来字段逐项一致。
+    #[test]
+    fn history_json_roundtrips_reminders() {
+        let entries = vec![
+            reminder("j-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+            {
+                let mut r = reminder("j-2", "zcode", "2026-11-28T11:00:00+08:00");
+                r.message = "说明文本".into();
+                r.duplicates = 2;
+                r
+            },
+        ];
+        let raw = history_json(&entries);
+        let parsed: Vec<Reminder> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "j-1");
+        assert_eq!(parsed[0].occurred_at, "2026-11-28T10:00:00+08:00");
+        assert_eq!(parsed[1].message, "说明文本");
+        assert_eq!(parsed[1].duplicates, 2);
+
+        assert_eq!(history_json(&[]), "[]");
     }
 }

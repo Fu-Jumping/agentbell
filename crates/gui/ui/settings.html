@@ -280,6 +280,21 @@
     </div>
     <p class="hint">作用于卡片、细横条、遮罩与悬浮胶囊的自绘配色，换档即时生效、不用重启；跟随系统交给 Windows 的深浅色设置，读不了时如实退回固定深色。边缘光晕本身是级别色光带，不受主题影响。</p>
     <div class="row">
+      <span>弹窗大小与字号</span>
+      <div class="seg" id="densitySeg" role="radiogroup" aria-label="弹窗大小与字号">
+        <button type="button" role="radio" data-v="compact">紧凑</button>
+        <button type="button" role="radio" data-v="standard">标准</button>
+        <button type="button" role="radio" data-v="large">大字</button>
+      </div>
+    </div>
+    <p class="hint">紧凑＝卡片更窄更矮、正文最多 2 行，小屏省桌面空间；标准＝默认，与原来一致；大字＝字号与按钮放大，高分屏或离屏幕较远时更易读。作用于弹出的卡片、细横条与待处理列表，换档即时生效：挂着的卡片当场重排。</p>
+    <label class="toggle">
+      <input type="checkbox" id="privacyHideDetails" />
+      <span class="switch"></span>
+      <span>防窥模式（隐藏详情与项目名）</span>
+    </label>
+    <p class="hint">开着时弹出的卡片、待处理列表、全屏确认卡与 Windows 系统通知只显示助手名、提醒类型与对话标题，正文详情与项目名不再展示——投屏开会或有人围观时也不泄密；历史留底不受影响，事后回看仍是完整内容，托盘「显示最后一条」也照常看全。默认关。</p>
+    <div class="row">
       <span>点击卡片</span>
       <div class="seg" id="cardClickSeg" role="radiogroup" aria-label="点击卡片标题或正文空白处的动作">
         <button type="button" role="radio" data-v="session">打开对话</button>
@@ -1194,6 +1209,7 @@
     document.getElementById("maskEnabled").checked = settings.mask_enabled;
     document.getElementById("autoDetectTerminal").checked = settings.auto_detect_terminal;
     document.getElementById("ackDoubleClick").checked = settings.ack_double_click;
+    document.getElementById("privacyHideDetails").checked = settings.privacy_hide_details;
     document.getElementById("historyKeep").checked = settings.history_keep;
     document.getElementById("sound").checked = settings.sound;
     document.getElementById("voice").checked = settings.voice;
@@ -1230,6 +1246,7 @@
     paintSeg(document.getElementById("barLingerSeg"), settings.bar_linger_secs);
     paintSeg(document.getElementById("capsulePosSeg"), settings.capsule_position);
     paintSeg(document.getElementById("uiThemeSeg"), settings.ui_theme);
+    paintSeg(document.getElementById("densitySeg"), settings.card_density);
     paintSeg(document.getElementById("cardClickSeg"), settings.card_click_action);
     paintSeg(document.getElementById("ackScopeSeg"), settings.ack_scope);
     paintSeg(document.getElementById("suppressedSeg"), settings.suppressed_alert);
@@ -1480,6 +1497,12 @@
     settings.ack_double_click = e.target.checked;
     save();
   });
+  // 防窥模式（第 3 波）：开关即时生效，下一次弹出的卡片、列表、遮罩与系统
+  // 通知按新行为展示；历史留底与回看不受影响。
+  document.getElementById("privacyHideDetails").addEventListener("change", (e) => {
+    settings.privacy_hide_details = e.target.checked;
+    save();
+  });
   // 保留提醒历史（本次任务 1）：开关即时生效，关掉后不再新增留底、保留天数行变灰。
   document.getElementById("historyKeep").addEventListener("change", (e) => {
     settings.history_keep = e.target.checked;
@@ -1658,6 +1681,11 @@
   bindSeg(document.getElementById("uiThemeSeg"), {
     current: () => settings.ui_theme,
     set: (v) => { settings.ui_theme = v; }
+  });
+  // 弹窗大小与字号（第 3 波）：换档即时推给卡片页面，挂着的卡片当场重排（后台联动）。
+  bindSeg(document.getElementById("densitySeg"), {
+    current: () => settings.card_density,
+    set: (v) => { settings.card_density = v; }
   });
   // 点击卡片（本次任务 1）：点标题或正文区域执行的动作，下一次点击生效。
   bindSeg(document.getElementById("cardClickSeg"), {

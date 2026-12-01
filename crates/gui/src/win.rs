@@ -6,10 +6,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
 
-/// 轻量提示条（4.4）的逻辑尺寸：与卡片同宽，高约 44 像素的一行横条。
-const BAR_WIDTH: f64 = 380.0;
-const BAR_HEIGHT: f64 = 44.0;
-
 // ---------------- 单实例 ----------------
 
 #[cfg(windows)]
@@ -207,6 +203,71 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     Ok(())
 }
 
+// ---------------- 防窥模式（第 3 波 card-privacy-hide-details） ----------------
+
+/// 防窥模式下项目名一栏显示的占位：让人一眼看出「这里本来有项目名、被藏起来了」，
+/// 不含任何工作信息。正文详情直接清空——页面已有空格隐藏的现成处理。
+pub const PRIVACY_PROJECT_PLACEHOLDER: &str = "已隐藏";
+
+/// 防窥模式的展示脱敏（纯逻辑，测试覆盖）：开启时返回一份只把正文详情清空、
+/// 项目名换成占位的副本——助手名、提醒类型、对话标题、级别、跳转落点、重复
+/// 计数全部原样，确认、跳转、留底与语音都拿原始数据，展示层换掉的只是给人看
+/// 的那两个格子。关闭（默认）时返回与原数据逐字段一致的副本（现状行为）。
+/// 历史留底与托盘「显示最后一条」的显式查看不走这里，保持完整。
+pub fn privacy_display_copy(reminder: &Reminder, hide: bool) -> Reminder {
+    if !hide {
+        return reminder.clone();
+    }
+    let mut copy = reminder.clone();
+    copy.message = String::new();
+    copy.project = PRIVACY_PROJECT_PLACEHOLDER.to_string();
+    copy
+}
+
+/// 按当前设置给出弹窗展示（卡片、轻量条、待处理列表、全屏确认卡）用的数据副本：
+/// 防窥开着给脱敏版，关着给原样副本。托盘「显示最后一条」等显式查看绕过本函数。
+fn display_reminder(state: &AppState, reminder: &Reminder) -> Reminder {
+    let hide = state.settings.lock().unwrap().privacy_hide_details;
+    privacy_display_copy(reminder, hide)
+}
+
+// ---------------- 弹窗密度（第 3 波 card-density） ----------------
+
+/// 把当前设置的弹窗密度档推给卡片窗口：页面据此切 html[data-density] 的整组
+/// 字号与行距样式。网页窗口随启动创建并常驻，隐藏时同样收得到推送——换档
+/// 即时生效，无需重启；页面脚本还没定义处理函数（刚启动、仍在加载）时静默
+/// 跳过，随后的展示路径会再补推一次，不会永久丢档。
+pub fn apply_card_density(state: &AppState) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("card") else {
+        return;
+    };
+    let name = state.settings.lock().unwrap().card_density.page_name();
+    push_density_once(&window, name);
+    // 挂着的卡片此刻真的显示在屏幕上时，让页面按新档重排量高并回调 resize_card，
+    // 宿主据此按新宽度与高度上限重新安放；隐藏时不触发——量高回调的落窗路径
+    // 会顺带把窗口亮出来，不该在没卡的时候凭空弹一扇空窗。
+    if card_visible(&window) {
+        let _ = window.eval("window.agentbellDensityFit && window.agentbellDensityFit();");
+    }
+}
+
+/// 把密度档推给单个卡片窗口（页面侧 agentbellDensity）。
+fn push_density_once(window: &WebviewWindow, name: &str) {
+    let _ = window.eval(&format!(
+        "window.agentbellDensity && window.agentbellDensity(\"{name}\");"
+    ));
+}
+
+/// 展示路径在弹出前补推一次密度档：堵住「启动推送早于页面脚本加载完成」的
+/// 丢档窗口，与主题推送（push_current_theme）同一做法。
+pub fn push_current_density(state: &AppState, window: &WebviewWindow) {
+    let name = state.settings.lock().unwrap().card_density.page_name();
+    push_density_once(window, name);
+}
+
 pub fn show_reminder(state: &AppState, reminder: &Reminder) {
     show_reminder_in(state, reminder, false);
 }
@@ -237,12 +298,21 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
 
     // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
     push_current_theme(state, &window);
+    // 弹窗密度档（第 3 波）同理补推：页面字号与行距按它切整组样式。
+    push_current_density(state, &window);
 
     // 新卡片上屏即复位「知道了」的二次确认态（本次任务 2）：按钮文字由页面
     // 重画还原，宿主侧的武装状态一并清掉，确认窗口不从旧卡片串到新卡片。
     state.reset_ack_arm();
 
-    let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
+    // 防窥模式（第 3 波）：实时提醒的展示数据换成脱敏副本（正文与项目名隐藏）；
+    // 显式查看（force_card，托盘「显示最后一条」）保持完整——点了就是要看全。
+    let shown = if force_card {
+        reminder.clone()
+    } else {
+        display_reminder(state, reminder)
+    };
+    let payload = serde_json::to_string(&shown).unwrap_or_else(|_| "null".into());
 
     // 普通级别（已完成/普通通报）可配置成屏幕底边的轻量提示条（4.4）：
     // 一行「助手名 + 事件 + 标题」，几秒后自动滑走；待确认与出错仍走完整卡片。
@@ -250,7 +320,8 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
         let _ = window.eval(&format!(
             "window.agentbellShowBar && window.agentbellShowBar({payload});"
         ));
-        anchor_card(state, &window, BAR_WIDTH, BAR_HEIGHT, CardKind::Bar);
+        let (bar_w, bar_h) = state.settings.lock().unwrap().card_density.bar_size();
+        anchor_card(state, &window, bar_w, bar_h, CardKind::Bar);
         state.arm_bar_autohide(&reminder.id);
         return;
     }
@@ -267,7 +338,10 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
         "window.agentbellShow && window.agentbellShow({payload}, {opts});"
     ));
 
-    anchor_card(state, &window, 380.0, 178.0, CardKind::Card);
+    // 弹窗密度档（第 3 波）：卡片窗口的宽度与起步高按档联动；实际高度由页面
+    // 量好后经 resize_card 修正。标准档与改动前写死的 380×178 完全一致。
+    let (card_w, card_h) = state.settings.lock().unwrap().card_density.card_size();
+    anchor_card(state, &window, card_w, card_h, CardKind::Card);
 }
 
 /// 按展示形态摆放卡片窗口，并记住这次用的尺寸与形态（换位置时按它重新安放）：
@@ -351,7 +425,14 @@ pub fn open_settings(app: &AppHandle) {
 
 /// 打开待处理列表视图；没有待处理时收起窗口。
 pub fn show_pending_list(state: &AppState) {
-    let items = state.pending_items();
+    // 防窥模式（第 3 波）：列表行同样只展示助手名、类型与标题，正文与项目名
+    // 隐藏——列表与卡片同屏展示，只脱一半防不住旁人。清单里的原始数据不动，
+    // 行内确认与点击行查看（id 定位）都走原始数据。
+    let items: Vec<Reminder> = state
+        .pending_items()
+        .iter()
+        .map(|reminder| display_reminder(state, reminder))
+        .collect();
     // 切到列表视图：卡片按钮不可见，二次确认态一并复位（本次任务 2）。
     state.reset_ack_arm();
     let Some(app) = state.app.get() else {
@@ -364,6 +445,8 @@ pub fn show_pending_list(state: &AppState) {
         hide_card(state);
         return;
     }
+    // 弹窗密度档（第 3 波）同理补推，堵启动丢档窗口。
+    push_current_density(state, &window);
     let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
     let _ = window.eval(&format!(
         "window.agentbellShowList && window.agentbellShowList({payload});"
@@ -386,6 +469,9 @@ pub fn show_history(state: &AppState) {
     let Some(window) = app.get_webview_window("card") else {
         return;
     };
+    // 历史回看不受防窥模式影响（第 3 波）：留底完整保留，事后回看也要看全；
+    // 防窥只管弹窗时刻的旁人偷看。弹窗密度档照常补推。
+    push_current_density(state, &window);
     let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
     let _ = window.eval(&format!(
         "window.agentbellShowHistory && window.agentbellShowHistory({payload});"
@@ -421,15 +507,20 @@ pub fn hide_card(state: &AppState) {
 /// 标题＝助手名＋事件，正文＝对话标题与补充说明。第一版按不带按钮的简单通知
 /// 做（点击通知不做动作，属进阶）；无界面句柄（单元测试、启动极早期）时
 /// 静默跳过——通知只是展示形式，提醒已照常入账。
+/// 防窥模式（第 3 波）开着时正文不再拼补充说明，只留对话标题——系统通知
+/// 同样可能被旁人看到，防窥要防到底。
 pub fn send_system_notification(state: &AppState, reminder: &Reminder) {
     let Some(app) = state.app.get() else {
         return;
     };
+    let hide = state.settings.lock().unwrap().privacy_hide_details;
     let mut body = reminder.title.clone();
-    let message = reminder.message.trim();
-    if !message.is_empty() {
-        body.push('\n');
-        body.push_str(message);
+    if !hide {
+        let message = reminder.message.trim();
+        if !message.is_empty() {
+            body.push('\n');
+            body.push_str(message);
+        }
     }
     let shown = app
         .notification()
@@ -480,7 +571,10 @@ pub fn show_mask(state: &AppState, reminder: &Reminder) {
     };
     // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
     push_current_theme(state, &window);
-    let payload = serde_json::to_string(reminder).unwrap_or_else(|_| "null".into());
+    // 防窥模式（第 3 波）：全屏确认卡同样只留助手名、类型与标题，
+    // 正文详情与项目名隐藏——遮罩盖满整屏，旁边看得更清楚。
+    let shown = display_reminder(state, reminder);
+    let payload = serde_json::to_string(&shown).unwrap_or_else(|_| "null".into());
     let _ = window.eval(&format!(
         "window.agentbellMask && window.agentbellMask({payload});"
     ));
@@ -886,14 +980,21 @@ pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
 }
 
 /// 前端量好内容高度后回调：调整窗口尺寸并按设置位置重新锚定。
+/// 弹窗密度档（第 3 波）决定窗口宽度与高度上限——大字档字号大，同一内容
+/// 占高更多，上限相应放宽避免正文被裁；标准档与改动前写死的 380×460 一致。
 #[tauri::command]
 pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
     let Some(app) = state.app.get() else {
         return;
     };
     if let Some(window) = app.get_webview_window("card") {
-        let h = height.clamp(120.0, 460.0);
-        anchor_card(state.inner().as_ref(), &window, 380.0, h, CardKind::Card);
+        let (width, max_h) = {
+            let s = state.settings.lock().unwrap();
+            let (width, _) = s.card_density.card_size();
+            (width, s.card_density.card_max_height())
+        };
+        let h = height.clamp(120.0, max_h);
+        anchor_card(state.inner().as_ref(), &window, width, h, CardKind::Card);
     }
 }
 
@@ -1740,6 +1841,104 @@ mod tests {
         assert_eq!(
             workspace_open_plan("claudecode", "E:\\repo"),
             WorkspaceOpen::HandoffChain
+        );
+    }
+
+    // ---------------- 防窥模式（第 3 波 card-privacy-hide-details） ----------------
+
+    fn sample_reminder() -> Reminder {
+        Reminder {
+            id: "r1".into(),
+            agent: "zcode".into(),
+            agent_name: "ZCode".into(),
+            event: "needs_input".into(),
+            event_label: "需要确认".into(),
+            level: 2,
+            title: "修复登录页".into(),
+            project: "agentbell".into(),
+            session_id: "s-123".into(),
+            session_short: "s-12".into(),
+            cwd: r"E:\proj".into(),
+            handoff: "session".into(),
+            message: "请确认参数 --dry-run".into(),
+            occurred_at: "2026-01-01T00:00:00Z".into(),
+            duplicates: 2,
+            transient: false,
+        }
+    }
+
+    #[test]
+    fn privacy_display_copy_hides_only_message_and_project_when_on() {
+        let reminder = sample_reminder();
+        let shown = privacy_display_copy(&reminder, true);
+        // 露信息的那两个格子被换掉：正文清空、项目名换成占位。
+        assert_eq!(shown.message, "", "正文详情应清空");
+        assert_eq!(shown.project, PRIVACY_PROJECT_PLACEHOLDER, "项目名应换成占位");
+        assert_eq!(shown.message.is_empty(), true, "页面靠空正文隐藏整格");
+
+        // 其余字段全部原样：标题、助手、类型、级别、跳转落点、重复计数都不动。
+        assert_eq!(shown.title, reminder.title);
+        assert_eq!(shown.agent_name, reminder.agent_name);
+        assert_eq!(shown.event_label, reminder.event_label);
+        assert_eq!(shown.level, reminder.level);
+        assert_eq!(shown.id, reminder.id);
+        assert_eq!(shown.handoff, reminder.handoff);
+        assert_eq!(shown.duplicates, reminder.duplicates);
+        assert_eq!(shown.session_id, reminder.session_id);
+        assert_eq!(shown.cwd, reminder.cwd);
+        assert_eq!(shown.event, reminder.event);
+        assert_eq!(shown.occurred_at, reminder.occurred_at);
+
+        // 原始数据不被改动：确认、跳转、留底、语音都还拿得到完整内容。
+        assert_eq!(reminder.message, "请确认参数 --dry-run");
+        assert_eq!(reminder.project, "agentbell");
+    }
+
+    #[test]
+    fn privacy_display_copy_off_keeps_everything_identical() {
+        let reminder = sample_reminder();
+        let shown = privacy_display_copy(&reminder, false);
+        // 关（默认）时整份副本与原数据逐字段一致——现状行为不变。
+        assert_eq!(
+            serde_json::to_string(&shown).unwrap(),
+            serde_json::to_string(&reminder).unwrap()
+        );
+    }
+
+    /// 待处理列表的批量脱敏（第 3 波）：逐条走同一套规则，条数不变；
+    /// 防窥关着时批量副本与原清单逐字段一致。
+    #[test]
+    fn privacy_display_copy_applies_per_item_in_list() {
+        let mut a = sample_reminder();
+        a.id = "a".into();
+        let mut b = sample_reminder();
+        b.id = "b".into();
+        b.message = String::new();
+        b.project = String::new();
+        let items = vec![a.clone(), b.clone()];
+
+        let shown: Vec<Reminder> = items
+            .iter()
+            .map(|reminder| privacy_display_copy(reminder, true))
+            .collect();
+        assert_eq!(shown.len(), items.len());
+        assert_eq!(shown[0].message, "", "有正文的条目也要清空");
+        assert_eq!(shown[0].project, PRIVACY_PROJECT_PLACEHOLDER);
+        assert_eq!(shown[1].message, "", "本来没正文的条目保持为空");
+        assert_eq!(
+            shown[1].project,
+            PRIVACY_PROJECT_PLACEHOLDER,
+            "空项目名同样换成占位，页面不留「本机」的假象"
+        );
+
+        let shown: Vec<Reminder> = items
+            .iter()
+            .map(|reminder| privacy_display_copy(reminder, false))
+            .collect();
+        assert_eq!(
+            serde_json::to_string(&shown).unwrap(),
+            serde_json::to_string(&items).unwrap(),
+            "防窥关着时批量副本与原清单一致"
         );
     }
 }

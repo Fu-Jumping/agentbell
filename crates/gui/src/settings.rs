@@ -460,6 +460,63 @@ pub enum SuppressedAlertBehavior {
     Replace,
 }
 
+/// 弹窗大小与字号档（第 3 波 card-density）：弹窗卡片（含轻量提示条与待处理
+/// 列表）的整体松紧与字号三档。只改展示尺寸与字号，不影响提醒内容、语音
+/// 与历史留底。三档的窗口逻辑尺寸见 [`CardDensity::card_size`] 等方法，
+/// 页面侧字号与行距按 html[data-density] 整组覆盖，标准档即改动前现状。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardDensity {
+    /// 紧凑：卡片更窄更矮、正文最多 2 行，小屏幕上省桌面空间。
+    Compact,
+    /// 标准（默认，现状行为）：宽 380、起步高 178、标题 16px、正文 12px 最多 6 行。
+    Standard,
+    /// 大字：字号与按钮整体放大，高分屏或离屏幕较远时更易读；
+    /// 窗口宽与高度上限随之放宽，防止放大后的文字被裁。
+    Large,
+}
+
+impl CardDensity {
+    /// 完整卡片窗口的逻辑尺寸（宽, 起步高）。实际高度由页面量好后经
+    /// resize_card 修正，这里只是弹出瞬间的占位基准；标准档与改动前
+    /// 写死的 380×178 完全一致。
+    pub fn card_size(self) -> (f64, f64) {
+        match self {
+            Self::Compact => (320.0, 140.0),
+            Self::Standard => (380.0, 178.0),
+            Self::Large => (460.0, 220.0),
+        }
+    }
+
+    /// 轻量提示条窗口的逻辑尺寸（宽, 高）。标准档与改动前写死的 380×44 一致。
+    pub fn bar_size(self) -> (f64, f64) {
+        match self {
+            Self::Compact => (320.0, 38.0),
+            Self::Standard => (380.0, 44.0),
+            Self::Large => (460.0, 50.0),
+        }
+    }
+
+    /// 卡片内容高度的窗口上限。大字档同一内容占高更多，上限相应放宽
+    /// 避免正文被裁；标准档与改动前写死的 460 一致。
+    pub fn card_max_height(self) -> f64 {
+        match self {
+            Self::Compact => 400.0,
+            Self::Standard => 460.0,
+            Self::Large => 560.0,
+        }
+    }
+
+    /// 推给卡片页面的档位名（页面据此切 html[data-density] 整组样式）。
+    pub fn page_name(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Large => "large",
+        }
+    }
+}
+
 /// 项目目录路径的写法归一化（第 1 波「按项目目录屏蔽」）：统一小写（Windows
 /// 路径不区分大小写）、正反斜杠统一成反斜杠、合并连续斜杠并去掉尾部斜杠、
 /// 去首尾空白。同一目录在事件载荷、历史留底与设置清单里写法各异，归一化后
@@ -725,6 +782,16 @@ pub struct Settings {
     /// 重要卡片挂着时后到新提醒的处理（第 1 波）：保留原卡且静音（默认，现状）/
     /// 保留原卡但照常出声 / 新提醒直接顶上屏。
     pub suppressed_alert: SuppressedAlertBehavior,
+    /// 弹窗大小与字号（第 3 波 card-density）：紧凑 / 标准（默认，现状）/ 大字。
+    /// 换档即时生效：挂着的卡片当场按新档重排，窗口宽度与高度上限随之联动，
+    /// 防止大字档文字被裁。
+    pub card_density: CardDensity,
+    /// 防窥模式（第 3 波 card-privacy-hide-details）：开着时弹出的卡片、待处理
+    /// 列表、全屏确认卡与 Windows 系统通知只展示助手名、提醒类型与对话标题，
+    /// 正文详情与项目名不再展示。历史留底不受影响，事后回看仍是完整内容；
+    /// 托盘「显示最后一条」这类显式查看保持完整（点了就是要看全）。
+    /// 默认关（完整显示，与现状一致）。
+    pub privacy_hide_details: bool,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -847,6 +914,10 @@ impl Default for Settings {
             muted_projects: Vec::new(),
             ack_scope: AckScope::All,
             suppressed_alert: SuppressedAlertBehavior::KeepSilent,
+            // 第 3 波两项：弹窗密度默认「标准」＝改动前写死的 380×178 现状尺寸；
+            // 防窥模式默认关＝卡片完整显示正文与项目名的现状行为。
+            card_density: CardDensity::Standard,
+            privacy_hide_details: false,
         }
     }
 }
@@ -1106,11 +1177,12 @@ impl HistoryMessageTruncate {
 }
 
 /// 设置页每次改动都会带上完整设置调用一次；立即生效，磁盘写入交给后台线程。
-/// position、card_screen、capsule_position、ui_theme 都是封闭枚举，收到即代表
-/// 取值合法，音量与各固定档再做一次范围钳制。
+/// position、card_screen、capsule_position、ui_theme、card_density 都是封闭枚举，
+/// 收到即代表取值合法，音量与各固定档再做一次范围钳制。
 /// 开机自启只在开关变化时动注册表（子进程约 10–30ms），失败就报错且不改内存与磁盘。
 /// 换了位置或落点屏幕时顺手把已经挂着的卡片挪过去；换了胶囊位置同样把胶囊
-/// 挪到新角落；换了提醒界面主题则把新档推给三个自绘页面——切换后马上能看到效果。
+/// 挪到新角落；换了提醒界面主题则把新档推给三个自绘页面；换了弹窗密度把新档
+/// 推给卡片页面——切换后马上能看到效果。
 #[tauri::command]
 pub fn save_settings(
     state: tauri::State<'_, Arc<AppState>>,
@@ -1205,6 +1277,10 @@ pub fn save_settings(
     let hotkeys_changed = next.hotkey_open_list != previous.hotkey_open_list
         || next.hotkey_toggle_pause != previous.hotkey_toggle_pause
         || next.hotkey_toggle_mute != previous.hotkey_toggle_mute;
+    // 弹窗密度（第 3 波 card-density）变化：立即推新档给卡片页面——挂着的卡片
+    // 可见时页面按新档重排量高并回调 resize_card（宿主按新宽度与高度上限重摆），
+    // 隐藏时页面记住档位，下次展示直接按新档排。
+    let density_changed = next.card_density != previous.card_density;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state.inner().as_ref());
@@ -1217,6 +1293,9 @@ pub fn save_settings(
     }
     if hotkeys_changed {
         state.inner().sync_hotkeys();
+    }
+    if density_changed {
+        crate::win::apply_card_density(state.inner().as_ref());
     }
     save_async(next);
 
@@ -2663,5 +2742,89 @@ mod tests {
         );
         assert_eq!(Settings::default().voice_speech_format, VoiceSpeechFormat::Standard);
         assert_eq!(Settings::default().voice_queue_mode, VoiceQueueMode::Sequential);
+    }
+
+    // ---------------- 第 3 波两项：防窥模式 / 弹窗密度 ----------------
+
+    /// 两项新设置的默认值全部保持现状行为：防窥模式关（卡片完整显示正文与
+    /// 项目名）、弹窗密度取「标准」（改动前写死的尺寸档）。旧版 settings.json
+    /// 缺这两个字段时同样各取默认。
+    #[test]
+    fn wave3_privacy_and_density_defaults_keep_current_behavior() {
+        let settings = Settings::default();
+        assert!(!settings.privacy_hide_details, "防窥模式默认关（现状完整显示）");
+        assert_eq!(
+            settings.card_density,
+            CardDensity::Standard,
+            "弹窗密度默认标准档（现状尺寸）"
+        );
+
+        let settings: Settings =
+            serde_json::from_str(r#"{ "position": "top_left", "sound": true, "voice": true }"#)
+                .expect("旧版设置文件应能解析");
+        assert!(!settings.privacy_hide_details);
+        assert_eq!(settings.card_density, CardDensity::Standard);
+    }
+
+    /// 两项新设置存盘读回。
+    #[test]
+    fn wave3_privacy_and_density_roundtrip() {
+        let mut settings = Settings::default();
+        settings.privacy_hide_details = true;
+        settings.card_density = CardDensity::Compact;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.privacy_hide_details);
+        assert_eq!(parsed.card_density, CardDensity::Compact);
+        assert!(
+            raw.contains("privacy_hide_details") && raw.contains("card_density"),
+            "字段名应原样写进设置文件"
+        );
+
+        let mut settings = Settings::default();
+        settings.card_density = CardDensity::Large;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let parsed: Settings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.card_density, CardDensity::Large);
+        assert_eq!(parsed.privacy_hide_details, false);
+    }
+
+    /// 手改设置文件写进不认识的密度档位时与其他封闭选项同一路数：
+    /// 整份设置解析失败，由 load() 回到默认值兜底（标准档）。
+    #[test]
+    fn unknown_wave3_density_value_falls_back_to_defaults() {
+        let raw = r#"{ "position": "top_left", "card_density": "huge" }"#;
+        assert!(
+            serde_json::from_str::<Settings>(raw).is_err(),
+            "不认识的档位值应导致整份设置解析失败"
+        );
+        assert_eq!(Settings::default().card_density, CardDensity::Standard);
+    }
+
+    /// 密度档的窗口尺寸表（第 3 波）：标准档与改动前写死的尺寸逐项一致
+    /// （卡片 380×178、轻量条 380×44、高度上限 460）；紧凑档整体收窄省桌面；
+    /// 大字档整体放宽，宽与高度上限必须大于标准档，防止放大后的文字被裁。
+    #[test]
+    fn card_density_sizes_keep_standard_identical_to_current() {
+        assert_eq!(CardDensity::Standard.card_size(), (380.0, 178.0));
+        assert_eq!(CardDensity::Standard.bar_size(), (380.0, 44.0));
+        assert_eq!(CardDensity::Standard.card_max_height(), 460.0);
+
+        let (cw, ch) = CardDensity::Compact.card_size();
+        assert_eq!((cw, ch), (320.0, 140.0));
+        assert!(cw < 380.0 && ch < 178.0, "紧凑档卡片要更窄更矮");
+        assert_eq!(CardDensity::Compact.bar_size(), (320.0, 38.0));
+        assert!(CardDensity::Compact.card_max_height() < 460.0, "紧凑档高度上限收窄");
+
+        let (lw, lh) = CardDensity::Large.card_size();
+        assert_eq!((lw, lh), (460.0, 220.0));
+        assert!(lw > 380.0 && lh > 178.0, "大字档卡片要更宽更高");
+        assert_eq!(CardDensity::Large.bar_size(), (460.0, 50.0));
+        assert!(CardDensity::Large.card_max_height() > 460.0, "大字档高度上限放宽，防止文字被裁");
+
+        // 档位名与页面 data-density 一一对应，不认识的值不会出现。
+        assert_eq!(CardDensity::Compact.page_name(), "compact");
+        assert_eq!(CardDensity::Standard.page_name(), "standard");
+        assert_eq!(CardDensity::Large.page_name(), "large");
     }
 }

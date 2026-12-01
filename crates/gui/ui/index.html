@@ -348,6 +348,71 @@
     color: var(--text-faint);
     text-align: center;
   }
+
+  /* ---------------- 弹窗密度档（第 3 波 card-density） ---------------- */
+  /* 默认样式即「标准」档（现状取值）：紧凑与大字按 html[data-density] 整组覆盖。
+     宿主把换档推送过来（agentbellDensity）后整页即时生效，不用重启。 */
+  html[data-density="compact"] .card { padding: 10px 12px 10px 15px; gap: 5px; }
+  html[data-density="compact"] .card::before { top: 10px; bottom: 10px; }
+  html[data-density="compact"] .agent { font-size: 11.5px; }
+  html[data-density="compact"] .agent svg { width: 13px; height: 13px; }
+  html[data-density="compact"] .badge { font-size: 10px; }
+  html[data-density="compact"] .time { font-size: 10px; }
+  html[data-density="compact"] .title { font-size: 14.5px; }
+  html[data-density="compact"] .message { font-size: 11px; -webkit-line-clamp: 2; }
+  html[data-density="compact"] .meta { font-size: 10.5px; }
+  html[data-density="compact"] .dup { font-size: 11px; padding: 1px 7px; }
+  html[data-density="compact"] button { font-size: 11px; padding: 4px 11px; border-radius: 7px; }
+  html[data-density="compact"] .bar-agent { font-size: 11.5px; }
+  html[data-density="compact"] .bar-title { font-size: 11.5px; }
+  html[data-density="compact"] .bar-event { font-size: 10px; }
+  html[data-density="compact"] .lhead { padding: 10px 12px 8px 16px; }
+  html[data-density="compact"] .lfoot { padding: 8px 12px 10px 16px; }
+  html[data-density="compact"] .ltitle { font-size: 12px; }
+  html[data-density="compact"] .lcount { font-size: 10.5px; }
+  html[data-density="compact"] .row { padding: 6px 6px 6px 8px; gap: 8px; }
+  html[data-density="compact"] .ragent { font-size: 10.5px; }
+  html[data-density="compact"] .rbadge { font-size: 9px; }
+  html[data-density="compact"] .rtime { font-size: 9.5px; }
+  html[data-density="compact"] .rtitle { font-size: 12px; }
+  html[data-density="compact"] .rmsg { font-size: 10px; }
+  html[data-density="compact"] .rx { font-size: 12px; padding: 2px 6px; }
+  html[data-density="compact"] .rdup { font-size: 10px; }
+  html[data-density="compact"] .hempty { padding: 18px 16px; font-size: 11.5px; }
+
+  html[data-density="large"] .card { padding: 18px 20px 18px 23px; gap: 8px; }
+  html[data-density="large"] .card::before { top: 18px; bottom: 18px; width: 4px; }
+  html[data-density="large"] .agent { font-size: 14px; gap: 8px; }
+  html[data-density="large"] .agent svg { width: 17px; height: 17px; }
+  html[data-density="large"] .badge { font-size: 12.5px; padding: 2px 10px; }
+  html[data-density="large"] .time { font-size: 12.5px; }
+  html[data-density="large"] .title { font-size: 18px; }
+  html[data-density="large"] .message { font-size: 14px; line-height: 1.5; }
+  html[data-density="large"] .meta { font-size: 13px; gap: 9px; }
+  html[data-density="large"] .dup { font-size: 14px; padding: 2px 10px; }
+  html[data-density="large"] button { font-size: 13.5px; padding: 8px 17px; border-radius: 9px; }
+  html[data-density="large"] .bar-agent { font-size: 14px; }
+  html[data-density="large"] .bar-title { font-size: 14px; }
+  html[data-density="large"] .bar-event { font-size: 12px; }
+  html[data-density="large"] .bar-icon { width: 17px; height: 17px; }
+  html[data-density="large"] .bar-icon svg { width: 17px; height: 17px; }
+  html[data-density="large"] .lhead { padding: 14px 12px 12px 16px; }
+  html[data-density="large"] .lfoot { padding: 12px 12px 14px 16px; }
+  html[data-density="large"] .ltitle { font-size: 14.5px; }
+  html[data-density="large"] .minibtn { font-size: 16px; padding: 3px 10px; }
+  html[data-density="large"] .lcount { font-size: 13px; }
+  html[data-density="large"] .lfoot .primary { padding: 8px 19px; }
+  html[data-density="large"] .row { padding: 12px 6px 12px 8px; }
+  html[data-density="large"] .ricon { width: 18px; height: 18px; }
+  html[data-density="large"] .ricon svg { width: 18px; height: 18px; }
+  html[data-density="large"] .ragent { font-size: 13px; }
+  html[data-density="large"] .rbadge { font-size: 11.5px; }
+  html[data-density="large"] .rtime { font-size: 12px; }
+  html[data-density="large"] .rtitle { font-size: 14.5px; }
+  html[data-density="large"] .rmsg { font-size: 12.5px; }
+  html[data-density="large"] .rdup { font-size: 12.5px; }
+  html[data-density="large"] .rx { font-size: 15px; padding: 4px 9px; }
+  html[data-density="large"] .hempty { padding: 34px 16px; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -455,6 +520,42 @@
         mode === "dark" ? "dark" : mode === "light" ? "light" : "";
     };
 
+    // ---------------- 弹窗密度档（第 3 波 card-density） ----------------
+    // 紧凑 / 标准（默认，现状）/ 大字：字号与行距由 CSS 按 html[data-density]
+    // 整组切换，这里的表是窗口量高用的估算基准——标准档的数值与改动前完全一致。
+    const DENSITY = {
+      compact:  { start: 140, row: 38, head: 54, foot: 48, max: 400, min: 130 },
+      standard: { start: 178, row: 46, head: 62, foot: 54, max: 460, min: 150 },
+      large:    { start: 220, row: 56, head: 72, foot: 62, max: 560, min: 170 }
+    };
+    let density = "standard";
+    function densitySpec() {
+      return DENSITY[density] || DENSITY.standard;
+    }
+    // 宿主换档推送：只切样式与档位，不主动量高——量高回调的落窗路径会顺带
+    // 把隐藏的窗口亮出来，必须由宿主判断窗口可见后再走 agentbellDensityFit。
+    window.agentbellDensity = function (name) {
+      density = DENSITY[name] ? name : "standard";
+      document.documentElement.dataset.density = density;
+    };
+    // 宿主确认卡片窗口可见后的重排：单卡按新档重新量高；列表/历史按新档的
+    // 行高与上限重算窗口高度。
+    window.agentbellDensityFit = function () {
+      if (mode === "card") {
+        fitCard();
+      } else if ((mode === "list" || mode === "history") && listCount > 0) {
+        fitList(listCount);
+      }
+    };
+
+    // 列表/历史窗口高度估算（行数 × 档位行高 + 头尾）：量好交给宿主调整窗口。
+    let listCount = 0;
+    function fitList(count) {
+      const spec = densitySpec();
+      const h = Math.min(spec.max, spec.head + spec.row * count + spec.foot);
+      invoke("resize_card", { height: Math.max(spec.min, h) });
+    }
+
     // 「知道了」的二次确认（本次任务 2）：每次点击都交给宿主侧裁决——
     // 开关关着第一次点击就直接确认（现状行为）；开着时第一次由宿主回推
     // 「进入确认态」把按钮换成「再点一次确认」，2 秒内点第二次宿主才确认
@@ -518,16 +619,17 @@
       barEl.classList.remove("enter", "leave");
       histEl.style.display = "none";
       cardEl.style.display = "";
-      invoke("resize_card", { height: 178 });
+      invoke("resize_card", { height: densitySpec().start });
     }
 
     // 量出卡片内容真正需要的高度（临时解除撑满，与设置页 fitWindow 同一路数），
     // 让宿主把窗口调到刚好放下——说明区多行后（1.3 第 8 条），「要做什么＋参数」
-    // 长的卡片要能多占几行，短的仍保持 178 的原有高度。上限 460 由宿主钳制。
+    // 长的卡片要能多占几行，短的仍保持档位的起步高（标准档 178，第 3 波密度档）。
+    // 上限由宿主按密度档钳制（标准 460）。
     function fitCard() {
       const previous = cardEl.style.height;
       cardEl.style.height = "auto";
-      const needed = Math.max(178, cardEl.scrollHeight);
+      const needed = Math.max(densitySpec().start, cardEl.scrollHeight);
       cardEl.style.height = previous;
       invoke("resize_card", { height: needed });
     }
@@ -672,11 +774,9 @@
       document.getElementById("lcount").textContent =
         items.length + " 条待处理 · 点击行查看 · × 确认单条";
 
-      // 量好内容高度后让宿主调整窗口（钳制在 120–460）。
-      requestAnimationFrame(() => {
-        const h = Math.min(460, 62 + 46 * items.length + 54);
-        invoke("resize_card", { height: Math.max(150, h) });
-      });
+      // 量好内容高度后让宿主调整窗口（上限由宿主按密度档钳制）。
+      listCount = items.length;
+      requestAnimationFrame(() => fitList(items.length));
     };
 
     // ---------------- 历史提醒回看（4.6 第一步） ----------------
@@ -740,11 +840,8 @@
         : "";
 
       // 量好内容高度后让宿主调整窗口（钳制同待处理列表）。
-      requestAnimationFrame(() => {
-        const rows = items.length || 1;
-        const h = Math.min(460, 62 + 46 * rows + 54);
-        invoke("resize_card", { height: Math.max(150, h) });
-      });
+      listCount = items.length || 1;
+      requestAnimationFrame(() => fitList(listCount));
     };
   </script>
 </body>

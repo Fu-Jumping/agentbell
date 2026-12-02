@@ -201,6 +201,7 @@
     display: block; margin-top: 3px;
     font-size: 12.5px; line-height: 1.5; color: var(--text-faint);
   }
+  .hint:empty { display: none; }   /* 没内容时不占位（如没选自定义音频时的文件名行） */
   .item-control {
     flex: 0 0 auto; margin-left: auto; max-width: 100%;
     display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
@@ -1389,6 +1390,8 @@
       btn.setAttribute("aria-checked", on ? "true" : "false");
     }
     row.querySelector(".tier-change").hidden = !custom;
+    // 选了自定义音频时在行名下面标出文件名（与全局提示音行一致），没选就留空。
+    row.querySelector(".tier-file").textContent = custom ? "当前：" + fileLabel(settings[tier.field]) : "";
     row.classList.toggle("dim", !settings.sound);
   }
   function paintTiers() {
@@ -1427,6 +1430,8 @@
       btn.setAttribute("aria-checked", on ? "true" : "false");
     }
     row.querySelector(".agent-change").hidden = !custom;
+    // 这个助手选了专属音频时在行名下面标出文件名，没选就留空。
+    row.querySelector(".agent-file").textContent = custom ? "当前：" + fileLabel(agentSoundFile(id)) : "";
     row.classList.toggle("dim", !settings.sound);
   }
   function paintAgentSounds() {
@@ -1459,7 +1464,7 @@
       row.className = "item";
       row.id = "agentSound-" + agent.id;
       row.innerHTML =
-        '<div class="item-text"><span class="item-label">' + esc(agent.name) + '</span></div>' +
+        '<div class="item-text"><span class="item-label">' + esc(agent.name) + '</span><span class="hint agent-file"></span></div>' +
         '<div class="item-control">' +
         '<div class="seg" role="radiogroup" aria-label="' + esc(agent.name) + '专属提示音来源">' +
         '<button type="button" role="radio" data-kind="global">跟随全局</button>' +
@@ -2028,7 +2033,7 @@
     row.className = "item";
     row.id = "tier-" + tier.key;
     row.innerHTML =
-      '<div class="item-text"><span class="item-label">' + tier.label + '</span></div>' +
+      '<div class="item-text"><span class="item-label">' + tier.label + '</span><span class="hint tier-file"></span></div>' +
       '<div class="item-control">' +
       '<div class="seg" role="radiogroup" aria-label="' + tier.label + '提示音来源">' +
       '<button type="button" role="radio" data-kind="global">跟随全局</button>' +

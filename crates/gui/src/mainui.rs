@@ -110,6 +110,25 @@ pub fn filter_history_page(
     (items[start..end].to_vec(), total)
 }
 
+/// 列表页历史页签「加载更多」的推进判定（纯逻辑，测试覆盖）：已取到
+/// offset + shown 条时，还有剩余就给出下一次请求的偏移，取完返回空；
+/// 本页条数为 0 也返回空——起始位置还小于总数时不再推进，避免按同一个
+/// 起始位置原地反复空取。
+/// 页面按同一口径显隐「加载更多」按钮（已取条数仍小于满足条件的总数、且
+/// 上一页不是空页），两边一致才不会出现「按钮还能点、偏移却越过总数」
+/// 或「还有余量却提前收起按钮」的错位。
+pub fn history_more_offset(offset: u32, shown: usize, total: usize) -> Option<u32> {
+    if shown == 0 {
+        return None;
+    }
+    let next = (offset as usize).saturating_add(shown);
+    if next >= total {
+        None
+    } else {
+        Some(next as u32)
+    }
+}
+
 /// main_history 的实质逻辑：按条件读盘、过滤、分页。读盘放后台工作线程；
 /// 历史路径走 state.history_file（测试指到临时文件即可隔离）。
 pub async fn main_history_inner(
@@ -141,6 +160,9 @@ pub async fn main_history_inner(
         "total": total,
         "offset": offset,
         "limit": limit,
+        // 「加载更多」的收尾判定由后台按统一口径给出（见 history_more_offset），
+        // 页面照显隐按钮，不再各自复刻一套偏移推进规矩。
+        "has_more": history_more_offset(offset, items.len(), total).is_some(),
     })
 }
 
@@ -744,6 +766,26 @@ mod tests {
         assert_eq!(page.len(), 1);
     }
 
+    /// 「加载更多」的推进判定（纯逻辑，测试覆盖）：还有剩余给下一次偏移，
+    /// 取完返回空；上一页为空页时无论偏移是否越过总数都返回空——起始位置
+    /// 还小于总数也不许按原偏移原地反复空取。
+    #[test]
+    fn history_more_offset_advances_and_stops() {
+        assert_eq!(history_more_offset(0, 2, 5), Some(2), "还有剩余给下一次偏移");
+        assert_eq!(history_more_offset(2, 2, 5), Some(4));
+        assert_eq!(history_more_offset(4, 2, 5), None, "已取到总数：到底");
+        assert_eq!(history_more_offset(5, 0, 5), None, "空页偏移越界：按到底处理");
+        assert_eq!(
+            history_more_offset(0, 0, 5),
+            None,
+            "起始位置还小于总数的空页：不推进、不再加载"
+        );
+        assert_eq!(history_more_offset(2, 0, 5), None, "空页一律按到底处理");
+        assert_eq!(history_more_offset(0, 0, 0), None, "空历史：无更多");
+        assert_eq!(history_more_offset(3, 1, 3), None);
+        assert_eq!(history_more_offset(0, 10, 5), None, "已取条数超过总数：不再推进");
+    }
+
     // ---------------- 助手与项目汇总 ----------------
 
     #[test]
@@ -1235,9 +1277,14 @@ mod tests {
         .await;
         assert_eq!(out["total"], 1);
         assert_eq!(out["items"][0]["agent"], "zcode");
+        // 一页装得下时「加载更多」如实收起（has_more 由后台按统一口径给出）。
+        assert_eq!(out["has_more"], false);
         // 防窥档在清单接口里给，历史接口照常全量数据。
         let all = main_history_inner(&st, None, None, None, None, Some(0), Some(10)).await;
         assert_eq!(all["total"], 2);
+        // 每页只取 1 条时第一页装不下：还有下一页。
+        let paged = main_history_inner(&st, None, None, None, None, Some(0), Some(1)).await;
+        assert_eq!(paged["has_more"], true);
     }
 
     /// 主界面「看最后一条」：还没有收到过任何提醒时如实返回 shown=false，

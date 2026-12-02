@@ -157,18 +157,19 @@
   }
   .search { padding: 10px 10px 8px; }
   .search-field { position: relative; }
-  .search .icon {
+  /* 搜索框（侧栏与列表历史筛选行共用）：图标悬在框内左侧，输入文字从图标右侧起排。 */
+  .search .icon, .search-field .icon {
     position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
     width: 14px; height: 14px;
     color: var(--text-faint); pointer-events: none;
   }
-  .search input {
+  .search input, .search-field input {
     width: 100%; font: inherit; font-size: 13px; color: var(--text);
     padding: 7px 10px 7px 30px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--panel); outline: none;
   }
-  .search input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-  .search input::placeholder { color: var(--text-faint); }
+  .search input:focus, .search-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .search input::placeholder, .search-field input::placeholder { color: var(--text-faint); }
 
   .nav { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 8px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
   .nav button {
@@ -288,6 +289,102 @@
     margin-left: auto;
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   }
+  /* 页签上的轻微信号：有新东西到达而用户没在看这个页签时，页签名旁亮一个小圆点；
+     切过去看过就熄灭（见脚本 listTabDots）。 */
+  .tab-btn.has-new::after {
+    content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--warn); margin-left: 2px;
+  }
+
+  /* ---- 列表视图三个页签的内容 ---- */
+
+  /* 页签内容的卡片容器：沿用 .group 的圆角面板，内部不再另垫标题。 */
+  .list-card { overflow: hidden; }
+
+  /* 页签顶部工具行（全部确认 / 导出与清空 / 去设置），细字说明与按钮排一行。 */
+  .list-toolbar {
+    display: flex; align-items: center; justify-content: flex-end;
+    gap: 8px; flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .list-toolbar .list-toolbar-note {
+    margin: 0 4px 0 0; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .list-toolbar .list-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  /* 筛选行：助手 / 项目 / 轻重三个下拉加一个关键词框，放得下排一行，放不下换行。 */
+  .list-filters {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .list-filters select { min-width: 118px; }
+  .list-filters .search-field { flex: 1 1 150px; min-width: 130px; }
+
+  /* 「加载更多」：列表底部居中的一颗窄按钮。 */
+  .list-more { display: flex; justify-content: center; padding: 10px 0 12px; }
+
+  /* 提醒行的展开全文：正文默认一行省略，点行展开成多行全文（防窥遮蔽时正文不展示）。
+     可点开全文的手势只在列表页签里生效，概览速览的行没有展开行为不带光标。 */
+  .list-card .rem-row .rem-main { cursor: pointer; }
+  .rem-row.expanded .rem-msg {
+    white-space: pre-line; word-break: break-word; text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  /* 按助手与项目：助手、项目两列分组卡；组头常显待处理条数、屏蔽徽章与最近提醒，
+     点组头展开该组的待处理与最近历史。 */
+  .list-ap-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 14px; padding: 14px 16px 16px;
+  }
+  .list-ap-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .list-ap-col-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; font-weight: 650; color: var(--text-dim);
+    padding: 0 2px;
+  }
+  .list-ap-item {
+    border: 1px solid var(--border-soft); border-radius: 10px;
+    background: var(--page);
+    min-width: 0;
+  }
+  .list-ap-item.is-muted { opacity: 0.72; }
+  .list-ap-summary {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 9px 12px; cursor: pointer;
+  }
+  .list-ap-summary:hover { background: var(--ghost-bg); }
+  .list-ap-name {
+    font-size: 13.5px; font-weight: 650; color: var(--text-title);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 200px;
+  }
+  .list-ap-badges { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+  .list-ap-time {
+    margin-left: auto; flex: none;
+    font-size: 12px; color: var(--text-faint);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .list-ap-chev { width: 14px; height: 14px; flex: none; color: var(--text-faint); transition: transform 150ms ease; }
+  .list-ap-item.open .list-ap-chev { transform: rotate(180deg); }
+  .list-ap-recent {
+    padding: 0 12px 8px;
+    font-size: 12px; color: var(--text-faint);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .list-ap-item.open .list-ap-recent { display: none; }
+  .list-ap-detail { border-top: 1px solid var(--border-soft); padding: 4px 0 6px; }
+  .list-ap-sub {
+    padding: 8px 14px 2px;
+    font-size: 12px; font-weight: 650; color: var(--text-dim);
+  }
+  .list-ap-item.flash { animation: flash 1.6s ease-out; }
+  /* 展开区里的待处理为空时的一句说明。 */
+  .list-ap-none { padding: 6px 14px 8px; font-size: 12.5px; color: var(--text-faint); }
 
   .group {
     background: var(--panel);
@@ -878,6 +975,11 @@
     .ov-quota-body, .ov-ap-body { padding: 12px 14px; }
     .ov-quota-grid { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
     .ov-ap-grid { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+    .list-toolbar { padding: 7px 10px; }
+    .list-filters { padding: 8px 10px; gap: 6px; }
+    .list-filters select { min-width: 104px; }
+    .list-ap-grid { padding: 12px 12px 14px; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+    .list-ap-name { max-width: 150px; }
   }
 
   /* 窗口收到最矮（560 高）时左栏收紧间距，让 11 个分类尽量一屏放下；
@@ -1102,7 +1204,7 @@
         </div>
       </div>
 
-      <!-- 列表视图（待处理 / 历史记录 / 按助手与项目三个页签容器留给后续波次） -->
+      <!-- 列表视图：待处理 / 历史记录 / 按助手与项目三个页签 -->
       <div class="view" id="viewList" data-view="list">
         <div class="view-inner">
           <div class="list-header">
@@ -1112,16 +1214,92 @@
               <button type="button" class="tab-btn" role="tab" data-tab="history" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>历史记录</span></button>
               <button type="button" class="tab-btn" role="tab" data-tab="agents" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-agents"/></svg><span>按助手与项目</span></button>
             </div>
-            <div class="list-header-actions" id="listHeaderActions"></div>
+            <div class="list-header-actions" id="listHeaderActions">
+              <button type="button" class="ghost mini btn-ico" id="listPrivacyBtn" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg>
+                <span>临时显示</span>
+              </button>
+            </div>
           </div>
+
+          <!-- 待处理：全部未确认或出错的提醒；行点开看全文，可逐条确认或全部确认 -->
           <div class="tab-panel" id="listTabPending" data-tab-panel="pending" role="tabpanel">
-            <p class="page-empty">暂无待处理提醒</p>
+            <section class="group list-card">
+              <div class="list-toolbar">
+                <span class="hint list-toolbar-note" id="listPendingNote" hidden></span>
+                <div class="list-toolbar-actions">
+                  <button type="button" class="ghost mini btn-ico" id="listAckAllBtn" disabled title="确认全部待处理提醒（不影响屏幕角落的小卡片）">
+                    <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>
+                    <span>全部确认</span>
+                  </button>
+                </div>
+              </div>
+              <div class="rem-list" id="listPendingList">
+                <div class="ov-empty">正在读取待处理清单…</div>
+              </div>
+            </section>
           </div>
+
+          <!-- 历史记录：按助手 / 项目 / 轻重 / 关键词筛选，倒序回看，可分页加载 -->
           <div class="tab-panel" id="listTabHistory" data-tab-panel="history" role="tabpanel" hidden>
-            <p class="page-empty">暂无历史记录</p>
+            <section class="group list-card">
+              <div class="list-filters" id="listHistoryFilters">
+                <select id="histAgentSel" aria-label="按助手筛选"><option value="">全部助手</option></select>
+                <select id="histProjectSel" aria-label="按项目筛选"><option value="">全部项目</option></select>
+                <select id="histLevelSel" aria-label="按轻重筛选">
+                  <option value="0">全部级别</option>
+                  <option value="1">普通</option>
+                  <option value="2">待确认</option>
+                  <option value="3">出错</option>
+                </select>
+                <div class="search-field">
+                  <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                  <input type="search" id="histKeyword" placeholder="搜标题、正文或项目" aria-label="搜索历史记录" autocomplete="off" />
+                </div>
+              </div>
+              <div class="list-toolbar">
+                <div class="list-toolbar-actions">
+                  <button type="button" class="ghost mini btn-ico" id="histExportCsvBtn" title="把全部历史留底导出成表格文件（Excel 可直接打开）">
+                    <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
+                    <span>导出表格</span>
+                  </button>
+                  <button type="button" class="ghost mini btn-ico" id="histExportJsonBtn" title="把全部历史留底导出成原始格式的文件">
+                    <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
+                    <span>导出原始文件</span>
+                  </button>
+                  <button type="button" class="ghost mini btn-ico" id="histClearBtn" title="清空全部历史留底（需二次确认）">
+                    <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+                    <span>清空历史</span>
+                  </button>
+                </div>
+              </div>
+              <div class="rem-list" id="listHistoryList">
+                <div class="ov-empty">正在读取历史记录…</div>
+              </div>
+              <div class="list-more" id="listHistoryMore" hidden>
+                <button type="button" class="ghost mini btn-ico" id="histMoreBtn">
+                  <span>加载更多</span>
+                  <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+              </div>
+            </section>
           </div>
+
+          <!-- 按助手与项目：两组分组卡，展开看各组的待处理与最近历史 -->
           <div class="tab-panel" id="listTabAgents" data-tab-panel="agents" role="tabpanel" hidden>
-            <p class="page-empty">暂无助手与项目记录</p>
+            <section class="group list-card">
+              <div class="list-toolbar">
+                <div class="list-toolbar-actions">
+                  <button type="button" class="ghost mini btn-ico" id="listAgentsSettingsBtn" title="前往「设置 → 助手与项目」管理屏蔽与提醒开关">
+                    <svg class="icon" aria-hidden="true"><use href="#i-agents"/></svg>
+                    <span>去设置 · 助手与项目</span>
+                  </button>
+                </div>
+              </div>
+              <div class="list-ap-grid" id="listAgentsBody">
+                <div class="ov-empty">正在读取助手与项目记录…</div>
+              </div>
+            </section>
           </div>
         </div>
       </div>
@@ -2451,6 +2629,9 @@
   function render() {
     applyThemeFromSettings();
     applyMotionPreference();
+    // 载入 / 导入 / 恢复默认设置时同步页面内的防窥档（读取设置失败前的
+    // 旧档不作数），列表页签据此遮蔽或露出项目名与正文。
+    privacyEnabled = Boolean(settings && settings.privacy_hide_details);
     paintPosition();
     paintSound();
     paintTiers();
@@ -2904,9 +3085,11 @@
     save();
   });
   // 防窥模式（第 3 波）：开关即时生效，下一次弹出的卡片、列表、遮罩与系统
-  // 通知按新行为展示；历史留底与回看不受影响。
+  // 通知按新行为展示；历史留底与回看不受影响。页面内的防窥档同步更新，
+  // 让列表页签立刻按新档遮蔽或露出，不用等下一次待处理清单返回。
   document.getElementById("privacyHideDetails").addEventListener("change", (e) => {
     settings.privacy_hide_details = e.target.checked;
+    privacyEnabled = e.target.checked;
     save();
   });
   // 保留提醒历史（本次任务 1）：开关即时生效，关掉后不再新增留底、保留天数行变灰。
@@ -4530,6 +4713,628 @@
     refreshOverviewForReason(reason);
   };
 
+  // ---- 列表视图逻辑（第 4 波）：待处理 / 历史记录 / 按助手与项目 ----
+  // 三个页签共用概览那套提醒行渲染与事件委托；读盘的历史筛选走后台命令
+  // （main_history），页面只负责拼参数与拼版。动态行一律由各页签的外层固定
+  // 容器统一接管点击（事件委托），不给动态行编固定编号。
+
+  // 页签上的轻微信号：新提醒到达而用户不在该页签时点亮，切过去看过就熄灭。
+  const listTabDots = { pending: false, history: false, agents: false };
+  function paintListTabDots() {
+    for (const tab of LIST_TABS) {
+      const btn = document.querySelector('#listTabs [data-tab="' + tab + '"]');
+      if (btn) btn.classList.toggle("has-new", Boolean(listTabDots[tab]));
+    }
+  }
+
+  // 防窥「临时显示 / 重新隐藏」：按钮只在防窥开着时出现；切换立即重画当前页签。
+  function paintListPrivacyBtn() {
+    const btn = document.getElementById("listPrivacyBtn");
+    const note = document.getElementById("listPendingNote");
+    const masked = isPrivacyMasked();
+    btn.hidden = !privacyEnabled;
+    const label = btn.querySelector("span");
+    label.textContent = privacyTempReveal ? "重新隐藏" : "临时显示";
+    btn.title = privacyTempReveal
+      ? "把项目名与正文重新藏起来"
+      : "本次打开窗口期间先显示项目名与正文，点一下可再藏回去";
+    note.hidden = !masked;
+    if (masked) note.textContent = "防窥模式开着：项目名与正文已隐藏";
+    // 防窥遮蔽时项目下拉里的路径也会露出来，整行收起；已选的项目筛选一并
+    // 清回「全部项目」，别让藏在看不见的下拉里的条件继续左右历史列表。
+    const projectSel = document.getElementById("histProjectSel");
+    projectSel.hidden = masked;
+    if (masked && projectSel.value) {
+      projectSel.value = "";
+      if (currentTab === "history") refreshHistoryList(true);
+    }
+  }
+  document.getElementById("listPrivacyBtn").addEventListener("click", () => {
+    setPrivacyTempReveal(!privacyTempReveal);
+  });
+
+  // ---- 待处理页签 ----
+
+  let listPendingReqSeq = 0;
+  let listPendingCount = 0;
+
+  // 整块重画列表时保持内容区滚动位置，别让刷新把用户正看的地方顶走。
+  function repaintKeepingScroll(box, html) {
+    const scroller = document.getElementById("scroll");
+    const top = scroller.scrollTop;
+    box.innerHTML = html;
+    scroller.scrollTop = top;
+  }
+
+  function paintListPending(data) {
+    // 这份清单是「按助手与项目」页签拆分组内待处理行的同一份数据源，
+    // 每次收到都写回共用缓存，分组页签才不会拿到旧的（或空的）清单。
+    lastPendingData = data || { items: [], privacy: privacyEnabled };
+    if (data && typeof data.privacy === "boolean") {
+      privacyEnabled = data.privacy;
+    }
+    const rawItems = data && Array.isArray(data.items) ? data.items : [];
+    // pending_items 旧→新，回看习惯最新的在前。
+    const items = rawItems.slice().reverse();
+    listPendingCount = items.length;
+    const masked = isPrivacyMasked();
+    const box = document.getElementById("listPendingList");
+    if (items.length === 0) {
+      box.innerHTML = '<div class="ov-empty">目前没有待处理的提醒</div>';
+    } else {
+      repaintKeepingScroll(box, items
+        .map((item) => renderReminderRowHtml(item, { showAck: true, showOpen: true, showMessage: true, masked }))
+        .join(""));
+    }
+    document.getElementById("listAckAllBtn").disabled = items.length === 0;
+    document.getElementById("listAckAllBtn").title = items.length === 0
+      ? "没有待处理的提醒"
+      : "确认全部 " + items.length + " 条待处理提醒（不影响屏幕角落的小卡片）";
+    paintListPrivacyBtn();
+    paintListFooter();
+  }
+
+  // 待处理清单取失败：列表区给一句大白话说明，底栏同步弹红色失败提示。
+  function paintListPendingError(err) {
+    document.getElementById("listPendingList").innerHTML =
+      '<div class="ov-empty">读取待处理清单失败：' + esc(String(err)) + '</div>';
+    flashStatus("读取待处理清单失败：" + err, true);
+  }
+
+  function refreshListPending() {
+    if (!inTauri) {
+      paintListPending({ items: [], privacy: false });
+      return;
+    }
+    const seq = ++listPendingReqSeq;
+    invoke("main_pending")
+      .then((data) => {
+        if (seq !== listPendingReqSeq) return;
+        paintListPending(data);
+      })
+      .catch((err) => {
+        if (seq !== listPendingReqSeq) return;
+        paintListPendingError(err);
+      });
+  }
+
+  // 列表页签的确认 / 跳回之后：待处理条数变了，当前页签与底栏计数要跟上；
+  // 在「按助手与项目」页签时组内待处理行依赖最新清单，先取准再重画。
+  function afterListAckOrOpen() {
+    if (currentTab === "agents") {
+      refreshListAgentsWithFreshPending();
+      return;
+    }
+    refreshListPending();
+  }
+
+  document.getElementById("listAckAllBtn").addEventListener("click", () => {
+    invoke("main_ack_all")
+      .then(() => {
+        flashStatus("已全部确认");
+        listTabDots.pending = false;
+        paintListTabDots();
+        afterListAckOrOpen();
+      })
+      .catch((err) => flashStatus("全部确认失败：" + err, true));
+  });
+
+  // ---- 历史记录页签 ----
+
+  const HIST_PAGE_SIZE = 50;   // 与后台 main_history 的默认每页条数一致
+  const histState = { items: [], total: 0, offset: 0, loading: false, reqSeq: 0 };
+
+  // 当前是否带着筛选条件（决定空态说「还没有记录」还是「没有符合条件」）。
+  function historyFilterActive() {
+    return Boolean(
+      document.getElementById("histAgentSel").value ||
+      document.getElementById("histProjectSel").value ||
+      Number(document.getElementById("histLevelSel").value) ||
+      document.getElementById("histKeyword").value.trim()
+    );
+  }
+
+  function paintHistoryList(data, reset) {
+    const items = data && Array.isArray(data.items) ? data.items : [];
+    histState.total = Number(data && data.total) || 0;
+    if (reset) {
+      histState.items = items;
+      // 下一页的起始位置 = 本页起始 + 本页条数；不推进的话第一次点
+      // 「加载更多」会把第一页原样再拉一遍。
+      histState.offset = (Number(data && data.offset) || 0) + items.length;
+    } else {
+      histState.items = histState.items.concat(items);
+      histState.offset = (Number(data && data.offset) || 0) + items.length;
+    }
+    histState.loading = false;
+    const masked = isPrivacyMasked();
+    const box = document.getElementById("listHistoryList");
+    const rowHtml = (item) => renderReminderRowHtml(item, { showAck: false, showOpen: true, showMessage: true, masked, openKind: "history" });
+    if (histState.items.length === 0) {
+      box.innerHTML = historyFilterActive()
+        ? '<div class="ov-empty">没有符合条件的历史记录；换个条件或清掉筛选再试试</div>'
+        : '<div class="ov-empty">还没有历史记录；收到提醒后会自动留底在这里</div>';
+    } else if (reset) {
+      repaintKeepingScroll(box, histState.items.map(rowHtml).join(""));
+    } else {
+      // 「加载更多」：只把本页的行追加到尾部，整块不重画，滚动位置自然不动。
+      box.insertAdjacentHTML("beforeend", items.map(rowHtml).join(""));
+    }
+    // 还有没有下一页由后台按统一口径给出（main_history 的 has_more），页面照显隐。
+    const hasMore = Boolean(data && data.has_more);
+    document.getElementById("listHistoryMore").hidden = !hasMore;
+    document.getElementById("histMoreBtn").disabled = false;
+    paintListPrivacyBtn();
+    paintListFooter();
+  }
+
+  function refreshHistoryList(reset) {
+    const filters = {
+      agent: document.getElementById("histAgentSel").value || null,
+      project: document.getElementById("histProjectSel").value || null,
+      level: Number(document.getElementById("histLevelSel").value) || 0,
+      keyword: document.getElementById("histKeyword").value.trim()
+    };
+    if (!inTauri) {
+      paintHistoryList({ items: [], total: 0, offset: 0 }, true);
+      return;
+    }
+    const seq = ++histState.reqSeq;
+    histState.loading = true;
+    document.getElementById("histMoreBtn").disabled = true;
+    invoke("main_history", {
+      agent: filters.agent,
+      project: filters.project,
+      level: filters.level,
+      keyword: filters.keyword,
+      offset: reset ? 0 : histState.offset,
+      limit: HIST_PAGE_SIZE
+    })
+      .then((data) => {
+        if (seq !== histState.reqSeq) return;
+        paintHistoryList(data, reset);
+      })
+      .catch((err) => {
+        if (seq !== histState.reqSeq) return;
+        histState.loading = false;
+        document.getElementById("histMoreBtn").disabled = false;
+        document.getElementById("listHistoryList").innerHTML =
+          '<div class="ov-empty">读取历史记录失败：' + esc(String(err)) + '</div>';
+        flashStatus("读取历史记录失败：" + err, true);
+      });
+  }
+
+  // 筛选下拉的数据与「按助手与项目」页签共用同一份汇总（main_agents_projects）。
+  let histFiltersFilled = false;
+  function fillHistoryFilters(data) {
+    const agents = data && Array.isArray(data.agents) ? data.agents : [];
+    const projects = data && Array.isArray(data.projects) ? data.projects : [];
+    const agentSel = document.getElementById("histAgentSel");
+    const projectSel = document.getElementById("histProjectSel");
+    const keepAgent = agentSel.value;
+    const keepProject = projectSel.value;
+    agentSel.innerHTML = '<option value="">全部助手</option>' +
+      agents.map((a) => '<option value="' + esc(a.id || "") + '">' + esc(a.name || a.id || "") + "</option>").join("");
+    projectSel.innerHTML = '<option value="">全部项目</option>' +
+      projects.map((p) => '<option value="' + esc(p.cwd || "") + '">' + esc(p.name || p.cwd || "") + "</option>").join("");
+    // 保住用户已选中的筛选（数据刷新前后口径一致时不打断筛选）。
+    if (agents.some((a) => (a.id || "") === keepAgent)) agentSel.value = keepAgent;
+    if (projects.some((p) => (p.cwd || "") === keepProject)) projectSel.value = keepProject;
+    histFiltersFilled = true;
+    paintListPrivacyBtn();
+  }
+
+  // 进历史页签时下拉还空着：拉一次汇总填上（数据与「按助手与项目」页签同一份）。
+  function ensureHistoryFilters() {
+    if (histFiltersFilled || !inTauri) return;
+    invoke("main_agents_projects")
+      .then((data) => {
+        lastAgentsProjectsData = data || { agents: [], projects: [] };
+        fillHistoryFilters(lastAgentsProjectsData);
+      })
+      .catch(() => {});
+  }
+
+  document.getElementById("histAgentSel").addEventListener("change", () => refreshHistoryList(true));
+  document.getElementById("histProjectSel").addEventListener("change", () => refreshHistoryList(true));
+  document.getElementById("histLevelSel").addEventListener("change", () => refreshHistoryList(true));
+  // 关键词防抖 300 毫秒：停下打字再查，免得每敲一个字都读一遍盘。
+  let histKeywordTimer = null;
+  document.getElementById("histKeyword").addEventListener("input", (e) => {
+    if (e.isComposing) return;   // 输入法还在拼字：等拼完再计时
+    clearTimeout(histKeywordTimer);
+    histKeywordTimer = setTimeout(() => refreshHistoryList(true), 300);
+  });
+  document.getElementById("histKeyword").addEventListener("change", () => {
+    clearTimeout(histKeywordTimer);
+    refreshHistoryList(true);
+  });
+  document.getElementById("histMoreBtn").addEventListener("click", () => refreshHistoryList(false));
+
+  // 历史页签的导出与清空：文件框与设置页同一条防叠框规矩，回执走底栏。
+  function runListDialog(doneText, task) {
+    if (dialogBusy) return;
+    dialogBusy = true;
+    flashStatus("正在打开文件框…");
+    task()
+      .then((path) => flashStatus(path ? doneText + path : ""))
+      .catch((err) => flashStatus("操作失败：" + err, true))
+      .then(() => { dialogBusy = false; });
+  }
+  document.getElementById("histExportCsvBtn").addEventListener("click", () => {
+    runListDialog("已导出历史记录到 ", () => invoke("export_history_csv"));
+  });
+  document.getElementById("histExportJsonBtn").addEventListener("click", () => {
+    runListDialog("已导出历史记录到 ", () => invoke("export_history_json"));
+  });
+  document.getElementById("histClearBtn").addEventListener("click", () => {
+    confirmDialog({
+      title: "清空历史记录？",
+      body: "会删掉全部过往留底且不能找回；设置与待处理列表不受影响。",
+      okText: "清空"
+    }).then((ok) => {
+      if (!ok) return;
+      invoke("clear_history")
+        .then((cleared) => {
+          flashStatus("已清空 " + cleared + " 条历史留底");
+          listTabDots.history = false;
+          paintListTabDots();
+          refreshHistoryList(true);
+          histFiltersFilled = false;   // 清空后下拉里的助手与项目清单可能变，重填
+          ensureHistoryFilters();
+          if (currentTab === "agents") refreshListAgents();
+        })
+        .catch((err) => flashStatus("清空历史失败：" + err, true));
+    });
+  });
+
+  // ---- 按助手与项目页签 ----
+
+  // 各组的展开状态记在本页（本次打开窗口期间有效）：刷新重画后原样恢复，
+  // 不会刷新一下就把展开的组合上。
+  const listApExpanded = new Set();
+  let listApReqSeq = 0;
+
+  function apGroupKey(kind, entry) {
+    return kind === "project"
+      ? "project:" + normalizeDir(entry.cwd || "")
+      : "agent:" + String(entry.id || "");
+  }
+
+  function apGroupCardHtml(kind, entry, masked) {
+    const isProject = kind === "project";
+    const rawKey = isProject ? String(entry.cwd || "") : String(entry.id || "");
+    const groupKey = apGroupKey(kind, entry);
+    const disp = isProject
+      ? maskProjectNameForDisplay(entry.name, entry.cwd, masked)
+      : { text: String(entry.name || entry.id || "未知助手"), title: String(entry.name || entry.id || "") };
+    const pending = Number(entry.pending) || 0;
+    const muted = Boolean(entry.muted);
+    const lastAt = String(entry.last_at || "");
+    const open = listApExpanded.has(groupKey);
+    const badges = [];
+    if (pending > 0) badges.push('<span class="ov-pill warn">待处理 ' + esc(pending) + "</span>");
+    if (muted) badges.push('<span class="ov-pill">已屏蔽</span>');
+    // 收起时组头顺带露出最近一条记录的标题，扫一眼就知道这组最近在忙什么。
+    const recent = Array.isArray(entry.recent) ? entry.recent : [];
+    const head = recent.length > 0 ? String(recent[0].title || "未命名对话") : "暂无提醒记录";
+    const headTitle = lastAt ? (formatClockTime(lastAt) || lastAt) : "";
+    const timeHtml = lastAt
+      ? '<span class="list-ap-time" data-at="' + esc(lastAt) + '" data-at-prefix="最近 " title="' + esc(headTitle) + '">最近 ' + esc(relativeTime(lastAt)) + "</span>"
+      : '<span class="list-ap-time">暂无提醒记录</span>';
+    let detailHtml = "";
+    if (open) {
+      const pendingItems = Array.isArray(entry.pending_items) ? entry.pending_items : [];
+      const pendingHtml = pendingItems.length > 0
+        ? '<div class="list-ap-sub">待处理</div><div class="rem-list">' +
+          pendingItems.map((item) => renderReminderRowHtml(item, { showAck: true, showOpen: true, showMessage: true, masked })).join("") +
+          "</div>"
+        : '<div class="list-ap-none">这组没有待处理的提醒</div>';
+      const recentHtml = recent.length > 0
+        ? '<div class="list-ap-sub">最近记录</div><div class="rem-list">' +
+          recent.map((item) => renderReminderRowHtml(item, { showAck: false, showOpen: true, showMessage: true, masked, openKind: "history" })).join("") +
+          "</div>"
+        : '<div class="list-ap-none">还没有历史记录</div>';
+      detailHtml = '<div class="list-ap-detail">' + pendingHtml + recentHtml + "</div>";
+    }
+    return (
+      '<div class="list-ap-item' + (open ? " open" : "") + (muted ? " is-muted" : "") + '" data-ap-item-key="' + esc(rawKey) + '" data-ap-item-kind="' + esc(kind) + '" data-ap-key="' + esc(groupKey) + '">' +
+        '<div class="list-ap-summary" data-ap-toggle="1" title="' + esc(disp.title) + '">' +
+          '<span class="list-ap-name">' + esc(disp.text) + "</span>" +
+          '<span class="list-ap-badges">' + badges.join("") + "</span>" +
+          timeHtml +
+          '<svg class="icon list-ap-chev" aria-hidden="true"><use href="#i-chevron"/></svg>' +
+        "</div>" +
+        '<div class="list-ap-recent" title="' + esc(head) + '">' + esc(head) + "</div>" +
+        detailHtml +
+      "</div>"
+    );
+  }
+
+  function paintListAgents(data) {
+    lastAgentsProjectsData = data || { agents: [], projects: [] };
+    fillHistoryFilters(lastAgentsProjectsData);
+    const agents = Array.isArray(lastAgentsProjectsData.agents) ? lastAgentsProjectsData.agents : [];
+    const projects = Array.isArray(lastAgentsProjectsData.projects) ? lastAgentsProjectsData.projects : [];
+    const masked = isPrivacyMasked();
+    const body = document.getElementById("listAgentsBody");
+    if (agents.length === 0 && projects.length === 0) {
+      body.innerHTML = '<div class="ov-empty">还没有收到过提醒，助手发来提醒后会自动出现在这里</div>';
+      paintListPrivacyBtn();
+      paintListFooter();
+      consumeListFocus();
+      return;
+    }
+    // 待处理行按组拆：把全局待处理清单按助手标识 / 归一化目录分发到各组；
+    // 清单是旧→新，反成最新的在前，与「待处理」页签同一顺序。
+    const pendingItems = Array.isArray(lastPendingData && lastPendingData.items)
+      ? lastPendingData.items.slice().reverse()
+      : [];
+    const matchPending = (kind, entry) => {
+      if (kind === "agent") {
+        const id = String(entry.id || "");
+        return pendingItems.filter((r) => String(r.agent || "") === id);
+      }
+      const norm = normalizeDir(entry.cwd || "");
+      return pendingItems.filter((r) => normalizeDir(r.cwd || "") === norm);
+    };
+    const withPending = (kind, entry) => Object.assign({}, entry, { pending_items: matchPending(kind, entry) });
+    const agentsCol = agents.length > 0
+      ? agents.map((a) => apGroupCardHtml("agent", withPending("agent", a), masked)).join("")
+      : '<div class="ov-ap-col-empty">暂无助手记录</div>';
+    const projectsCol = projects.length > 0
+      ? projects.map((p) => apGroupCardHtml("project", withPending("project", p), masked)).join("")
+      : '<div class="ov-ap-col-empty">暂无项目记录</div>';
+    repaintKeepingScroll(body,
+      '<div class="list-ap-col"><div class="list-ap-col-head"><span>助手</span><span>' + esc(agents.length) + " 个</span></div>" + agentsCol + "</div>" +
+      '<div class="list-ap-col"><div class="list-ap-col-head"><span>项目</span><span>' + esc(projects.length) + " 个</span></div>" + projectsCol + "</div>");
+    paintListPrivacyBtn();
+    paintListFooter();
+    consumeListFocus();
+  }
+
+  function refreshListAgents() {
+    if (!inTauri) {
+      paintListAgents({ agents: [], projects: [] });
+      return;
+    }
+    const seq = ++listApReqSeq;
+    invoke("main_agents_projects")
+      .then((data) => {
+        if (seq !== listApReqSeq) return;
+        paintListAgents(data);
+      })
+      .catch((err) => {
+        if (seq !== listApReqSeq) return;
+        document.getElementById("listAgentsBody").innerHTML =
+          '<div class="ov-empty">读取助手与项目记录失败：' + esc(String(err)) + '</div>';
+        flashStatus("读取助手与项目记录失败：" + err, true);
+      });
+  }
+
+  // 组内待处理行来自全局待处理清单：先取准最新清单再重画，免得展开区里
+  // 挂着已经确认掉的旧条目。
+  function refreshListAgentsWithFreshPending() {
+    if (!inTauri) {
+      refreshListAgents();
+      return;
+    }
+    const seq = ++listPendingReqSeq;
+    invoke("main_pending")
+      .then((data) => {
+        if (seq === listPendingReqSeq) paintListPending(data);
+        refreshListAgents();
+      })
+      .catch(() => refreshListAgents());
+  }
+
+  // 组头展开 / 收起：委托在 #listAgentsBody 上，动态组卡不用逐个挂监听。
+  // 展开时组卡需要补出展开区，整列重画一次；展开状态记在 listApExpanded 里。
+  document.getElementById("listAgentsBody").addEventListener("click", (e) => {
+    const summary = e.target.closest("[data-ap-toggle]");
+    if (!summary) return;
+    const card = summary.closest("[data-ap-item-key]");
+    if (!card) return;
+    const key = card.dataset.apKey || "";
+    if (listApExpanded.has(key)) {
+      listApExpanded.delete(key);
+      card.classList.remove("open");
+      const detail = card.querySelector(".list-ap-detail");
+      if (detail) detail.hidden = true;
+    } else {
+      listApExpanded.add(key);
+      card.classList.add("open");
+      const detail = card.querySelector(".list-ap-detail");
+      if (detail) {
+        detail.hidden = false;
+      } else {
+        refreshListAgents();   // 还没带展开内容的组卡：整列重画补全
+      }
+    }
+  });
+
+  document.getElementById("listAgentsSettingsBtn").addEventListener("click", () => {
+    showView("settings", null, { keepScroll: false });
+    showPage("agents");
+  });
+
+  // 概览点击某个助手或项目跳过来时的定位交接（window.agentbellListFocus）：
+  // 找到对应分组；还没展开时先展开（整列重画后会再进来定位一次），已展开
+  // 就滚到那里高亮一下并清空目标。
+  function findFocusCard(focus) {
+    const wantProject = focus.kind === "project";
+    const wantKey = wantProject ? normalizeDir(focus.key || "") : String(focus.key || "");
+    for (const card of document.querySelectorAll("#listAgentsBody [data-ap-item-key]")) {
+      const isProject = card.dataset.apItemKind === "project";
+      if (Boolean(wantProject) !== isProject) continue;
+      const raw = card.dataset.apItemKey || "";
+      const same = wantProject ? normalizeDir(raw) === wantKey : raw === wantKey;
+      if (same) return card;
+    }
+    return null;
+  }
+  function consumeListFocus() {
+    const focus = window.agentbellListFocus;
+    if (!focus || focus.tab !== "agents") return;
+    const card = findFocusCard(focus);
+    if (!card) {
+      window.agentbellListFocus = null;
+      return;
+    }
+    if (!card.classList.contains("open")) {
+      const key = card.dataset.apKey || "";
+      if (key) listApExpanded.add(key);
+      refreshListAgents();   // 按展开态重画；重画完成会再次调用本函数定位
+      return;
+    }
+    window.agentbellListFocus = null;
+    card.scrollIntoView({ block: "center" });
+    card.classList.remove("flash");
+    void card.offsetWidth;    // 强制重排，让高亮动画能重新触发
+    card.classList.add("flash");
+    setTimeout(() => card.classList.remove("flash"), 1700);
+  }
+
+  // ---- 列表底栏计数 ----
+
+  function paintListFooter() {
+    const el = document.getElementById("listFooterText");
+    if (currentView !== "list") return;
+    if (currentTab === "pending") {
+      el.textContent = listPendingCount > 0 ? "待处理 " + listPendingCount + " 条" : "没有待处理的提醒";
+    } else if (currentTab === "history") {
+      const shown = histState.items.length;
+      if (histState.total > 0) {
+        el.textContent = "共 " + histState.total + " 条历史 · 已显示 " + shown + " 条";
+      } else {
+        // 带着筛选条件筛出 0 条时与列表中间的提示同一句话，前后不矛盾。
+        el.textContent = historyFilterActive() ? "没有符合条件的历史记录" : "还没有历史记录";
+      }
+    } else {
+      const data = lastAgentsProjectsData || { agents: [], projects: [] };
+      const agents = Array.isArray(data.agents) ? data.agents.length : 0;
+      const projects = Array.isArray(data.projects) ? data.projects.length : 0;
+      el.textContent = agents + projects > 0
+        ? "助手 " + agents + " 个 · 项目 " + projects + " 个"
+        : "还没有助手与项目记录";
+    }
+  }
+
+  // ---- 列表页签的刷新调度 ----
+
+  function refreshListForReason(reason) {
+    const why = reason || "view";
+    if (why === "mute") return;   // 静音不改变列表内容，状态块由外层 refreshStatus 负责
+    paintListPrivacyBtn();
+    if (why === "reminder") {
+      // 新提醒到达：不在看的页签点亮小圆点，正在看的页签立即更新。
+      if (currentTab !== "pending") listTabDots.pending = true;
+      if (currentTab !== "agents") listTabDots.agents = true;
+      paintListTabDots();
+      histFiltersFilled = false;   // 新提醒可能带来新的助手与项目，历史筛选下拉要重填
+    }
+    if (why === "history") {
+      histFiltersFilled = false;   // 清空或新留底后，筛选下拉里的助手与项目也可能变
+    }
+    // 待处理清单永远先取：它带着最新的防窥档，返回后还会写回分组页签共用的
+    // 清单缓存。其余页签等它返回再画——否则历史或分组可能按过时的防窥档
+    // 先画出真实的项目名与正文，而且之后待处理返回也不会再重画它们。
+    if (!inTauri) {
+      paintListPending({ items: [], privacy: false });
+      refreshListRestAfterPending(why);
+      return;
+    }
+    const seq = ++listPendingReqSeq;
+    invoke("main_pending")
+      .then((data) => {
+        if (seq !== listPendingReqSeq) return;
+        paintListPending(data);
+        refreshListRestAfterPending(why);
+      })
+      .catch((err) => {
+        if (seq !== listPendingReqSeq) return;
+        paintListPendingError(err);
+        refreshListRestAfterPending(why);
+      });
+  }
+
+  // 待处理清单返回（或取失败）后按刷新原因画其余页签。
+  function refreshListRestAfterPending(why) {
+    if (why === "reminder" || why === "ack") {
+      // 确认 / 自动清卡只动待处理条数；「按助手与项目」页签的组内待处理行
+      // 与徽章跟着变，历史页签不受影响。
+      if (currentTab === "agents") refreshListAgents();
+      return;
+    }
+    if (why === "history" || why === "privacy") {
+      // 历史变化（清空 / 留底写入）或防窥、屏蔽清单变化：历史页签从头刷新，
+      // 助手与项目汇总跟着变；筛选下拉按需重填。
+      if (currentTab === "history") {
+        ensureHistoryFilters();
+        refreshHistoryList(true);
+      }
+      if (currentTab === "agents") refreshListAgents();
+      return;
+    }
+    // init / view / goto / tab / refresh / focus：当前页签全量刷新。
+    if (currentTab === "history") {
+      ensureHistoryFilters();
+      refreshHistoryList(true);
+    } else if (currentTab === "agents") {
+      refreshListAgents();
+    }
+  }
+
+  window.agentbellViewHooks.onList = function (tab, reason) {
+    if (document.visibilityState !== "visible" && reason !== "init") {
+      dirtyReasons.add(reason || "refresh");
+      return;
+    }
+    // 用户切到这个页签看过：熄掉它的提示点，再按原因刷新。
+    listTabDots[tab] = false;
+    paintListTabDots();
+    refreshListForReason(reason);
+  };
+
+  // 三个页签的动态提醒行：按钮（确认 / 跳回）由共用委托接管；点行展开全文另挂一路。
+  bindReminderListActions(document.getElementById("listPendingList"), {
+    onAfterAck: afterListAckOrOpen,
+    onAfterOpen: (_id, res) => { if (res && res.ok) afterListAckOrOpen(); }
+  });
+  bindReminderListActions(document.getElementById("listHistoryList"), {});
+  bindReminderListActions(document.getElementById("listAgentsBody"), {
+    onAfterAck: afterListAckOrOpen,
+    onAfterOpen: (_id, res) => { if (res && res.ok) afterListAckOrOpen(); }
+  });
+  for (const containerId of ["listPendingList", "listHistoryList", "listAgentsBody"]) {
+    document.getElementById(containerId).addEventListener("click", (e) => {
+      if (e.target.closest("button, a, input, select, textarea")) return;
+      const row = e.target.closest(".rem-row");
+      if (!row) return;
+      row.classList.toggle("expanded");
+    });
+  }
+
   // ---- 运行状态（左下角，与概览顶部控制条共用 settings_status 数据） ----
 
   function paintStatus(status) {
@@ -4647,9 +5452,24 @@
     }
     if (document.visibilityState !== "visible") {
       dirtyReasons.add(why);
+      // 窗口最小化或被遮挡期间来了新提醒：只要列表不在前台（不在列表视图，
+      // 或在列表但当前页签不是这两处），照样先把页签小圆点亮上，等恢复可见
+      // 或切回列表时用户就能看到提示；数据补刷由恢复可见的统一入口负责。
+      if (why === "reminder" && (currentView !== "list" || (currentTab !== "pending" && currentTab !== "agents"))) {
+        listTabDots.pending = true;
+        listTabDots.agents = true;
+        paintListTabDots();
+      }
       return;
     }
     refreshStatus();
+    // 用户停在概览或设置时列表不在前台：新到达的提醒照样给列表页签点亮
+    // 小圆点，切回列表看过再熄掉（列表视图内的打点由 onList 自己负责）。
+    if (currentView !== "list" && why === "reminder") {
+      listTabDots.pending = true;
+      listTabDots.agents = true;
+      paintListTabDots();
+    }
     refreshCurrentView(why);
   };
 

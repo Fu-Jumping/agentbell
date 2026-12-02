@@ -2492,6 +2492,95 @@ mod tests {
         );
     }
 
+    // ---------------- 列表视图（第 4 波）：区块与接口的源码检查 ----------------
+
+    /// 列表视图的必备区块：三个页签的固定容器、防窥临时显示按钮、待处理的
+    /// 「全部确认」、历史的筛选控件与「加载更多」、分组卡容器，以及底栏计数位。
+    /// 每个都必须恰好出现一次——脚本按固定编号接这些元素，写重或搬漏都会静默失灵。
+    #[test]
+    fn settings_page_list_view_has_required_sections() {
+        let (markup, _) = settings_markup_and_script();
+        for id in [
+            "listTabs",
+            "listHeaderActions",
+            "listPrivacyBtn",
+            "listTabPending",
+            "listTabHistory",
+            "listTabAgents",
+            "listPendingNote",
+            "listAckAllBtn",
+            "listPendingList",
+            "listHistoryFilters",
+            "histAgentSel",
+            "histProjectSel",
+            "histLevelSel",
+            "histKeyword",
+            "histExportCsvBtn",
+            "histExportJsonBtn",
+            "histClearBtn",
+            "listHistoryList",
+            "listHistoryMore",
+            "histMoreBtn",
+            "listAgentsSettingsBtn",
+            "listAgentsBody",
+            "listFooterText",
+            "listFooterActions",
+        ] {
+            let marker = format!("id=\"{id}\"");
+            assert_eq!(
+                markup.matches(&marker).count(),
+                1,
+                "列表必备区块 #{id} 应恰好出现一次"
+            );
+        }
+        // 防窥按钮初始隐藏、待处理「全部确认」初始不可点：没读到数据前不给误动作。
+        assert!(
+            markup.contains("id=\"listPrivacyBtn\" hidden"),
+            "防窥临时显示按钮应初始隐藏，读到防窥档后再显示"
+        );
+        assert!(
+            markup.contains("id=\"listAckAllBtn\" disabled"),
+            "「全部确认」应初始置灰，读到待处理清单后再启用"
+        );
+    }
+
+    /// 列表视图脚本应走主界面专用命令与容器级事件委托：历史筛选与分页走
+    /// main_history，汇总走 main_agents_projects，全部确认走 main_ack_all，
+    /// 导出与清空复用既有命令；三个页签的动态行统一由外层固定容器接管点击
+    /// （bindReminderListActions），不给动态行编固定编号。
+    #[test]
+    fn settings_page_list_view_uses_main_commands_and_delegation() {
+        let (_, script) = settings_markup_and_script();
+        for expected in [
+            "window.agentbellViewHooks.onList =",
+            "invoke(\"main_pending\")",
+            "invoke(\"main_history\"",
+            "invoke(\"main_agents_projects\")",
+            "invoke(\"main_ack_all\")",
+            "invoke(\"main_open_history_entry\"",
+            "invoke(\"export_history_csv\")",
+            "invoke(\"export_history_json\")",
+            "invoke(\"clear_history\")",
+            "bindReminderListActions(document.getElementById(\"listPendingList\")",
+            "bindReminderListActions(document.getElementById(\"listHistoryList\")",
+            "bindReminderListActions(document.getElementById(\"listAgentsBody\")",
+            "function paintListFooter(",
+            "function refreshListForReason(",
+            "function consumeListFocus(",
+            "listTabDots",
+        ] {
+            assert!(
+                script.contains(expected),
+                "列表视图脚本缺少必要接口或共用函数：{expected}"
+            );
+        }
+        // 关键词防抖应为 300 毫秒（任务书口径）。
+        assert!(
+            script.contains("setTimeout(() => refreshHistoryList(true), 300)"),
+            "历史关键词筛选应防抖 300 毫秒"
+        );
+    }
+
     // ---------------- 主界面落点记忆（三区工作台） ----------------
 
     /// 主界面落点记忆：无效的视图/页签/分类页保存时各自回落到默认

@@ -341,10 +341,33 @@
     border-color: var(--accent); outline: none;
     box-shadow: 0 0 0 2px var(--accent-soft);
   }
-  input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
-
   .volume { display: flex; align-items: center; gap: 10px; min-width: 260px; }
-  .volume input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--accent); }
+  /* 滑条按 Windows 11 的样子画：细轨道，左端到圆钮之间填主题色（填多少由脚本按当前值
+     写进 --fill），白色圆钮，悬停时略放大。 */
+  .volume input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    flex: 1; min-width: 140px; height: 20px; margin: 0;
+    background: transparent; cursor: pointer;
+  }
+  .volume input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px; border-radius: 2px;
+    background: linear-gradient(to right,
+      var(--accent) 0, var(--accent) var(--fill, 50%),
+      var(--cell) var(--fill, 50%), var(--cell) 100%);
+  }
+  .volume input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 16px; height: 16px; margin-top: -6px; border-radius: 50%;
+    background: #ffffff; border: 1px solid var(--text-dim);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: width 100ms ease, height 100ms ease, margin-top 100ms ease, border-color 100ms ease;
+  }
+  .volume input[type="range"]:not(:disabled):hover::-webkit-slider-thumb {
+    width: 18px; height: 18px; margin-top: -7px; border-color: var(--accent);
+  }
+  .volume input[type="range"]:focus-visible { outline: none; }
+  .volume input[type="range"]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .volume input[type="range"]:disabled { cursor: default; }
   .vol-val { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-dim); }
 
   /* ---- 底栏：自动保存提示 + 常用入口 ---- */
@@ -1823,16 +1846,19 @@
     const soundVolume = document.getElementById("soundVolume");
     soundVolume.value = settings.sound_volume;
     document.getElementById("soundVolumeVal").textContent = settings.sound_volume + "%";
+    paintRange(soundVolume);
 
     const volume = document.getElementById("volume");
     volume.value = settings.voice_volume;
     volume.disabled = !settings.voice;
     document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
+    paintRange(volume);
     setOff("volumeRow", !settings.voice);
 
     const rate = document.getElementById("rate");
     rate.value = settings.voice_rate;
     document.getElementById("rateVal").textContent = rateName(settings.voice_rate);
+    paintRange(rate);
 
     setTime("dndStart", settings.dnd_start_min);
     setTime("dndEnd", settings.dnd_end_min);
@@ -2418,21 +2444,34 @@
 
   // ---- 音量与语速 ----
 
+  // ---- 音量与语速 ----
+
+  // 滑条左侧填充到哪儿：按当前值在最小值到最大值之间的比例写进 --fill（见样式里滑条轨道）。
+  function paintRange(el) {
+    const min = Number(el.min);
+    const max = Number(el.max);
+    const ratio = max > min ? (Number(el.value) - min) / (max - min) : 0;
+    el.style.setProperty("--fill", (Math.max(0, Math.min(1, ratio)) * 100).toFixed(1) + "%");
+  }
+
   document.getElementById("soundVolume").addEventListener("input", (e) => {
     settings.sound_volume = Number(e.target.value);
     document.getElementById("soundVolumeVal").textContent = settings.sound_volume + "%";
+    paintRange(e.target);
   });
   document.getElementById("soundVolume").addEventListener("change", save);
 
   document.getElementById("volume").addEventListener("input", (e) => {
     settings.voice_volume = Number(e.target.value);
     document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
+    paintRange(e.target);
   });
   document.getElementById("volume").addEventListener("change", save);
 
   document.getElementById("rate").addEventListener("input", (e) => {
     settings.voice_rate = Number(e.target.value);
     document.getElementById("rateVal").textContent = rateName(settings.voice_rate);
+    paintRange(e.target);
   });
   document.getElementById("rate").addEventListener("change", save);
 

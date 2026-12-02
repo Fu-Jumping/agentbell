@@ -459,7 +459,69 @@ fn card_visible(window: &WebviewWindow) -> bool {
     }
 }
 
-/// 打开（或聚焦已存在的）设置窗口。
+// ---------------- 设置窗口 ----------------
+
+/// 设置窗口默认与最小的内容尺寸（逻辑像素）：按标准桌面设置窗口的规格放大，
+/// 可自由缩放、最小化、最大化，内容区自己滚动（不再按内容量回调改窗口高度）。
+const SETTINGS_DEFAULT_SIZE: (f64, f64) = (960.0, 680.0);
+const SETTINGS_MIN_SIZE: (f64, f64) = (800.0, 560.0);
+
+/// 设置窗口的记忆（只在本次运行期间，不落盘）：关掉重开按它恢复上次的样子，
+/// 程序重启回默认。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsWinMemory {
+    /// 上次关闭且没最大化、没最小化时的窗口外框矩形（x, y, 宽, 高，物理像素）。
+    /// 最大化状态下关闭只记「上次是最大化」，矩形沿用更早的记录。
+    pub rect: Option<(i32, i32, u32, u32)>,
+    /// 上次关闭时是否最大化。
+    pub maximized: bool,
+    /// 上次停留的分类页（取值见 settings::SETTINGS_PAGE_IDS）。
+    pub page: String,
+}
+
+/// 把记忆中的设置窗口矩形和当前显示器列表比对，算出重开时该放的样子。
+/// 与所有显示器都不相交（拔了屏、分辨率变小）或显示器列表为空时返回 None，
+/// 调用方保持默认居中；相交则落在重叠最多的那块屏上：尺寸不超过该屏，左上角
+/// 留在屏内，保证标题栏与关闭按钮点得到。
+pub fn restore_settings_rect(
+    saved: (i32, i32, u32, u32),
+    monitors: &[(i32, i32, u32, u32)],
+) -> Option<(i32, i32, u32, u32)> {
+    /// 标题栏至少要留在屏内的宽与高（物理像素），保证拖得动、关得掉。
+    const TITLE_MIN_VISIBLE: u32 = 120;
+    const CAPTION_MIN_VISIBLE: u32 = 60;
+
+    let (sx, sy, sw, sh) = saved;
+    let (sx_end, sy_end) = (sx.saturating_add(sw as i32), sy.saturating_add(sh as i32));
+    // 重叠面积最大的那块屏就是窗口「原来所在」的屏。
+    let mut best: Option<(i64, (i32, i32, u32, u32))> = None;
+    for &(mx, my, mw, mh) in monitors {
+        let overlap_w =
+            i64::from(sx_end.min(mx.saturating_add(mw as i32)) - sx.max(mx)).max(0);
+        let overlap_h =
+            i64::from(sy_end.min(my.saturating_add(mh as i32)) - sy.max(my)).max(0);
+        let area = overlap_w * overlap_h;
+        if area > 0 && best.map(|(prev, _)| area > prev).unwrap_or(true) {
+            best = Some((area, (mx, my, mw, mh)));
+        }
+    }
+    let (_, (mx, my, mw, mh)) = best?;
+    let width = sw.min(mw);
+    let height = sh.min(mh);
+    let max_x = mx.saturating_add(mw.saturating_sub(TITLE_MIN_VISIBLE) as i32);
+    let max_y = my.saturating_add(mh.saturating_sub(CAPTION_MIN_VISIBLE) as i32);
+    Some((
+        sx.clamp(mx, max_x.max(mx)),
+        sy.clamp(my, max_y.max(my)),
+        width,
+        height,
+    ))
+}
+
+/// 打开（或聚焦已存在的）设置窗口。窗口不带系统标题栏（自绘标题栏与界面连成
+/// 一体，拖动、最小化、最大化、关闭都由页面自己负责）；新建时先隐藏着按记忆
+/// 摆好大小、位置与最大化状态再显示，避免先按默认大小闪一下再跳到上次的位置；
+/// 记忆位置已不在任何显示器上时按默认大小居中。
 pub fn open_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.unminimize();
@@ -469,15 +531,77 @@ pub fn open_settings(app: &AppHandle) {
     }
     let built = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .title("AgentBell 设置")
-        .inner_size(430.0, 700.0)
-        .minimizable(false)
-        .maximizable(false)
-        .resizable(false)
+        .decorations(false)
+        .inner_size(SETTINGS_DEFAULT_SIZE.0, SETTINGS_DEFAULT_SIZE.1)
+        .min_inner_size(SETTINGS_MIN_SIZE.0, SETTINGS_MIN_SIZE.1)
         .center()
+        .visible(false)
         .build();
-    if let Err(err) = built {
-        crate::pipe::log(&format!("open_settings: {err}"));
+    match built {
+        Ok(window) => {
+            restore_settings_window(app, &window);
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        Err(err) => crate::pipe::log(&format!("open_settings: {err}")),
     }
+}
+
+/// 新建的设置窗口按记忆摆回去：先恢复上次的大小位置，再按需最大化
+/// （Windows 会记住最大化前的尺寸，取消最大化时回到的就是这里摆的尺寸）。
+fn restore_settings_window(app: &AppHandle, window: &WebviewWindow) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return;
+    };
+    let Ok(memory) = state.settings_win.lock() else {
+        return;
+    };
+    let (rect, maximized) = (memory.rect, memory.maximized);
+    drop(memory);
+    if let Some(saved) = rect {
+        let monitors: Vec<(i32, i32, u32, u32)> = window
+            .available_monitors()
+            .map(|list| {
+                list.iter()
+                    .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some((x, y, w, h)) = restore_settings_rect(saved, &monitors) {
+            let _ = window.set_size(tauri::PhysicalSize::new(w, h));
+            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+    }
+    if maximized {
+        let _ = window.maximize();
+    }
+}
+
+/// 设置窗口关闭前记下它的样子，下次打开照原样恢复。最大化或最小化时窗口矩形
+/// 是铺满/收起后的，不能当还原尺寸记——这种情况只记「上次最大化」，矩形沿用
+/// 更早的记录。
+pub fn remember_settings_window(window: &tauri::Window) {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let rect = if maximized || window.is_minimized().unwrap_or(false) {
+        None
+    } else {
+        match (window.outer_position(), window.outer_size()) {
+            (Ok(pos), Ok(size)) if size.width > 0 && size.height > 0 => {
+                Some((pos.x, pos.y, size.width, size.height))
+            }
+            _ => None,
+        }
+    };
+    let Some(state) = window.try_state::<Arc<AppState>>() else {
+        return;
+    };
+    let Ok(mut memory) = state.settings_win.lock() else {
+        return;
+    };
+    if rect.is_some() {
+        memory.rect = rect;
+    }
+    memory.maximized = maximized;
 }
 
 /// 打开待处理列表视图；没有待处理时收起窗口。
@@ -1884,6 +2008,65 @@ const SW_HIDE: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---------------- 设置窗口记忆的位置回收 ----------------
+
+    #[test]
+    fn settings_rect_inside_monitor_stays_put() {
+        // 完全落在屏内：原样恢复。
+        assert_eq!(
+            restore_settings_rect((100, 80, 960, 680), &[(0, 0, 1920, 1080)]),
+            Some((100, 80, 960, 680)),
+        );
+        // 落在左边那块负坐标副屏上：按重叠最多的屏算，位置照旧。
+        assert_eq!(
+            restore_settings_rect((-1500, 100, 960, 680), &[(-1920, 0, 1920, 1080), (0, 0, 1920, 1080)]),
+            Some((-1500, 100, 960, 680)),
+        );
+    }
+
+    #[test]
+    fn settings_rect_off_every_monitor_is_dropped() {
+        // 显示器拔掉或分辨率变小：矩形与所有屏都不相交，回 None 让窗口默认居中。
+        assert_eq!(restore_settings_rect((5000, 200, 960, 680), &[(0, 0, 1920, 1080)]), None);
+        // 拿不到显示器列表同样按不恢复处理。
+        assert_eq!(restore_settings_rect((100, 80, 960, 680), &[]), None);
+    }
+
+    #[test]
+    fn settings_rect_partly_offscreen_is_pulled_back() {
+        // 右下角探出屏幕：左上角收回屏内，标题栏与关闭按钮都点得到。
+        assert_eq!(
+            restore_settings_rect((1880, 1060, 960, 680), &[(0, 0, 1920, 1080)]),
+            Some((1800, 1020, 960, 680)),
+        );
+        // 比屏幕还大的窗口：尺寸缩到屏幕大小，左上角贴屏。
+        assert_eq!(
+            restore_settings_rect((0, 0, 3000, 2000), &[(0, 0, 1920, 1080)]),
+            Some((0, 0, 1920, 1080)),
+        );
+        // 负坐标一侧探出去：同样拉回到屏的左上角以内。
+        assert_eq!(
+            restore_settings_rect((-900, -400, 960, 680), &[(0, 0, 1920, 1080)]),
+            Some((0, 0, 960, 680)),
+        );
+    }
+
+    #[test]
+    fn settings_rect_lands_on_monitor_with_most_overlap() {
+        // 骑在两块屏之间：落在重叠更多的那块屏上，并按那块屏的范围收回。
+        let monitors = [(-1920, 0, 1920, 1080), (0, 0, 1280, 720)];
+        // 大部分在右边主屏：按主屏收回，左上角不再探进副屏。
+        assert_eq!(
+            restore_settings_rect((-100, 50, 960, 680), &monitors),
+            Some((0, 50, 960, 680)),
+        );
+        // 大部分在左边副屏：留在副屏上，位置照旧。
+        assert_eq!(
+            restore_settings_rect((-700, 50, 960, 680), &monitors),
+            Some((-700, 50, 960, 680)),
+        );
+    }
 
     // ---------------- 全屏感知（3.5） ----------------
 

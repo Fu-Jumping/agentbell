@@ -74,10 +74,23 @@ fn main() {
             settings::open_history_view,
             settings::open_data_folder,
             settings::list_voices,
-            settings::resize_settings,
-            settings::send_test,
-            settings::close_settings
+            settings::get_settings_ui,
+            settings::save_settings_ui,
+            settings::settings_status,
+            settings::settings_toggle_pause,
+            settings::settings_toggle_mute,
+            settings::settings_open_pending_list,
+            settings::send_test
         ])
+        // 设置窗口关掉即销毁：关闭前记下它的大小、位置与最大化状态，下次打开
+        // 照原样恢复（记忆只在本次运行期间，不落盘）。
+        .on_window_event(|window, event| {
+            if window.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    win::remember_settings_window(window);
+                }
+            }
+        })
         .setup(move |app| {
             let _ = state.app.set(app.handle().clone());
             app.manage(state.clone());

@@ -242,6 +242,9 @@ pub struct AppState {
     /// 全局快捷键（本批）注册失败（键位被系统或其他程序占用）的动作：
     /// 设置页「键位被占用，换个组合」标注的依据。换键位或关开关即清出。
     pub hotkey_failed: Mutex<HashSet<HotkeyAction>>,
+    /// 设置窗口的记忆（本次运行期间，不落盘）：上次关闭时的大小位置、是否最大化
+    /// 与上次停留的分类页。关掉重开按它恢复，程序重启回默认。
+    pub settings_win: Mutex<crate::win::SettingsWinMemory>,
     self_ref: OnceLock<Weak<AppState>>,
 }
 
@@ -280,6 +283,7 @@ impl AppState {
             ack_arm_epoch: Mutex::new(0),
             hotkey_bound: Mutex::new(HashMap::new()),
             hotkey_failed: Mutex::new(HashSet::new()),
+            settings_win: Mutex::new(crate::win::SettingsWinMemory::default()),
             self_ref: OnceLock::new(),
         });
         let _ = state.self_ref.set(Arc::downgrade(&state));

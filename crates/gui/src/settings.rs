@@ -2054,12 +2054,91 @@ pub fn send_test(state: tauri::State<'_, Arc<AppState>>) {
     state.emit_test();
 }
 
-#[tauri::command]
-pub fn close_settings(app: tauri::AppHandle) {
-    use tauri::Manager;
-    if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.close();
+// ---------------- 设置窗口的界面状态（本次运行期间，不落盘） ----------------
+
+/// 设置页左栏的分类（按显示顺序）。页面记忆与校验都以这份清单为准：页面里
+/// 各分类页的 `data-page` 取值必须与这里一一对应。
+pub const SETTINGS_PAGE_IDS: [&str; 11] = [
+    "general",
+    "appearance",
+    "indicators",
+    "scope",
+    "dnd",
+    "sound",
+    "voice",
+    "agents",
+    "handoff",
+    "hotkeys",
+    "data",
+];
+
+/// 校验分类名：清单里的原样返回，其余（旧值、手改、空串）一律回第一项「常规」。
+pub fn normalize_settings_page(page: &str) -> &str {
+    if SETTINGS_PAGE_IDS.contains(&page) {
+        page
+    } else {
+        SETTINGS_PAGE_IDS[0]
     }
+}
+
+/// 设置页上次停留的分类：打开窗口时页面先问这个，再决定显示哪一页。
+#[tauri::command]
+pub fn get_settings_ui(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    let page = state
+        .settings_win
+        .lock()
+        .map(|memory| memory.page.clone())
+        .unwrap_or_default();
+    serde_json::json!({ "page": normalize_settings_page(&page) })
+}
+
+/// 设置页切到某一分类时记下，下次打开还停在这一页（只在本次运行期间）。
+#[tauri::command]
+pub fn save_settings_ui(state: tauri::State<'_, Arc<AppState>>, page: String) {
+    let page = normalize_settings_page(&page).to_string();
+    if let Ok(mut memory) = state.settings_win.lock() {
+        memory.page = page;
+    }
+}
+
+/// 设置页左下角「运行状态」的数据：暂停、限时静音、会议模式与待处理条数，
+/// 与托盘角标同一套判断口径。
+fn status_snapshot(state: &AppState) -> serde_json::Value {
+    serde_json::json!({
+        "paused": state.paused_active(),
+        "muted": state.mute_remaining_secs().is_some(),
+        "mute_remaining_secs": state.mute_remaining_secs(),
+        "meeting": state.meeting_active(),
+        "meeting_remaining_secs": state.meeting_remaining_secs(),
+        "pending": state.pending(),
+    })
+}
+
+/// 设置页「运行状态」：窗口可见时页面定期来问，数字与托盘保持一致。
+#[tauri::command]
+pub fn settings_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    status_snapshot(&state)
+}
+
+/// 设置页「暂停 / 恢复」按钮：与托盘菜单同一入口，返回切换后的运行状态。
+#[tauri::command]
+pub fn settings_toggle_pause(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    state.toggle_pause();
+    status_snapshot(&state)
+}
+
+/// 设置页「静音 / 取消」按钮：与静音快捷键同一入口（按「快捷静音默认时长」静音，
+/// 静音中则取消），返回切换后的运行状态。
+#[tauri::command]
+pub fn settings_toggle_mute(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    state.toggle_mute();
+    status_snapshot(&state)
+}
+
+/// 设置页「待处理列表」按钮：与托盘菜单同一入口。
+#[tauri::command]
+pub fn settings_open_pending_list(state: tauri::State<'_, Arc<AppState>>) {
+    state.open_pending_list();
 }
 
 /// 设置页「打开数据文件夹」（本次任务 3）：在文件管理器中打开程序数据目录
@@ -2075,49 +2154,102 @@ pub fn open_data_folder() {
     ));
 }
 
-/// 设置页量好内容高度后回调：把窗口调成刚好放下内容并重新居中。
-/// 好处是加减设置项、系统字体放大或高缩放比下都不会把最后一块内容裁掉；
-/// 上限取当前屏幕工作区，窗口不会高过屏幕（放不下时页面自身可滚动）。
-#[tauri::command]
-pub fn resize_settings(app: tauri::AppHandle, height: f64) {
-    use tauri::Manager;
-
-    let Some(window) = app.get_webview_window("settings") else {
-        return;
-    };
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let inner_h = window
-        .inner_size()
-        .map(|s| s.height as f64 / scale)
-        .unwrap_or(0.0);
-    let width = window
-        .inner_size()
-        .map(|s| s.width as f64 / scale)
-        .unwrap_or(430.0);
-
-    // 标题栏与边框占掉的高度：窗口总高减去客户区高度。
-    let chrome = match (window.outer_size(), window.inner_size()) {
-        (Ok(outer), Ok(inner)) => (outer.height as f64 - inner.height as f64) / scale,
-        _ => 0.0,
-    };
-    let max_inner = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.work_area().size.height as f64 / m.scale_factor() - chrome - 40.0)
-        .unwrap_or(f64::MAX);
-
-    let target = (height + 1.0).clamp(360.0, max_inner.max(360.0));
-    if (inner_h - target).abs() < 2.0 {
-        return;
-    }
-    let _ = window.set_size(tauri::LogicalSize::new(width.max(430.0), target));
-    let _ = window.center();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---------------- 设置页完整性：脚本点名的元素必须在页面里，且只出现一次 ----------------
+    // 设置页是单文件手写页面，控件全靠固定编号接脚本；重排页面时最容易犯的错是
+    // 搬漏一个编号或写重。这几项检查直接读页面源码核对，不依赖浏览器。
+
+    const SETTINGS_HTML: &str = include_str!("../ui/settings.html");
+
+    /// 页面分两段：`<script>` 之前是标记（样式与界面结构），之后是脚本。
+    fn settings_markup_and_script() -> (&'static str, &'static str) {
+        let (markup, rest) = SETTINGS_HTML.split_once("<script>").expect("设置页要有脚本");
+        let script = rest.split_once("</script>").map(|(body, _)| body).unwrap_or(rest);
+        (markup, script)
+    }
+
+    /// 找出文本里所有紧跟在 prefix 后面的双引号串（如 `getElementById("x")` 里的 x）。
+    fn quoted_after<'a>(text: &'a str, prefix: &str) -> Vec<&'a str> {
+        let mut found = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(prefix) {
+            let after = &rest[at + prefix.len()..];
+            if let Some(end) = after.find('"') {
+                found.push(&after[..end]);
+            }
+            rest = after;
+        }
+        found
+    }
+
+    #[test]
+    fn settings_page_markup_ids_are_unique() {
+        let (markup, _) = settings_markup_and_script();
+        let mut ids = quoted_after(markup, "id=\"");
+        ids.sort_unstable();
+        let duplicate = ids.windows(2).find(|pair| pair[0] == pair[1]);
+        assert!(
+            duplicate.is_none(),
+            "设置页里有重复的元素编号：{:?}",
+            duplicate.map(|pair| pair[0])
+        );
+    }
+
+    #[test]
+    fn settings_page_script_finds_every_element_it_names() {
+        let (markup, script) = settings_markup_and_script();
+        // 动态拼出来的编号（"tier-" + key 这类）以连字符结尾，不在这里核对。
+        for id in quoted_after(script, "getElementById(\"") {
+            if id.ends_with('-') {
+                continue;
+            }
+            let marker = format!("id=\"{id}\"");
+            let count = markup.matches(&marker).count();
+            assert_eq!(
+                count, 1,
+                "脚本引用的 #{id} 应在页面里恰好出现一次，实际 {count} 次"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_page_every_bound_seg_has_options() {
+        let (markup, script) = settings_markup_and_script();
+        let bound = quoted_after(script, "bindSeg(document.getElementById(\"");
+        assert!(bound.len() >= 20, "分段控件绑定数量异常：{}", bound.len());
+        for seg in bound {
+            let marker = format!("id=\"{seg}\"");
+            let start = markup
+                .find(&marker)
+                .unwrap_or_else(|| panic!("绑定的分段控件 #{seg} 不在页面里"));
+            let end = markup[start..].find("</div>").unwrap_or(markup.len() - start) + start;
+            let block = &markup[start..end];
+            assert!(block.contains("data-v="), "分段控件 #{seg} 没有任何选项");
+        }
+    }
+
+    #[test]
+    fn settings_page_pages_match_backend_list() {
+        let (markup, _) = settings_markup_and_script();
+        let mut pages = quoted_after(markup, "data-page=\"");
+        pages.sort_unstable();
+        pages.dedup();
+        let mut expected: Vec<&str> = SETTINGS_PAGE_IDS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(pages, expected, "页面里的分类页与后台 SETTINGS_PAGE_IDS 不一致");
+    }
+
+    #[test]
+    fn settings_page_name_falls_back_to_general() {
+        assert_eq!(normalize_settings_page("sound"), "sound");
+        assert_eq!(normalize_settings_page("data"), "data");
+        assert_eq!(normalize_settings_page("general"), "general");
+        assert_eq!(normalize_settings_page(""), SETTINGS_PAGE_IDS[0]);
+        assert_eq!(normalize_settings_page("no-such-page"), SETTINGS_PAGE_IDS[0]);
+    }
 
     #[test]
     fn position_roundtrip() {

@@ -13,833 +13,1200 @@
     --text: light-dark(#26262c, #f5f5f7);
     --text-title: light-dark(#16161b, #f8f8fa);
     --text-dim: light-dark(rgba(0, 0, 0, 0.64), rgba(255, 255, 255, 0.55));
-    --text-faint: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.42));
+    --text-faint: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.54));
     --border: light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.09));
     --border-soft: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.07));
     --panel: light-dark(#ffffff, #1e2026);
     --page: light-dark(#f4f4f7, #16181d);
+    --sidebar: light-dark(#ebebee, #121419);
     --ghost-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06));
     --ghost-bg-hover: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
     --ghost-text: light-dark(rgba(0, 0, 0, 0.66), rgba(255, 255, 255, 0.72));
     --cell: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
     --screen: light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.28));
+    --danger: #dc2626;
+    --warn: light-dark(#b45309, #fbbf24);
+    --shadow: light-dark(0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35));
   }
 
   html, body {
     margin: 0; height: 100%;
+    overflow: hidden;
     background: var(--page);
     font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  body { color: var(--text); font-size: 13px; }
 
   /* flex 子项按 stretch 拉伸时会把 padding 算在宽度之外，统一改成 border-box。 */
   *, *::before, *::after { box-sizing: border-box; }
 
-  main {
-    box-sizing: border-box;
-    height: 100%;
+  body {
     display: flex; flex-direction: column;
-    padding: 16px 22px 12px;
-    gap: 4px;
-    overflow-y: auto;
+    color: var(--text); font-size: 14px;
   }
 
-  section {
+  /* .item / .group 自带 display，hidden 属性要压得过它。 */
+  [hidden] { display: none !important; }
+
+  .icon {
+    width: 16px; height: 16px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  .app { flex: 1; display: flex; min-height: 0; }
+
+  /* ---- 左栏：程序名、搜索、分类导航、运行状态 ---- */
+  .sidebar {
+    width: 224px; flex: none;
+    display: flex; flex-direction: column; min-height: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border-soft);
+  }
+  /* ---- 自绘标题栏（无边框窗口）：左栏顶部的程序名行与右栏顶部的窗口按钮行 ----
+     两行同为 36 高、各自连在所在的栏上，整条按住即可拖动窗口、双击最大化。 */
+  .titlebar {
+    flex: none; height: 36px;
+    display: flex; align-items: center; justify-content: flex-end;
+    user-select: none;
+  }
+  .caption { display: flex; height: 100%; }
+  .caption-btn {
+    width: 46px; height: 100%; padding: 0;
+    display: flex; align-items: center; justify-content: center;
+    border: none; border-radius: 0; background: transparent; color: var(--text);
+  }
+  .caption-btn:hover { background: var(--ghost-bg-hover); }
+  .caption-btn:active { transform: none; background: var(--ghost-bg-hover); }
+  .caption-btn.close:hover { background: #c42b1c; color: #ffffff; }
+  .caption-icon { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+  /* 最大化按钮：窗口最大化时换成「还原」图标。 */
+  #captionMax .glyph-restore { display: none; }
+  #captionMax.maximized .glyph-max { display: none; }
+  #captionMax.maximized .glyph-restore { display: inline; }
+
+  .brand {
+    height: 36px;
+    display: flex; align-items: center; gap: 9px;
+    padding: 0 16px;
+    color: var(--text-title); font-size: 14px; font-weight: 650;
+    user-select: none;
+  }
+  .brand .icon { width: 18px; height: 18px; color: var(--accent); }
+  .brand-sub { margin-left: 2px; font-weight: 500; color: var(--text-dim); }
+  .search { position: relative; padding: 0 10px 8px; }
+  .search .icon {
+    position: absolute; left: 21px; top: 9px;
+    width: 14px; height: 14px;
+    color: var(--text-faint); pointer-events: none;
+  }
+  .search input {
+    width: 100%; font: inherit; font-size: 13px; color: var(--text);
+    padding: 7px 10px 7px 30px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel); outline: none;
+  }
+  .search input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .search input::placeholder { color: var(--text-faint); }
+
+  .nav { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 8px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+  .nav button {
+    display: flex; align-items: center; gap: 10px;
+    width: 100%; padding: 7px 10px;
+    text-align: left; font: inherit; font-size: 13.5px;
+    color: var(--text); border: none; border-radius: 8px;
+    background: transparent; cursor: pointer;
+  }
+  .nav button:hover { background: var(--ghost-bg); }
+  .nav button:active { background: var(--ghost-bg-hover); }
+  .nav button[aria-current="page"] {
+    background: var(--panel); color: var(--text-title);
+    font-weight: 600; box-shadow: var(--shadow);
+  }
+  .nav .icon { color: var(--text-dim); }
+  .nav button[aria-current="page"] .icon { color: var(--accent); }
+  .nav .sep { height: 1px; margin: 6px 10px; background: var(--border-soft); }
+  .results button span {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .results button small { margin-left: auto; flex: none; font-size: 12px; color: var(--text-faint); }
+  .results .none { padding: 10px 12px; font-size: 12.5px; color: var(--text-faint); }
+
+  .status {
+    flex: none; padding: 12px 14px 14px;
+    border-top: 1px solid var(--border-soft);
+    font-size: 12.5px;
+  }
+  .status-line {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; font-weight: 600; color: var(--text-title);
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--accent); }
+  .status[data-tone="paused"] .status-dot,
+  .status[data-tone="meeting"] .status-dot { background: var(--warn); }
+  .status-sub { margin-top: 4px; min-height: 17px; color: var(--text-dim); }
+  /* 三个按钮并成整齐的一排：文字都控制在三字以内，窄栏里也不换行。 */
+  .status .actions { display: flex; gap: 6px; margin-top: 10px; }
+  .status .actions button { flex: 1 1 0; min-width: 0; padding: 5px 4px; white-space: nowrap; }
+
+  /* ---- 右栏：分类页（每页若干分组卡片，每个设置行左名称右控件） ---- */
+  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+  /* 内容区往下滚之后，标题栏下沿出现一条淡阴影：看得出上面还有内容。 */
+  .content::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 36px; height: 8px;
+    box-shadow: inset 0 1px 0 var(--border-soft), 0 4px 8px -4px rgba(0, 0, 0, 0.22);
+    opacity: 0; transition: opacity 140ms ease; pointer-events: none;
+  }
+  .content.scrolled::after { opacity: 1; }
+  .scroll {
+    flex: 1; min-height: 0; overflow-y: auto;
+    padding: 8px 28px 28px;
+    scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+  }
+  .page { display: none; }
+  .page.active { display: block; }
+  .page-inner { max-width: 860px; }
+  h1 { margin: 0 0 14px; font-size: 22px; font-weight: 650; color: var(--text-title); }
+
+  .group {
     background: var(--panel);
     border: 1px solid var(--border-soft);
     border-radius: 12px;
-    padding: 13px 16px;
-    flex: none;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow);
+  }
+  .group-title { margin: 0; padding: 12px 18px 4px; font-size: 12.5px; font-weight: 650; color: var(--text-dim); }
+  .group-title + .item { border-top: none; }
+
+  /* 设置行：默认「左名称+说明、右控件」一行；窗口窄到放不下时控件自动换到下一行，
+     说明文字始终保得住可读的宽度（弹性基准 300 宽），不会被挤成细条。 */
+  .item {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 6px 24px;
+    padding: 12px 18px;
+  }
+  .item + .item { border-top: 1px solid var(--border-soft); }
+  /* 挂在某个开关下面的从属设置：缩进并带一条竖向引导线。 */
+  .item.sub { padding-left: 44px; position: relative; }
+  .item.sub::before {
+    content: ""; position: absolute; left: 28px; top: 14px; bottom: 14px;
+    width: 1px; background: var(--border);
+  }
+  /* 控件占满整行的设置（多行文本框、成排按钮）：控件从下一行左侧起排。 */
+  .item.stack { flex-direction: column; align-items: stretch; }
+  .item.stack > .item-control { margin-left: 0; justify-content: flex-start; margin-top: 10px; }
+  .item-text { flex: 1 1 300px; min-width: 0; }
+  label.item-text { cursor: pointer; }
+  .item-label { display: block; color: var(--text-title); font-size: 14px; font-weight: 500; }
+  .hint {
+    display: block; margin-top: 3px;
+    font-size: 12.5px; line-height: 1.5; color: var(--text-faint);
+  }
+  .item-control {
+    flex: 0 0 auto; margin-left: auto; max-width: 100%;
+    display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
+  }
+  .off { opacity: 0.4; pointer-events: none; }
+  .dim { opacity: 0.45; }
+  #posLabel { color: var(--text-dim); }
+  #saveHint.error, .hk-bad { color: var(--danger); font-weight: 600; }
+
+  /* 搜索跳转时短暂高亮目标行。 */
+  .item.flash { animation: flash 1.6s ease-out; }
+  @keyframes flash {
+    0%, 35% { background: var(--accent-soft); }
+    100% { background: transparent; }
   }
 
-  h2 {
-    margin: 0 0 9px;
-    font-size: 13.5px; font-weight: 650;
-    color: var(--text-title);
+  /* ---- 过渡：切分类时内容淡入、确认弹窗放大淡入、遮罩淡入 ---- */
+  .page.active .page-inner { animation: page-in 150ms ease-out; }
+  @keyframes page-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
   }
+  dialog.modal[open] { animation: pop-in 140ms ease-out; }
+  @keyframes pop-in {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: none; }
+  }
+  dialog.modal[open]::backdrop { animation: fade-in 140ms ease-out; }
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  /* 系统开了「减弱动态效果」，或本程序设置里开了「减弱弹窗与光晕动态效果」：
+     动画和过渡基本关掉（搜索跳转的高亮保留，只是不再渐隐）。 */
+  @media (prefers-reduced-motion: reduce) {
+    *:not(.item.flash), *::before, *::after {
+      animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
+    }
+  }
+  html.reduce-motion *:not(.item.flash), html.reduce-motion *::before, html.reduce-motion *::after {
+    animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
+  }
+
+  /* 搜索结果里命中搜索词的字加粗。 */
+  mark { background: transparent; color: var(--text-title); font-weight: 650; }
 
   /* ---- 位置九宫格：外框模拟屏幕，格子里的小圆角块代表卡片 ---- */
   .grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
-    padding: 10px;
-    border-radius: 10px;
-    border: 1.5px solid var(--border);
-    background: var(--screen);
+    width: 228px;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+    padding: 10px; border-radius: 10px;
+    border: 1.5px solid var(--border); background: var(--screen);
   }
   .cell {
-    height: 44px;
-    border: 1px solid var(--border-soft);
-    border-radius: 9px;
-    background: var(--cell);
-    cursor: pointer;
-    display: flex; align-items: center; justify-content: center;
-    padding: 0;
+    height: 40px;
+    border: 1px solid var(--border-soft); border-radius: 9px;
+    background: var(--cell); cursor: pointer;
+    display: flex; align-items: center; justify-content: center; padding: 0;
     transition: background 120ms ease, border-color 120ms ease;
   }
   .cell:hover { border-color: var(--accent); }
   .cell i {
-    display: block; width: 26px; height: 15px;
-    border-radius: 4px;
-    background: var(--text-faint);
-    opacity: 0.55;
+    display: block; width: 26px; height: 15px; border-radius: 4px;
+    background: var(--text-faint); opacity: 0.55;
     transition: background 120ms ease, opacity 120ms ease;
   }
   .cell.on { background: var(--accent-soft); border-color: var(--accent); }
   .cell.on i { background: var(--accent); opacity: 1; }
 
-  .hint { margin: 8px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-faint); }
-  #posLabel { color: var(--text-dim); }
-  #saveHint.error { color: #dc2626; font-weight: 600; }
-  /* 全局快捷键行下的占用标注（本批）：醒目的红色提示，替代默认的浅灰说明。 */
-  .hk-bad { color: #dc2626; font-weight: 600; }
-  footer .hint { margin: 0; }
-
-  /* ---- 行控件：标签在左、控件在右；.sub 是挂在开关下面的子项（缩进对齐开关文字） ---- */
-  .row { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
-  .sub { margin-left: 44px; }
-  .off { opacity: 0.4; pointer-events: none; }
-
-  select {
-    font-family: inherit; font-size: 13px; color: var(--text);
-    padding: 3px 8px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--panel);
-    max-width: 190px;
-  }
-  input[type="time"] {
-    font-family: inherit; font-size: 13px; color: var(--text);
-    padding: 3px 6px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--panel);
-  }
-  /* ---- 屏蔽词输入块（第 6 波 mute-keywords）：多行文本框，与子项行同样缩进 ---- */
-  .kw-row {
-    display: flex; align-items: flex-start; gap: 12px;
-    padding: 5px 0;
-    margin-left: 44px;
-  }
-  .kw-row > span { flex: none; line-height: 30px; }
-  .kw-row textarea {
-    flex: 1;
-    font-family: inherit; font-size: 12.5px; color: var(--text);
-    padding: 5px 9px; border-radius: 8px;
-    border: 1px solid var(--border); background: var(--panel);
-    resize: none; line-height: 1.5; min-height: 54px;
-  }
-  .kw-row textarea:focus { border-color: var(--accent); outline: none; }
-  .times { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
-  .times span { color: var(--text-dim); }
-
-  /* ---- 开关 ---- */
-  .toggle {
-    display: flex; align-items: center; gap: 10px;
-    padding: 5px 0;
-    cursor: pointer;
-    user-select: none;
-  }
+  /* ---- 开关（Windows 11 样式：关时空心圆点，开时实心圆点靠右） ---- */
+  .toggle { display: inline-flex; align-items: center; cursor: pointer; user-select: none; }
   .toggle input { display: none; }
   .switch {
     position: relative; flex: none;
-    width: 34px; height: 20px;
-    border-radius: 999px;
-    background: var(--cell);
-    border: 1px solid var(--border);
-    transition: background 140ms ease;
+    width: 40px; height: 20px; border-radius: 999px;
+    background: transparent; border: 1px solid var(--text-dim);
+    transition: background 140ms ease, border-color 140ms ease;
   }
   .switch::after {
     content: "";
-    position: absolute; left: 2px; top: 2px;
-    width: 14px; height: 14px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-    transition: transform 140ms ease;
+    position: absolute; left: 4px; top: 4px; width: 10px; height: 10px;
+    border-radius: 50%; background: var(--text-dim);
+    transition: left 140ms ease, top 140ms ease, width 140ms ease, height 140ms ease, background 140ms ease;
   }
   .toggle input:checked + .switch { background: var(--accent); border-color: var(--accent); }
-  .toggle input:checked + .switch::after { transform: translateX(14px); }
+  .toggle input:checked + .switch::after { left: 22px; top: 3px; width: 12px; height: 12px; background: #fff; }
   .toggle input:disabled + .switch { opacity: 0.5; cursor: not-allowed; }
+  .toggle input:focus-visible + .switch { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .toggle:not(:has(input:checked)):not(:has(input:disabled)):hover .switch { border-color: var(--text-dim); }
 
-  .volume {
-    display: flex; align-items: center; gap: 12px;
-    padding: 5px 0 1px;
-  }
-  .volume input[type="range"] {
-    flex: 1;
-    accent-color: var(--accent);
-  }
-  .vol-val {
-    min-width: 34px; text-align: right;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
-  }
-  .volume.off input[type="range"] { opacity: 0.4; pointer-events: none; }
-
-  /* ---- 提示音来源：系统默认 / 自定义 ---- */
-  .sound-src {
-    display: flex; align-items: center; gap: 8px;
-    margin: 1px 0 0 44px;
-  }
-  .sound-tier {
-    display: flex; align-items: center; gap: 8px;
-    margin: 6px 0 0 44px;
-  }
-  .tier-label { flex: none; }
+  /* ---- 分段按钮 ---- */
   .seg {
     display: inline-flex; gap: 2px; padding: 2px;
-    border-radius: 8px;
-    background: var(--cell);
-    border: 1px solid var(--border);
+    border-radius: 8px; background: var(--cell); border: 1px solid var(--border);
   }
   .seg button {
-    padding: 3px 10px;
-    font-size: 12px; font-weight: 600;
+    padding: 4px 12px; font-size: 12.5px; font-weight: 600;
     border-radius: 6px; border: none;
     background: transparent; color: var(--text-dim);
   }
   .seg button.on {
-    background: var(--panel);
-    color: var(--accent);
+    background: var(--panel); color: var(--accent);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
   }
-  .spacer { flex: 1; }
-  .mini { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
-  .dim { opacity: 0.45; }
-  #soundLabel { margin: 6px 0 0 44px; }
+  .seg button:not(.on):not(:disabled):hover { color: var(--text); }
+  .seg button:disabled { cursor: default; }
 
-  /* ---- 底栏 ---- */
-  footer {
-    margin-top: auto;
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 12px;
+  select {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    padding: 5px 26px 5px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background-color: var(--panel);
+    appearance: none; cursor: pointer;
+    background-repeat: no-repeat; background-position: right 8px center; background-size: 10px;
+    background-image: light-dark(
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555555' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aaaaaa' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")
+    );
+    min-width: 150px; max-width: 100%;
   }
-  .btns { display: flex; gap: 10px; }
+  input[type="time"] {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    padding: 4px 8px; border-radius: 8px;
+    border: 1px solid var(--border); background-color: var(--panel);
+  }
+  .times { display: flex; align-items: center; gap: 8px; }
+  .times span { color: var(--text-dim); }
+  textarea {
+    font-family: inherit; font-size: 13px; color: var(--text);
+    width: 100%; margin-top: 8px; padding: 7px 10px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--panel);
+    resize: vertical; line-height: 1.5; min-height: 58px;
+  }
+  /* 下拉、时间、多行输入框：悬停时边框略深，聚焦时描一圈主题色。 */
+  select:not(:disabled):hover, input[type="time"]:not(:disabled):hover, textarea:not(:disabled):hover {
+    border-color: var(--text-faint);
+  }
+  select:focus-visible, input[type="time"]:focus, textarea:focus {
+    border-color: var(--accent); outline: none;
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+
+  .volume { display: flex; align-items: center; gap: 10px; min-width: 260px; }
+  .volume input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--accent); }
+  .vol-val { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+
+  /* ---- 底栏：自动保存提示 + 常用入口 ---- */
+  .statusbar {
+    flex: none; min-height: 44px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 8px 16px 8px 28px;
+    border-top: 1px solid var(--border-soft); background: var(--sidebar);
+  }
+  .statusbar .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .statusbar .btns { display: flex; flex: none; gap: 8px; }
 
   button {
     font-family: inherit; font-size: 13px; font-weight: 600;
-    padding: 7px 16px; border-radius: 9px; border: 1px solid transparent;
+    padding: 7px 16px; border-radius: 8px; border: 1px solid transparent;
     cursor: pointer; color: var(--text);
     transition: background 120ms ease, filter 120ms ease;
   }
   button:active { transform: scale(0.97); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .primary { color: var(--accent-ink); background: var(--accent); border-color: rgba(0, 0, 0, 0.16); }
   .primary:hover { filter: brightness(1.09); }
   .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
   .ghost:hover { background: var(--ghost-bg-hover); }
-  /* 危险动作进入二次确认态（恢复默认设置 / 清空历史）：醒目的红色字与边框。 */
-  .ghost.danger { color: #dc2626; border-color: #dc2626; background: transparent; }
-  .ghost.danger:hover { background: rgba(220, 38, 38, 0.08); }
+  .mini { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; }
+
+  /* ---- 危险动作的确认弹窗（清空历史 / 恢复默认） ---- */
+  dialog.modal {
+    border: none; padding: 0; border-radius: 12px;
+    background: var(--panel); color: var(--text);
+    width: min(420px, calc(100vw - 48px));
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  }
+  dialog.modal::backdrop { background: rgba(0, 0, 0, 0.4); }
+  .modal-card { padding: 20px 22px 18px; }
+  .modal-card h2 { margin: 0 0 8px; font-size: 16px; color: var(--text-title); }
+  .modal-card p { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text-dim); }
+  .modal-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .danger { color: #ffffff; background: var(--danger); border-color: transparent; }
+  .danger:hover { filter: brightness(1.08); }
+
+  /* 窗口收到最窄时收紧留白，保证左名称右控件仍放得下。 */
+  @media (max-width: 880px) {
+    .scroll { padding: 6px 20px 24px; }
+    .item { padding: 11px 14px; gap: 6px 16px; }
+    .item.sub { padding-left: 36px; }
+    .item.sub::before { left: 22px; }
+    .statusbar { padding-left: 20px; }
+  }
+
+  /* 窗口收到最矮（560）时左栏收紧间距，让 11 个分类尽量一屏放下；
+     实在放不下时分类列表可滚动，切换分类会把选中项滚到可见范围。 */
+  @media (max-height: 620px) {
+    .titlebar, .brand { height: 32px; }
+    .search { padding-bottom: 6px; }
+    .nav { padding: 0 8px 4px; }
+    .nav button { padding: 4px 10px; }
+    .nav .sep { margin: 4px 10px; }
+    .status { padding: 10px 14px 12px; }
+    .status .actions { margin-top: 8px; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <section>
-    <h2>弹窗</h2>
-    <div class="grid" id="grid" role="group" aria-label="选择提醒卡片出现的位置"></div>
-    <p class="hint" id="posLabel"></p>
-    <div id="screenBox" hidden>
-      <div class="row">
-        <span>出现屏幕</span>
-        <div class="seg" id="screenSeg" role="radiogroup" aria-label="提醒卡片出现的屏幕">
-          <button type="button" role="radio" data-v="follow_mouse">跟随鼠标</button>
-          <button type="button" role="radio" data-v="primary">主屏</button>
+<!-- 图标：导航与搜索用的小线条图形，按编号引用，避免每处重复整段路径。 -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+  <symbol id="i-general" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-appearance" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></symbol>
+  <symbol id="i-indicators" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-scope" viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+  <symbol id="i-dnd" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></symbol>
+  <symbol id="i-agents" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-handoff" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></symbol>
+  <symbol id="i-hotkeys" viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></symbol>
+  <symbol id="i-data" viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></symbol>
+  <symbol id="i-min" viewBox="0 0 10 10"><line x1="0" y1="5" x2="10" y2="5"/></symbol>
+  <symbol id="i-max" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 10 10"><path d="M2.5 2.5V0.5h7v7h-2"/><rect x="0.5" y="2.5" width="7" height="7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand" data-tauri-drag-region="deep"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>AgentBell<span class="brand-sub">设置</span></div>
+    <div class="search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="search" id="searchInput" placeholder="搜索设置  Ctrl+F" aria-label="搜索设置" autocomplete="off" />
+    </div>
+    <nav class="nav" id="navList" aria-label="设置分类">
+      <button type="button" data-page="general"><svg class="icon" aria-hidden="true"><use href="#i-general"/></svg>常规</button>
+      <button type="button" data-page="appearance"><svg class="icon" aria-hidden="true"><use href="#i-appearance"/></svg>提醒样式</button>
+      <button type="button" data-page="indicators"><svg class="icon" aria-hidden="true"><use href="#i-indicators"/></svg>常驻指示</button>
+      <button type="button" data-page="scope"><svg class="icon" aria-hidden="true"><use href="#i-scope"/></svg>提醒范围</button>
+      <button type="button" data-page="dnd"><svg class="icon" aria-hidden="true"><use href="#i-dnd"/></svg>免打扰</button>
+      <div class="sep" role="separator"></div>
+      <button type="button" data-page="sound"><svg class="icon" aria-hidden="true"><use href="#i-sound"/></svg>提示音</button>
+      <button type="button" data-page="voice"><svg class="icon" aria-hidden="true"><use href="#i-voice"/></svg>语音播报</button>
+      <div class="sep" role="separator"></div>
+      <button type="button" data-page="agents"><svg class="icon" aria-hidden="true"><use href="#i-agents"/></svg>助手与项目</button>
+      <button type="button" data-page="handoff"><svg class="icon" aria-hidden="true"><use href="#i-handoff"/></svg>点击与回跳</button>
+      <div class="sep" role="separator"></div>
+      <button type="button" data-page="hotkeys"><svg class="icon" aria-hidden="true"><use href="#i-hotkeys"/></svg>快捷键</button>
+      <button type="button" data-page="data"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>历史与备份</button>
+    </nav>
+    <div class="nav results" id="resultList" aria-label="搜索结果" hidden></div>
+    <div class="status" id="statusBox" data-tone="ok">
+      <div class="status-line"><span class="status-dot"></span><span id="statusMain">运行中</span></div>
+      <div class="status-sub" id="statusSub"></div>
+      <div class="actions">
+        <button type="button" class="ghost mini" id="statusPause">暂停</button>
+        <button type="button" class="ghost mini" id="statusMute">静音</button>
+        <button type="button" class="ghost mini" id="statusList" title="打开待处理列表">待处理</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="content">
+    <!-- 自绘标题栏：整条可拖动窗口（双击最大化），右侧是三个窗口按钮。 -->
+    <div class="titlebar" data-tauri-drag-region="deep">
+      <div class="caption">
+        <button type="button" class="caption-btn" id="captionMin" title="最小化" aria-label="最小化"><svg class="icon caption-icon" aria-hidden="true"><use href="#i-min"/></svg></button>
+        <button type="button" class="caption-btn" id="captionMax" title="最大化" aria-label="最大化"><svg class="icon caption-icon glyph-max" aria-hidden="true"><use href="#i-max"/></svg><svg class="icon caption-icon glyph-restore" aria-hidden="true"><use href="#i-restore"/></svg></button>
+        <button type="button" class="caption-btn close" id="captionClose" title="关闭" aria-label="关闭"><svg class="icon caption-icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+    </div>
+    <div class="scroll" id="scroll">
+
+      <!-- 常规 -->
+      <section class="page" data-page="general">
+        <div class="page-inner">
+          <h1>常规</h1>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="autostart"><span class="item-label">开机自动启动</span><span class="hint">登录 Windows 后在托盘待命。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="autostart" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">启动补发</span><span class="hint">程序重新打开后把积压的提醒补弹出来；待确认与出错积多久都补发，普通通报按下面的「通报保留」决定补到多久之前。</span></div>
+              <div class="item-control">
+                <div class="seg" id="replaySeg" role="radiogroup" aria-label="启动后补发积压提醒">
+                  <button type="button" role="radio" data-v="normal">默认补发</button>
+                  <button type="button" role="radio" data-v="important_only">只补重要</button>
+                  <button type="button" role="radio" data-v="none">全不补</button>
+                </div>
+              </div>
+            </div>
+            <div class="item" id="windowRow">
+              <div class="item-text"><span class="item-label">通报保留</span><span class="hint">只对普通通报生效；选了「只补重要」或「全不补」时此项不生效。</span></div>
+              <div class="item-control">
+                <div class="seg" id="windowSeg" role="radiogroup" aria-label="普通通报补发保留档">
+                  <button type="button" role="radio" data-v="one_hour">1 小时</button>
+                  <button type="button" role="radio" data-v="twelve_hours">12 小时</button>
+                  <button type="button" role="radio" data-v="twenty_four_hours">24 小时</button>
+                  <button type="button" role="radio" data-v="off">不补</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">托盘左键</span><span class="hint">点任务栏右下角托盘小图标执行的动作：智能切换＝待处理 2 条及以上开列表、否则显示最后一条卡片（默认）；其余固定打开对应入口或切换暂停。右键菜单不受影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="trayClickSeg" role="radiogroup" aria-label="托盘图标左键单击的动作">
+                  <button type="button" role="radio" data-v="smart">智能切换</button>
+                  <button type="button" role="radio" data-v="pending_list">待处理列表</button>
+                  <button type="button" role="radio" data-v="history">历史记录</button>
+                  <button type="button" role="radio" data-v="settings">设置</button>
+                  <button type="button" role="radio" data-v="toggle_pause">暂停恢复</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
-      <p class="hint">多显示器时提醒卡片落在哪块屏；主屏是系统设置里标为主显示器的那块。</p>
-    </div>
-    <div class="row">
-      <span>停留时长</span>
-      <div class="seg" id="hideSeg" role="radiogroup" aria-label="普通提醒停留时长">
-        <button type="button" role="radio" data-v="5">5 秒</button>
-        <button type="button" role="radio" data-v="8">8 秒</button>
-        <button type="button" role="radio" data-v="15">15 秒</button>
-        <button type="button" role="radio" data-v="30">30 秒</button>
-        <button type="button" role="radio" data-v="0">不收起</button>
-      </div>
-    </div>
-    <label class="toggle" id="needsInputHideToggle">
-      <input type="checkbox" id="needsInputAutoHide" />
-      <span class="switch"></span>
-      <span>待确认卡片也自动收起</span>
-    </label>
-    <p class="hint">按上面的停留时长收起；收起后提醒仍留在托盘待处理里。</p>
-    <div class="row">
-      <span>普通级别</span>
-      <div class="seg" id="styleSeg" role="radiogroup" aria-label="普通级别提示形式">
-        <button type="button" role="radio" data-v="card">弹卡片</button>
-        <button type="button" role="radio" data-v="bar">细横条</button>
-      </div>
-    </div>
-    <p class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</p>
-    <div class="row">
-      <span>横条停留</span>
-      <div class="seg" id="barLingerSeg" role="radiogroup" aria-label="细横条停留多久滑走">
-        <button type="button" role="radio" data-v="3">3 秒</button>
-        <button type="button" role="radio" data-v="5">5 秒</button>
-        <button type="button" role="radio" data-v="8">8 秒</button>
-      </div>
-    </div>
-    <p class="hint">细横条弹出后停留这几秒就自动滑走，默认 5 秒（现状）；普通级别选「弹卡片」时走上面的「停留时长」，与此无关。</p>
-    <div class="row">
-      <span>提醒形式</span>
-      <div class="seg" id="alertStyleSeg" role="radiogroup" aria-label="提醒形式">
-        <button type="button" role="radio" data-v="card">弹卡片</button>
-        <button type="button" role="radio" data-v="system_notification">系统通知</button>
-      </div>
-    </div>
-    <p class="hint">选系统通知时，提醒改由 Windows 右下角的系统通知弹出，并自动留在通知中心（任务栏右下角时间旁点开的面板）；提醒照常进托盘待处理、留历史、计数，语音与提示音不受影响。</p>
-    <div class="row">
-      <span>提醒界面主题</span>
-      <div class="seg" id="uiThemeSeg" role="radiogroup" aria-label="提醒界面主题">
-        <button type="button" role="radio" data-v="follow_system">跟随系统</button>
-        <button type="button" role="radio" data-v="dark">深色</button>
-        <button type="button" role="radio" data-v="light">浅色</button>
-      </div>
-    </div>
-    <p class="hint">作用于卡片、细横条、遮罩与悬浮胶囊的自绘配色，换档即时生效、不用重启；跟随系统交给 Windows 的深浅色设置，读不了时如实退回固定深色。边缘光晕本身是级别色光带，不受主题影响。</p>
-    <div class="row">
-      <span>弹窗大小与字号</span>
-      <div class="seg" id="densitySeg" role="radiogroup" aria-label="弹窗大小与字号">
-        <button type="button" role="radio" data-v="compact">紧凑</button>
-        <button type="button" role="radio" data-v="standard">标准</button>
-        <button type="button" role="radio" data-v="large">大字</button>
-      </div>
-    </div>
-    <p class="hint">紧凑＝卡片更窄更矮、正文最多 2 行，小屏省桌面空间；标准＝默认，与原来一致；大字＝字号与按钮放大，高分屏或离屏幕较远时更易读。作用于弹出的卡片、细横条与待处理列表，换档即时生效：挂着的卡片当场重排。</p>
-    <label class="toggle">
-      <input type="checkbox" id="privacyHideDetails" />
-      <span class="switch"></span>
-      <span>防窥模式（隐藏详情与项目名）</span>
-    </label>
-    <p class="hint">开着时弹出的卡片、待处理列表、全屏确认卡与 Windows 系统通知只显示助手名、提醒类型与对话标题，正文详情与项目名不再展示——投屏开会或有人围观时也不泄密；历史留底不受影响，事后回看仍是完整内容，托盘「显示最后一条」也照常看全。默认关。</p>
-    <label class="toggle">
-      <input type="checkbox" id="reduceMotion" />
-      <span class="switch"></span>
-      <span>减弱弹窗与光晕动态效果</span>
-    </label>
-    <p class="hint">开着时提醒直接平稳出现：卡片不再弹跳入场、不播脉冲光圈，细横条直接显现，边缘光晕改为柔和常亮不闪烁，全屏遮罩直接显现。对反复闪烁眼花、远程桌面动画卡顿的场合有用；默认关，保留全部现有动画。</p>
-    <div class="row">
-      <span>托盘左键</span>
-      <div class="seg" id="trayClickSeg" role="radiogroup" aria-label="托盘图标左键单击的动作">
-        <button type="button" role="radio" data-v="smart">智能切换</button>
-        <button type="button" role="radio" data-v="pending_list">待处理列表</button>
-        <button type="button" role="radio" data-v="history">历史记录</button>
-        <button type="button" role="radio" data-v="settings">设置</button>
-        <button type="button" role="radio" data-v="toggle_pause">暂停恢复</button>
-      </div>
-    </div>
-    <p class="hint">点任务栏右下角托盘小图标执行的动作：智能切换＝待处理 2 条及以上开列表、否则显示最后一条卡片（默认）；其余固定打开对应入口或切换暂停。右键菜单不受影响。</p>
-    <div class="row">
-      <span>点击卡片</span>
-      <div class="seg" id="cardClickSeg" role="radiogroup" aria-label="点击卡片标题或正文空白处的动作">
-        <button type="button" role="radio" data-v="session">打开对话</button>
-        <button type="button" role="radio" data-v="workspace">打开项目</button>
-        <button type="button" role="radio" data-v="ack">确认掉</button>
-      </div>
-    </div>
-    <p class="hint">点卡片标题或正文区域执行这里选的动作：打开对话＝与右下角跳转按钮同一落点；打开项目＝去工作区或项目文件夹，不跳对话；确认掉＝与「知道了」一致，清卡不代表对任何事点了确认。两个按钮不受影响。</p>
-    <label class="toggle">
-      <input type="checkbox" id="ackDoubleClick" />
-      <span class="switch"></span>
-      <span>确认需二次点击</span>
-    </label>
-    <p class="hint">开着时点「知道了」先变成「再点一次确认」，2 秒内再点一次才清卡，超时自动还原；待处理列表里的「×」确认不受影响。默认关。</p>
-    <div class="row">
-      <span>知道了范围</span>
-      <div class="seg" id="ackScopeSeg" role="radiogroup" aria-label="卡片「知道了」确认的范围">
-        <button type="button" role="radio" data-v="all">清空全部</button>
-        <button type="button" role="radio" data-v="current">仅当前条</button>
-      </div>
-    </div>
-    <p class="hint">多张卡片同时挂着时点「知道了」清掉哪些：清空全部＝一次清完（默认）；仅当前条＝只撤正在看的这一张，其余留在待处理列表里接着看。点击卡片的「确认掉」动作同一套规则，列表底部的「全部确认」不受影响。</p>
-    <div class="row">
-      <span>重要卡挂着时</span>
-      <div class="seg" id="suppressedSeg" role="radiogroup" aria-label="重要提醒挂着屏时后到新提醒的处理">
-        <button type="button" role="radio" data-v="keep_silent">静音</button>
-        <button type="button" role="radio" data-v="keep_sound">照常出声</button>
-        <button type="button" role="radio" data-v="replace">新卡顶上</button>
-      </div>
-    </div>
-    <p class="hint">待确认或出错卡片挂屏时又来了低一级的新提醒：静音＝不打扰（默认，新提醒留在后台）；照常出声＝原卡不动、提示音语音照放；新卡顶上＝新提醒直接弹卡，原重要提醒留在待处理列表。</p>
-    <p class="hint" id="indicatorLabel">常驻提醒指示——还有几条没确认的提醒，常驻显示供组合：</p>
-    <label class="toggle">
-      <input type="checkbox" id="indTrayBadge" />
-      <span class="switch"></span>
-      <span>托盘角标（托盘小图标上的数字与颜色）</span>
-    </label>
-    <label class="toggle">
-      <input type="checkbox" id="indEdgeGlow" />
-      <span class="switch"></span>
-      <span>屏幕边缘光晕（四边彩色呼吸灯，不挡鼠标）</span>
-    </label>
-    <label class="toggle">
-      <input type="checkbox" id="indCapsule" />
-      <span class="switch"></span>
-      <span>悬浮胶囊（迷你计数，点击看列表）</span>
-    </label>
-    <div class="row sub" id="capsulePosRow">
-      <span>胶囊位置</span>
-      <div class="seg" id="capsulePosSeg" role="radiogroup" aria-label="悬浮胶囊停靠的屏幕角落">
-        <button type="button" role="radio" data-v="bottom_right">右下</button>
-        <button type="button" role="radio" data-v="top_right">右上</button>
-        <button type="button" role="radio" data-v="bottom_left">左下</button>
-        <button type="button" role="radio" data-v="top_left">左上</button>
-      </div>
-    </div>
-    <p class="hint">默认只开托盘角标。光晕贴屏幕四边缓缓呼吸、全部确认后渐隐；胶囊常驻屏幕一角（默认右下，可在上面换角落，切换即时移动）、新提醒到达时短暂展开标题。</p>
-    <label class="toggle" id="maskToggle">
-      <input type="checkbox" id="maskEnabled" />
-      <span class="switch"></span>
-      <span>超时全屏提醒</span>
-    </label>
-    <div class="row sub" id="maskTimeoutRow">
-      <span>超时档</span>
-      <div class="seg" id="maskTimeoutSeg" role="radiogroup" aria-label="待确认超时多久后全屏提醒">
-        <button type="button" role="radio" data-v="3">3 分钟</button>
-        <button type="button" role="radio" data-v="5">5 分钟</button>
-        <button type="button" role="radio" data-v="10">10 分钟</button>
-      </div>
-    </div>
-    <p class="hint">待确认或出错的提醒挂满设定时长还没确认时，用半透明遮罩盖住主屏、屏幕中央放一张放大的确认卡；点遮罩空白处退回，这条不再自动重试。默认关——重喊之后才轮到它的最后手段。</p>
-    <label class="toggle">
-      <input type="checkbox" id="autoDetectTerminal" />
-      <span class="switch"></span>
-      <span>自动识别终端窗口</span>
-    </label>
-    <p class="hint">点「打开窗口」时，自动找出标题或进程对得上项目目录的终端窗口切到前台，找不到再打开项目文件夹，不用逐个应用手动配置跳转。默认开。</p>
-    <label class="toggle sub" id="terminalStrictToggle">
-      <input type="checkbox" id="terminalStrictMatch" />
-      <span class="switch"></span>
-      <span>仅匹配终端和编辑器窗口</span>
-    </label>
-    <div class="kw-row sub" id="terminalExtraRow">
-      <span>补充程序名</span>
-      <textarea id="terminalExtraExes" aria-label="补充常用编辑器或终端程序名" placeholder="例如：idea64.exe, pycharm64.exe, warp.exe"></textarea>
-    </div>
-    <p class="hint">开着「仅匹配」后，网页或记事本标题碰巧带项目名也不会误切，只认内置的终端与编辑器（Windows Terminal、VS Code、Cursor、JetBrains 各家、Warp 等）；小众软件在「补充程序名」里填程序名即可（逗号分隔，没写 .exe 也行）。默认关。</p>
-    <div class="row sub" id="codexHandoffRow">
-      <span>Codex 回跳</span>
-      <div class="seg" id="codexHandoffSeg" role="radiogroup" aria-label="Codex 点击卡片后的回跳方式">
-        <button type="button" role="radio" data-v="auto">桌面端直达</button>
-        <button type="button" role="radio" data-v="terminal_first">优先切回终端</button>
-      </div>
-    </div>
-    <p class="hint">Codex 既有桌面端又有命令行版：桌面端直达＝点卡片按默认方式拉起桌面应用（默认）；优先切回终端＝点卡片先找发起会话的终端窗口切回去，找不到再拉桌面端。适合一直在终端里跑 Codex 命令行的人。</p>
-  </section>
+      </section>
 
-  <section>
-    <h2>声音</h2>
-    <label class="toggle">
-      <input type="checkbox" id="sound" />
-      <span class="switch"></span>
-      <span>提示音</span>
-    </label>
-    <div class="sound-src" id="soundSrc">
-      <div class="seg" id="soundSeg" role="radiogroup" aria-label="提示音来源">
-        <button type="button" role="radio" data-kind="default">系统默认</button>
-        <button type="button" role="radio" data-kind="custom">自定义</button>
-      </div>
-      <span class="spacer"></span>
-      <button type="button" class="ghost mini" id="changeSound" hidden>更换</button>
-      <button type="button" class="ghost mini" id="previewSound">试听</button>
-    </div>
-    <p class="hint" id="soundLabel"></p>
-    <div id="tierBox"></div>
-    <div id="agentSoundBox"></div>
-    <p class="hint" id="agentSoundHint" hidden>专属提示音按「这个助手 → 事件档位 → 全局」的顺序取用，谁干完了听声就知道。</p>
-    <div class="row" id="soundVolRow">
-      <span>提示音音量</span>
-      <div class="seg" id="soundVolSeg" role="radiogroup" aria-label="提示音音量">
-        <button type="button" role="radio" data-v="follow_system">跟随 Windows</button>
-        <button type="button" role="radio" data-v="fixed">固定音量</button>
-      </div>
-    </div>
-    <div class="volume sub" id="soundVolSlider">
-      <span>音量</span>
-      <input type="range" id="soundVolume" min="1" max="100" aria-label="提示音固定音量" />
-      <span class="vol-val" id="soundVolumeVal"></span>
-    </div>
-    <p class="hint" id="soundVolHint">音量仅对自定义提示音生效；系统默认音只有 Windows 的三档轻重，调不了。</p>
-    <div class="row" id="beepToneRow">
-      <span>音色风格</span>
-      <div class="seg" id="beepToneSeg" role="radiogroup" aria-label="系统默认提示音的音色风格">
-        <button type="button" role="radio" data-v="by_level">按轻重</button>
-        <button type="button" role="radio" data-v="all_soft">全部柔和</button>
-        <button type="button" role="radio" data-v="all_crisp">全部清脆</button>
-      </div>
-    </div>
-    <p class="hint" id="beepToneHint">只对系统默认提示音生效：按轻重＝完成用星号轻音、待确认用感叹号、出错与重呼升级用重警报音（默认）；全部柔和统一星号轻音，全部清脆统一感叹号音。自定义提示音自带音色，不受影响。</p>
-    <label class="toggle">
-      <input type="checkbox" id="voice" />
-      <span class="switch"></span>
-      <span>语音播报（念出提醒内容）</span>
-    </label>
-    <div class="volume" id="volumeRow">
-      <span>语音音量</span>
-      <input type="range" id="volume" min="1" max="100" aria-label="语音音量" />
-      <span class="vol-val" id="volumeVal"></span>
-    </div>
-    <div class="volume sub" id="voiceRow">
-      <span>嗓音</span>
-      <select id="voiceSel" aria-label="朗读嗓音"></select>
-      <span class="spacer"></span>
-      <button type="button" class="ghost mini" id="previewVoiceBtn">试念</button>
-    </div>
-    <div class="volume sub" id="rateRow">
-      <span>朗读速度</span>
-      <input type="range" id="rate" min="-10" max="10" step="1" aria-label="朗读速度" />
-      <span class="vol-val" id="rateVal"></span>
-    </div>
-    <label class="toggle" id="voiceDetailsToggle">
-      <input type="checkbox" id="voiceDetails" />
-      <span class="switch"></span>
-      <span>念出要确认的内容与出错原因</span>
-    </label>
-    <div class="row sub" id="voiceFmtRow">
-      <span>播报内容</span>
-      <div class="seg" id="voiceFmtSeg" role="radiogroup" aria-label="语音播报的内容格式">
-        <button type="button" role="radio" data-v="minimal">极简</button>
-        <button type="button" role="radio" data-v="standard">标准</button>
-        <button type="button" role="radio" data-v="with_project">含项目名</button>
-      </div>
-    </div>
-    <p class="hint">每条语音念到哪一层：极简＝只念「谁完成了 / 谁需要确认」；标准＝再带对话标题（默认）；含项目名＝开头多念项目名，几个项目同时跑只听标题分不清是谁时用——本机、未命名项目这类占位自动省略。</p>
-    <div class="row sub" id="voiceQueueRow">
-      <span>连着来时</span>
-      <div class="seg" id="voiceQueueSeg" role="radiogroup" aria-label="多条语音撞车时的播报方式">
-        <button type="button" role="radio" data-v="sequential">依次念完</button>
-        <button type="button" role="radio" data-v="interrupt_latest">只念最新</button>
-      </div>
-    </div>
-    <p class="hint">几条提醒挤在一起时怎么念：依次念完＝一条不漏（默认）；只念最新＝新语音打断前一句，只听最后一条——多助手同时跑时耳朵清净。提示音不受影响，每条照常响。</p>
-    <div class="row sub" id="soundGapRow">
-      <span>停顿间隔</span>
-      <div class="seg" id="soundGapSeg" role="radiogroup" aria-label="提示音与语音之间的停顿间隔">
-        <button type="button" role="radio" data-v="none">不停顿</button>
-        <button type="button" role="radio" data-v="secs_0_5">0.5 秒</button>
-        <button type="button" role="radio" data-v="secs_1">1 秒</button>
-        <button type="button" role="radio" data-v="secs_1_5">1.5 秒</button>
-      </div>
-    </div>
-    <p class="hint">提示音与语音同时响时，先响一声、隔一小段再念内容，免得语音盖住提示音的开头；默认不停顿（现状）。提示音关着时不插停顿。</p>
-    <label class="toggle">
-      <input type="checkbox" id="realert" />
-      <span class="switch"></span>
-      <span>无人回应时再喊一声</span>
-    </label>
-    <div class="row sub" id="realertPaceRow">
-      <span>节奏</span>
-      <div class="seg" id="realertPaceSeg" role="radiogroup" aria-label="无人回应重呼的节奏">
-        <button type="button" role="radio" data-v="gentle">温和</button>
-        <button type="button" role="radio" data-v="standard">标准</button>
-        <button type="button" role="radio" data-v="persistent">执着</button>
-      </div>
-    </div>
-    <p class="hint">重要提醒没人理就隔一阵再喊一声、再升级成更重的警告音，跑满轮数停止：温和＝60 秒首呼、3 分钟升级、共 2 轮；标准（默认）＝30 秒、2 分钟、3 轮；执着＝30 秒、90 秒、5 轮。点了「知道了」或该对话有新动静就停。</p>
-    <div class="row sub" id="realertVoiceRow">
-      <span>补念内容</span>
-      <div class="seg" id="realertVoiceSeg" role="radiogroup" aria-label="无人回应重呼时是否再念一遍内容">
-        <button type="button" role="radio" data-v="sound_only">仅提示音</button>
-        <button type="button" role="radio" data-v="on_escalation">升级时再念</button>
-        <button type="button" role="radio" data-v="every_round">每次都念</button>
-      </div>
-    </div>
-    <p class="hint">重呼时顺带把内容再念一遍，回屋一听就知道谁在等：升级时再念＝只在换成重警报音的那一刻念；每次都念＝每轮两次都念。照常受静音、免打扰、会议模式与语音开关约束，默认仅提示音（现状）。</p>
-  </section>
+      <!-- 提醒样式 -->
+      <section class="page" data-page="appearance">
+        <div class="page-inner">
+          <h1>提醒样式</h1>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">出现位置</span><span class="hint" id="posLabel"></span></div>
+              <div class="item-control"><div class="grid" id="grid" role="group" aria-label="选择提醒卡片出现的位置"></div></div>
+            </div>
+            <div class="item" id="screenBox" hidden>
+              <div class="item-text"><span class="item-label">出现屏幕</span><span class="hint">多显示器时提醒卡片落在哪块屏；主屏是系统设置里标为主显示器的那块。</span></div>
+              <div class="item-control">
+                <div class="seg" id="screenSeg" role="radiogroup" aria-label="提醒卡片出现的屏幕">
+                  <button type="button" role="radio" data-v="follow_mouse">跟随鼠标</button>
+                  <button type="button" role="radio" data-v="primary">主屏</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">停留时长</span></div>
+              <div class="item-control">
+                <div class="seg" id="hideSeg" role="radiogroup" aria-label="普通提醒停留时长">
+                  <button type="button" role="radio" data-v="5">5 秒</button>
+                  <button type="button" role="radio" data-v="8">8 秒</button>
+                  <button type="button" role="radio" data-v="15">15 秒</button>
+                  <button type="button" role="radio" data-v="30">30 秒</button>
+                  <button type="button" role="radio" data-v="0">不收起</button>
+                </div>
+              </div>
+            </div>
+            <div class="item" id="needsInputHideToggle">
+              <label class="item-text" for="needsInputAutoHide"><span class="item-label">待确认卡片也自动收起</span><span class="hint">按上面的停留时长收起；收起后提醒仍留在托盘待处理里。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="needsInputAutoHide" /><span class="switch"></span></label></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">普通级别</span><span class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</span></div>
+              <div class="item-control">
+                <div class="seg" id="styleSeg" role="radiogroup" aria-label="普通级别提示形式">
+                  <button type="button" role="radio" data-v="card">弹卡片</button>
+                  <button type="button" role="radio" data-v="bar">细横条</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">横条停留</span><span class="hint">细横条弹出后停留这几秒就自动滑走，默认 5 秒（现状）；普通级别选「弹卡片」时走上面的「停留时长」，与此无关。</span></div>
+              <div class="item-control">
+                <div class="seg" id="barLingerSeg" role="radiogroup" aria-label="细横条停留多久滑走">
+                  <button type="button" role="radio" data-v="3">3 秒</button>
+                  <button type="button" role="radio" data-v="5">5 秒</button>
+                  <button type="button" role="radio" data-v="8">8 秒</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">提醒形式</span><span class="hint">选系统通知时，提醒改由 Windows 右下角的系统通知弹出，并自动留在通知中心（任务栏右下角时间旁点开的面板）；提醒照常进托盘待处理、留历史、计数，语音与提示音不受影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="alertStyleSeg" role="radiogroup" aria-label="提醒形式">
+                  <button type="button" role="radio" data-v="card">弹卡片</button>
+                  <button type="button" role="radio" data-v="system_notification">系统通知</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">界面主题</span><span class="hint">作用于卡片、细横条、遮罩与悬浮胶囊的自绘配色，换档即时生效、不用重启；跟随系统交给 Windows 的深浅色设置，读不了时如实退回固定深色。边缘光晕本身是级别色光带，不受主题影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="uiThemeSeg" role="radiogroup" aria-label="提醒界面主题">
+                  <button type="button" role="radio" data-v="follow_system">跟随系统</button>
+                  <button type="button" role="radio" data-v="dark">深色</button>
+                  <button type="button" role="radio" data-v="light">浅色</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">大小与字号</span><span class="hint">紧凑＝卡片更窄更矮、正文最多 2 行，小屏省桌面空间；标准＝默认，与原来一致；大字＝字号与按钮放大，高分屏或离屏幕较远时更易读。作用于弹出的卡片、细横条与待处理列表，换档即时生效：挂着的卡片当场重排。</span></div>
+              <div class="item-control">
+                <div class="seg" id="densitySeg" role="radiogroup" aria-label="弹窗大小与字号">
+                  <button type="button" role="radio" data-v="compact">紧凑</button>
+                  <button type="button" role="radio" data-v="standard">标准</button>
+                  <button type="button" role="radio" data-v="large">大字</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="privacyHideDetails"><span class="item-label">防窥模式</span><span class="hint">开着时弹出的卡片、待处理列表、全屏确认卡与 Windows 系统通知只显示助手名、提醒类型与对话标题，正文详情与项目名不再展示——投屏开会或有人围观时也不泄密；历史留底不受影响，事后回看仍是完整内容，托盘「显示最后一条」也照常看全。默认关。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="privacyHideDetails" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="reduceMotion"><span class="item-label">减弱动态效果</span><span class="hint">开着时提醒直接平稳出现：卡片不再弹跳入场、不播脉冲光圈，细横条直接显现，边缘光晕改为柔和常亮不闪烁，全屏遮罩直接显现。对反复闪烁眼花、远程桌面动画卡顿的场合有用；默认关，保留全部现有动画。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="reduceMotion" /><span class="switch"></span></label></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section>
-    <h2>免打扰</h2>
-    <label class="toggle">
-      <input type="checkbox" id="dndEnabled" />
-      <span class="switch"></span>
-      <span>免打扰时段</span>
-    </label>
-    <div class="times sub" id="dndTimes">
-      <span>起</span>
-      <input type="time" id="dndStart" aria-label="免打扰开始时间" />
-      <span>到</span>
-      <input type="time" id="dndEnd" aria-label="免打扰结束时间" />
-    </div>
-    <label class="toggle" id="dndHideToggle">
-      <input type="checkbox" id="dndHideCards" />
-      <span class="switch"></span>
-      <span>时段内连卡片也不弹</span>
-    </label>
-    <label class="toggle" id="dndImportantToggle">
-      <input type="checkbox" id="dndImportantBypass" />
-      <span class="switch"></span>
-      <span>时段内重要提醒照常响</span>
-    </label>
-    <label class="toggle">
-      <input type="checkbox" id="quietEnabled" />
-      <span class="switch"></span>
-      <span>安静时段（夜间轻声）</span>
-    </label>
-    <div class="times sub" id="quietTimes">
-      <span>起</span>
-      <input type="time" id="quietStart" aria-label="安静时段开始时间" />
-      <span>到</span>
-      <input type="time" id="quietEnd" aria-label="安静时段结束时间" />
-    </div>
-    <p class="hint">免打扰时段不出声也不念话，卡片照弹、照常计数；安静时段提示音换最轻一档、语音音量减半。开着「时段内重要提醒照常响」时，待确认与出错的提醒在这两个时段照常出声念话，完成与普通通报仍静音。起止可以跨零点；托盘里的临时静音随时可用。</p>
-    <label class="toggle">
-      <input type="checkbox" id="fullscreenMute" />
-      <span class="switch"></span>
-      <span>全屏时自动静音</span>
-    </label>
-    <label class="toggle" id="fullscreenImportantToggle">
-      <input type="checkbox" id="fullscreenImportantBypass" />
-      <span class="switch"></span>
-      <span>全屏时重要提醒照常响</span>
-    </label>
-    <p class="hint">最前面的窗口铺满整块屏幕（共享屏幕的会议、全屏视频、游戏）时不出声也不念话，卡片照常弹出。开着「全屏时重要提醒照常响」时只压住完成与普通通报的轻级别，待确认与出错照常出声。个别游戏或无边框全屏可能探不准，探不准时照常出声。</p>
-    <label class="toggle">
-      <input type="checkbox" id="presenceVoice" />
-      <span class="switch"></span>
-      <span>有人敲键盘时不出语音</span>
-    </label>
-    <div class="row sub" id="presenceIdleRow">
-      <span>离席阈值</span>
-      <div class="seg" id="presenceIdleSeg" role="radiogroup" aria-label="键鼠空闲多久算离席">
-        <button type="button" role="radio" data-v="1">1 分钟</button>
-        <button type="button" role="radio" data-v="3">3 分钟</button>
-        <button type="button" role="radio" data-v="5">5 分钟</button>
-        <button type="button" role="radio" data-v="10">10 分钟</button>
-      </div>
-    </div>
-    <p class="hint">开着时，最近几分钟内敲过键盘或动过鼠标（人在场）就只弹卡加提示音、不念出来；空闲超过离席阈值（人已离开）恢复照常念。</p>
-    <div class="row">
-      <span>同类提醒冷却</span>
-      <div class="seg" id="cooldownSeg" role="radiogroup" aria-label="同类提醒冷却多久">
-        <button type="button" role="radio" data-v="off">关</button>
-        <button type="button" role="radio" data-v="one_minute">1 分钟</button>
-        <button type="button" role="radio" data-v="five_minutes">5 分钟</button>
-      </div>
-    </div>
-    <p class="hint">助手的同一件事反复触发时，冷却期内不再重复弹卡、只在原卡片上累计次数（×2、×3…）；反复太多次仍会响一声急促音提醒「情况不对劲」。默认关：5 秒内的连发照常合并。</p>
-    <div class="row" id="rapidRepeatRow">
-      <span>连响报警</span>
-      <div class="seg" id="rapidRepeatSeg" role="radiogroup" aria-label="重复多少次后响一声报警">
-        <button type="button" role="radio" data-v="3">3 次</button>
-        <button type="button" role="radio" data-v="5">5 次</button>
-        <button type="button" role="radio" data-v="10">10 次</button>
-      </div>
-    </div>
-    <p class="hint">同一件事的重复计数达到这次数时，额外响一声急促的双响提醒「情况不对劲」；报警不受上面的冷却窗口压制，默认 5 次。</p>
-  </section>
+      <!-- 常驻指示 -->
+      <section class="page" data-page="indicators">
+        <div class="page-inner">
+          <h1>常驻指示</h1>
+          <div class="group">
+            <p class="hint" style="padding:12px 18px 2px">还有几条提醒没确认时，用下面几种方式常驻显示，可以组合开启；默认只开托盘角标。</p>
+            <div class="item">
+              <label class="item-text" for="indTrayBadge"><span class="item-label">托盘角标</span><span class="hint">托盘小图标上叠出待处理条数的数字与颜色。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="indTrayBadge" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="indEdgeGlow"><span class="item-label">屏幕边缘光晕</span><span class="hint">贴屏幕四边缓缓呼吸的彩色光带，不挡鼠标；全部确认后渐隐。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="indEdgeGlow" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="indCapsule"><span class="item-label">悬浮胶囊</span><span class="hint">常驻屏幕一角的迷你计数，点击打开待处理列表；新提醒到达时短暂展开标题。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="indCapsule" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="capsulePosRow">
+              <div class="item-text"><span class="item-label">胶囊位置</span><span class="hint">默认右下，切换即时移动。</span></div>
+              <div class="item-control">
+                <div class="seg" id="capsulePosSeg" role="radiogroup" aria-label="悬浮胶囊停靠的屏幕角落">
+                  <button type="button" role="radio" data-v="bottom_right">右下</button>
+                  <button type="button" role="radio" data-v="top_right">右上</button>
+                  <button type="button" role="radio" data-v="bottom_left">左下</button>
+                  <button type="button" role="radio" data-v="top_left">左上</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item" id="maskToggle">
+              <label class="item-text" for="maskEnabled"><span class="item-label">超时全屏提醒</span><span class="hint">待确认或出错的提醒挂满设定时长还没确认时，用半透明遮罩盖住主屏、屏幕中央放一张放大的确认卡；点遮罩空白处退回，这条不再自动重试。默认关——重喊之后才轮到它的最后手段。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="maskEnabled" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="maskTimeoutRow">
+              <div class="item-text"><span class="item-label">超时档</span></div>
+              <div class="item-control">
+                <div class="seg" id="maskTimeoutSeg" role="radiogroup" aria-label="待确认超时多久后全屏提醒">
+                  <button type="button" role="radio" data-v="3">3 分钟</button>
+                  <button type="button" role="radio" data-v="5">5 分钟</button>
+                  <button type="button" role="radio" data-v="10">10 分钟</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section>
-    <h2>提醒范围</h2>
-    <label class="toggle">
-      <input type="checkbox" id="notifyCompleted" />
-      <span class="switch"></span>
-      <span>任务完成时提醒</span>
-    </label>
-    <label class="toggle">
-      <input type="checkbox" id="notifyNotify" />
-      <span class="switch"></span>
-      <span>普通通报时提醒</span>
-    </label>
-    <p class="hint">关掉的类型不弹卡、不出声、也不计入待处理；待确认始终提醒，运行出错与配额告警各有下面的开关。默认两个都开。</p>
-    <label class="toggle">
-      <input type="checkbox" id="notifyErrors" />
-      <span class="switch"></span>
-      <span>运行出错时弹卡片</span>
-    </label>
-    <p class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</p>
-    <label class="toggle">
-      <input type="checkbox" id="smallTaskSkip" />
-      <span class="switch"></span>
-      <span>小任务不弹卡</span>
-    </label>
-    <div class="row sub" id="smallTaskRow">
-      <span>忙碌阈值</span>
-      <div class="seg" id="smallTaskSeg" role="radiogroup" aria-label="任务跑满多久才弹卡">
-        <button type="button" role="radio" data-v="10">10 秒</button>
-        <button type="button" role="radio" data-v="20">20 秒</button>
-        <button type="button" role="radio" data-v="60">60 秒</button>
-      </div>
-    </div>
-    <p class="hint">开着时，从你发出新指令到任务完成不足阈值的轻量通报不弹卡、不出声也不计数（历史里仍留底）。只影响完成与普通通报；待确认与出错照常提醒，探不到开始信号的助手也照常提醒。</p>
-    <label class="toggle">
-      <input type="checkbox" id="backToChatClear" />
-      <span class="switch"></span>
-      <span>回到对话自动清卡</span>
-    </label>
-    <p class="hint">你在某个对话里发出新指令后，几秒内自动收起那个对话挂着的重要提醒卡片（历史留底保留，随时可翻）。被清的卡片不算确认，需要确认的事仍要点卡片处理。</p>
-    <label class="toggle">
-      <input type="checkbox" id="usageAlert" />
-      <span class="switch"></span>
-      <span>配额用量告警</span>
-    </label>
-    <div class="row sub" id="usagePollRow">
-      <span>检查间隔</span>
-      <div class="seg" id="usagePollSeg" role="radiogroup" aria-label="配额用量检查间隔">
-        <button type="button" role="radio" data-v="5">5 分钟</button>
-        <button type="button" role="radio" data-v="15">15 分钟</button>
-        <button type="button" role="radio" data-v="30">30 分钟</button>
-      </div>
-    </div>
-    <p class="hint">Codex 的额度剩余跌破两档告警阈值时各弹一张「用量告警」卡，附重置倒计时。数据取自 Codex 写在本机的会话记录（Codex 自己从服务端拿到的额度快照），全程不联网；Claude 暂无本机可用的额度数据，暂不覆盖。同一额度窗口每档只报一次，额度重置后重新生效。</p>
-    <div class="row sub" id="usageTiersRow">
-      <span>告警阈值</span>
-      <span class="dim">第一档</span>
-      <select id="usageTier1Sel" aria-label="第一档告警阈值"></select>
-      <span class="dim">第二档</span>
-      <select id="usageTier2Sel" aria-label="第二档告警阈值"></select>
-    </div>
-    <div class="row sub" id="usageScopeRow">
-      <span>盯哪些窗口</span>
-      <div class="seg" id="usageScopeSeg" role="radiogroup" aria-label="配额告警盯守的额度窗口">
-        <button type="button" role="radio" data-v="all">都盯</button>
-        <button type="button" role="radio" data-v="weekly">只盯每周窗</button>
-        <button type="button" role="radio" data-v="five_hour">只盯 5 小时窗</button>
-      </div>
-    </div>
-    <label class="toggle sub" id="usageResetNotifyToggle">
-      <input type="checkbox" id="usageResetNotify" />
-      <span class="switch"></span>
-      <span>额度重置后通知恢复</span>
-    </label>
-    <p class="hint" id="usageResetNotifyHint">曾触发过低额度告警的额度窗口一到重置时间，就弹一次「额度已重置，可以继续使用了」；默认关，到点只在后台静默重新生效。</p>
-    <p class="hint">两档阈值都是额度剩余的百分比，各允许 5–50 的整数，第二档必须低于第一档：跌破第一档先弹一张，跌破第二档再弹一张，默认 20% 与 10%。盯哪些窗口可只盯其中一个，关掉的窗口不做告警也不参与提醒状态。</p>
-    <div id="agentScopeBox"></div>
-    <p class="hint" id="agentScopeHint" hidden>关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
-    <div id="projectScopeBox"></div>
-    <p class="hint" id="projectScopeHint" hidden>关掉的项目目录不再弹卡、不出声、也不计入待处理；历史里出现过的项目自动列出，已屏蔽的项目即使历史清空也留在列表里。</p>
-    <div class="kw-row">
-      <span>屏蔽词</span>
-      <textarea id="mutedKeywords" aria-label="按关键词屏蔽的屏蔽词清单" placeholder="例如：巡检报告, deploy check"></textarea>
-    </div>
-    <p class="hint" id="mutedKeywordsHint">标题或说明里带这些词的提醒自动跳过（不弹卡、不出声、不计数），逗号或换行分隔、不区分大小写，改完自动保存；默认为空，不屏蔽任何词。</p>
-    <div class="row">
-      <span>语音播报</span>
-      <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
-        <button type="button" role="radio" data-v="all">全部</button>
-        <button type="button" role="radio" data-v="important_only">仅重要</button>
-      </div>
-    </div>
-    <p class="hint">仅重要＝只有待确认与出错才念出来，完成与普通通报不念。</p>
-  </section>
+      <!-- 提醒范围 -->
+      <section class="page" data-page="scope">
+        <div class="page-inner">
+          <h1>提醒范围</h1>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="notifyCompleted"><span class="item-label">任务完成时提醒</span><span class="hint">关掉的类型不弹卡、不出声，也不计入待处理。默认开。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="notifyCompleted" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="notifyNotify"><span class="item-label">普通通报时提醒</span><span class="hint">关掉的类型不弹卡、不出声，也不计入待处理；待确认始终提醒，运行出错与配额告警各有自己的开关。默认开。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="notifyNotify" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="notifyErrors"><span class="item-label">运行出错时弹卡片</span><span class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="notifyErrors" /><span class="switch"></span></label></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">重要卡挂着时</span><span class="hint">待确认或出错卡片挂屏时又来了低一级的新提醒：静音＝不打扰（默认，新提醒留在后台）；照常出声＝原卡不动、提示音语音照放；新卡顶上＝新提醒直接弹卡，原重要提醒留在待处理列表。</span></div>
+              <div class="item-control">
+                <div class="seg" id="suppressedSeg" role="radiogroup" aria-label="重要提醒挂着屏时后到新提醒的处理">
+                  <button type="button" role="radio" data-v="keep_silent">静音</button>
+                  <button type="button" role="radio" data-v="keep_sound">照常出声</button>
+                  <button type="button" role="radio" data-v="replace">新卡顶上</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="smallTaskSkip"><span class="item-label">小任务不弹卡</span><span class="hint">开着时，从你发出新指令到任务完成不足阈值的轻量通报不弹卡、不出声也不计数（历史里仍留底）。只影响完成与普通通报；待确认与出错照常提醒，探不到开始信号的助手也照常提醒。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="smallTaskSkip" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="smallTaskRow">
+              <div class="item-text"><span class="item-label">忙碌阈值</span></div>
+              <div class="item-control">
+                <div class="seg" id="smallTaskSeg" role="radiogroup" aria-label="任务跑满多久才弹卡">
+                  <button type="button" role="radio" data-v="10">10 秒</button>
+                  <button type="button" role="radio" data-v="20">20 秒</button>
+                  <button type="button" role="radio" data-v="60">60 秒</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="backToChatClear"><span class="item-label">回到对话自动清卡</span><span class="hint">你在某个对话里发出新指令后，几秒内自动收起那个对话挂着的重要提醒卡片（历史留底保留，随时可翻）。被清的卡片不算确认，需要确认的事仍要点卡片处理。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="backToChatClear" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item stack">
+              <div class="item-text"><label class="item-label" for="mutedKeywords">屏蔽词</label><span class="hint" id="mutedKeywordsHint">标题或说明里带这些词的提醒自动跳过（不弹卡、不出声、不计数），逗号或换行分隔、不区分大小写，改完自动保存；默认为空，不屏蔽任何词。</span></div>
+              <textarea id="mutedKeywords" aria-label="按关键词屏蔽的屏蔽词清单" placeholder="例如：巡检报告, deploy check"></textarea>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="usageAlert"><span class="item-label">配额用量告警</span><span class="hint">Codex 的额度剩余跌破两档告警阈值时各弹一张「用量告警」卡，附重置倒计时。数据取自 Codex 写在本机的会话记录（Codex 自己从服务端拿到的额度快照），全程不联网；Claude 暂无本机可用的额度数据，暂不覆盖。同一额度窗口每档只报一次，额度重置后重新生效。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="usageAlert" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="usagePollRow">
+              <div class="item-text"><span class="item-label">检查间隔</span></div>
+              <div class="item-control">
+                <div class="seg" id="usagePollSeg" role="radiogroup" aria-label="配额用量检查间隔">
+                  <button type="button" role="radio" data-v="5">5 分钟</button>
+                  <button type="button" role="radio" data-v="15">15 分钟</button>
+                  <button type="button" role="radio" data-v="30">30 分钟</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="usageTiersRow">
+              <div class="item-text"><span class="item-label">告警阈值</span><span class="hint">两档都是额度剩余的百分比，各允许 5–50 的整数，第二档必须低于第一档：跌破第一档先弹一张，跌破第二档再弹一张，默认 20% 与 10%。</span></div>
+              <div class="item-control">
+                <span class="dim">第一档</span>
+                <select id="usageTier1Sel" aria-label="第一档告警阈值"></select>
+                <span class="dim">第二档</span>
+                <select id="usageTier2Sel" aria-label="第二档告警阈值"></select>
+              </div>
+            </div>
+            <div class="item sub" id="usageScopeRow">
+              <div class="item-text"><span class="item-label">盯哪些窗口</span><span class="hint">可只盯其中一个；关掉的窗口不做告警，也不参与提醒状态。</span></div>
+              <div class="item-control">
+                <div class="seg" id="usageScopeSeg" role="radiogroup" aria-label="配额告警盯守的额度窗口">
+                  <button type="button" role="radio" data-v="all">都盯</button>
+                  <button type="button" role="radio" data-v="weekly">只盯每周窗</button>
+                  <button type="button" role="radio" data-v="five_hour">只盯 5 小时窗</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="usageResetNotifyToggle">
+              <label class="item-text" for="usageResetNotify"><span class="item-label">额度重置后通知恢复</span><span class="hint" id="usageResetNotifyHint">曾触发过低额度告警的额度窗口一到重置时间，就弹一次「额度已重置，可以继续使用了」；默认关，到点只在后台静默重新生效。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="usageResetNotify" /><span class="switch"></span></label></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section>
-    <h2>历史</h2>
-    <label class="toggle">
-      <input type="checkbox" id="historyKeep" />
-      <span class="switch"></span>
-      <span>保留提醒历史</span>
-    </label>
-    <p class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。关掉后不再新增留底，已有的留底原样保留，想清空就点下面的「清空历史记录」。</p>
-    <div class="row sub" id="historyDaysRow">
-      <span>保留天数</span>
-      <div class="seg" id="historyDaysSeg" role="radiogroup" aria-label="历史保留天数">
-        <button type="button" role="radio" data-v="3">3 天</button>
-        <button type="button" role="radio" data-v="7">7 天</button>
-        <button type="button" role="radio" data-v="30">30 天</button>
-      </div>
-    </div>
-    <p class="hint">超过保留期的留底按每条提醒的发生时间自动清理：程序启动时清一遍，之后每天第一次留底前再清。</p>
-    <div class="row sub">
-      <span>留底说明截断</span>
-      <div class="seg" id="historyTruncSeg" role="radiogroup" aria-label="留底说明截断">
-        <button type="button" role="radio" data-v="full">完整</button>
-        <button type="button" role="radio" data-v="chars_100">100 字</button>
-        <button type="button" role="radio" data-v="chars_50">50 字</button>
-        <button type="button" role="radio" data-v="type_only">只留类型</button>
-      </div>
-    </div>
-    <p class="hint">只影响留底文件里存的说明内容，弹卡与语音不受影响；历史回看按留底文件内容展示，收紧后回看也只有收紧的部分。</p>
-    <div class="row">
-      <button type="button" class="ghost mini" id="openHistory">打开历史记录</button>
-      <button type="button" class="ghost mini" id="openDataFolder">打开数据文件夹</button>
-      <button type="button" class="ghost mini" id="clearHistory">清空历史记录</button>
-    </div>
-    <div class="row">
-      <button type="button" class="ghost mini" id="exportHistoryCsv">导出 CSV</button>
-      <button type="button" class="ghost mini" id="exportHistoryJson">导出 JSON</button>
-    </div>
-    <p class="hint">导出保存全部留底（不止回看窗口里的最新 200 条）：CSV 可用表格软件直接双击打开、中文不乱码，JSON 是逐行留底的原始格式。数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</p>
-  </section>
+      <!-- 免打扰 -->
+      <section class="page" data-page="dnd">
+        <div class="page-inner">
+          <h1>免打扰</h1>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="dndEnabled"><span class="item-label">免打扰时段</span><span class="hint">时段内不出声也不念话，卡片照弹、照常计数。开着下面的「时段内重要提醒照常响」时，待确认与出错的提醒在免打扰和安静两个时段照常出声念话，完成与普通通报仍静音。起止可以跨零点；托盘里的临时静音随时可用。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="dndEnabled" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="dndTimes">
+              <div class="item-text"><span class="item-label">时段</span></div>
+              <div class="item-control times">
+                <span>起</span>
+                <input type="time" id="dndStart" aria-label="免打扰开始时间" />
+                <span>到</span>
+                <input type="time" id="dndEnd" aria-label="免打扰结束时间" />
+              </div>
+            </div>
+            <div class="item sub" id="dndHideToggle">
+              <label class="item-text" for="dndHideCards"><span class="item-label">时段内连卡片也不弹</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="dndHideCards" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="dndImportantToggle">
+              <label class="item-text" for="dndImportantBypass"><span class="item-label">时段内重要提醒照常响</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="dndImportantBypass" /><span class="switch"></span></label></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="quietEnabled"><span class="item-label">安静时段（夜间轻声）</span><span class="hint">时段内提示音换最轻一档、语音音量减半。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="quietEnabled" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="quietTimes">
+              <div class="item-text"><span class="item-label">时段</span></div>
+              <div class="item-control times">
+                <span>起</span>
+                <input type="time" id="quietStart" aria-label="安静时段开始时间" />
+                <span>到</span>
+                <input type="time" id="quietEnd" aria-label="安静时段结束时间" />
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="fullscreenMute"><span class="item-label">全屏时自动静音</span><span class="hint">最前面的窗口铺满整块屏幕（共享屏幕的会议、全屏视频、游戏）时不出声也不念话，卡片照常弹出。个别游戏或无边框全屏可能探不准，探不准时照常出声。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="fullscreenMute" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="fullscreenImportantToggle">
+              <label class="item-text" for="fullscreenImportantBypass"><span class="item-label">全屏时重要提醒照常响</span><span class="hint">只压住完成与普通通报的轻级别，待确认与出错照常出声。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="fullscreenImportantBypass" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="presenceVoice"><span class="item-label">有人敲键盘时不出语音</span><span class="hint">开着时，最近几分钟内敲过键盘或动过鼠标（人在场）就只弹卡加提示音、不念出来；空闲超过离席阈值（人已离开）恢复照常念。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="presenceVoice" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="presenceIdleRow">
+              <div class="item-text"><span class="item-label">离席阈值</span></div>
+              <div class="item-control">
+                <div class="seg" id="presenceIdleSeg" role="radiogroup" aria-label="键鼠空闲多久算离席">
+                  <button type="button" role="radio" data-v="1">1 分钟</button>
+                  <button type="button" role="radio" data-v="3">3 分钟</button>
+                  <button type="button" role="radio" data-v="5">5 分钟</button>
+                  <button type="button" role="radio" data-v="10">10 分钟</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">同类提醒冷却</span><span class="hint">助手的同一件事反复触发时，冷却期内不再重复弹卡、只在原卡片上累计次数（×2、×3…）；反复太多次仍会响一声急促音提醒「情况不对劲」。默认关：5 秒内的连发照常合并。</span></div>
+              <div class="item-control">
+                <div class="seg" id="cooldownSeg" role="radiogroup" aria-label="同类提醒冷却多久">
+                  <button type="button" role="radio" data-v="off">关</button>
+                  <button type="button" role="radio" data-v="one_minute">1 分钟</button>
+                  <button type="button" role="radio" data-v="five_minutes">5 分钟</button>
+                </div>
+              </div>
+            </div>
+            <div class="item" id="rapidRepeatRow">
+              <div class="item-text"><span class="item-label">连响报警</span><span class="hint">同一件事的重复计数达到这次数时，额外响一声急促的双响提醒「情况不对劲」；报警不受上面的冷却窗口压制，默认 5 次。</span></div>
+              <div class="item-control">
+                <div class="seg" id="rapidRepeatSeg" role="radiogroup" aria-label="重复多少次后响一声报警">
+                  <button type="button" role="radio" data-v="3">3 次</button>
+                  <button type="button" role="radio" data-v="5">5 次</button>
+                  <button type="button" role="radio" data-v="10">10 次</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section>
-    <h2>快捷键</h2>
-    <p class="hint">在电脑上任何地方按下组合键都能触发对应动作，不必先回到本程序的窗口。默认全部不启用、不绑定。</p>
-    <div class="row">
-      <span>打开待处理列表</span>
-      <label class="toggle"><input type="checkbox" id="hkEnabledOpenList" aria-label="启用「打开待处理列表」快捷键" /><span class="switch"></span></label>
-      <select id="hkComboOpenList" aria-label="打开待处理列表的键位组合"></select>
-    </div>
-    <p class="hint hk-bad" id="hkBadOpenList" hidden>键位被占用，换个组合。</p>
-    <div class="row">
-      <span>暂停 / 恢复</span>
-      <label class="toggle"><input type="checkbox" id="hkEnabledPause" aria-label="启用「暂停 / 恢复」快捷键" /><span class="switch"></span></label>
-      <select id="hkComboPause" aria-label="暂停 / 恢复的键位组合"></select>
-    </div>
-    <p class="hint hk-bad" id="hkBadPause" hidden>键位被占用，换个组合。</p>
-    <div class="row">
-      <span>静音切换</span>
-      <label class="toggle"><input type="checkbox" id="hkEnabledMute" aria-label="启用「静音切换」快捷键" /><span class="switch"></span></label>
-      <select id="hkComboMute" aria-label="静音切换的键位组合"></select>
-    </div>
-    <p class="hint hk-bad" id="hkBadMute" hidden>键位被占用，换个组合。</p>
-    <div class="row sub" id="quickMuteRow">
-      <span>静音时长</span>
-      <div class="seg" id="quickMuteSeg" role="radiogroup" aria-label="静音快捷键一次静音多久">
-        <button type="button" role="radio" data-v="15">15 分钟</button>
-        <button type="button" role="radio" data-v="30">30 分钟</button>
-        <button type="button" role="radio" data-v="60">60 分钟</button>
-        <button type="button" role="radio" data-v="120">120 分钟</button>
-      </div>
-    </div>
-    <p class="hint">按一下静音快捷键静音多久：默认 30 分钟（现状），再按一次或托盘菜单随时取消；托盘菜单里选定时长的静音不受这里影响。</p>
-    <p class="hint">改动即时生效：换键位先让出旧组合再占新组合；退出本程序时键位自动全部让出。</p>
-  </section>
+      <!-- 提示音 -->
+      <section class="page" data-page="sound">
+        <div class="page-inner">
+          <h1>提示音</h1>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="sound"><span class="item-label">提示音</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="sound" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="soundSrc">
+              <div class="item-text"><span class="item-label">提示音来源</span><span class="hint" id="soundLabel"></span></div>
+              <div class="item-control">
+                <div class="seg" id="soundSeg" role="radiogroup" aria-label="提示音来源">
+                  <button type="button" role="radio" data-kind="default">系统默认</button>
+                  <button type="button" role="radio" data-kind="custom">自定义</button>
+                </div>
+                <button type="button" class="ghost mini" id="changeSound" hidden>更换</button>
+                <button type="button" class="ghost mini" id="previewSound">试听</button>
+              </div>
+            </div>
+            <div class="item sub" id="soundVolRow">
+              <div class="item-text"><span class="item-label">提示音音量</span><span class="hint" id="soundVolHint">音量仅对自定义提示音生效；系统默认音只有 Windows 的三档轻重，调不了。</span></div>
+              <div class="item-control">
+                <div class="seg" id="soundVolSeg" role="radiogroup" aria-label="提示音音量">
+                  <button type="button" role="radio" data-v="follow_system">跟随 Windows</button>
+                  <button type="button" role="radio" data-v="fixed">固定音量</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="soundVolSlider">
+              <div class="item-text"><span class="item-label">固定音量</span></div>
+              <div class="item-control volume">
+                <input type="range" id="soundVolume" min="1" max="100" aria-label="提示音固定音量" />
+                <span class="vol-val" id="soundVolumeVal"></span>
+              </div>
+            </div>
+            <div class="item sub" id="beepToneRow">
+              <div class="item-text"><span class="item-label">音色风格</span><span class="hint" id="beepToneHint">只对系统默认提示音生效：按轻重＝完成用星号轻音、待确认用感叹号、出错与重呼升级用重警报音（默认）；全部柔和统一星号轻音，全部清脆统一感叹号音。自定义提示音自带音色，不受影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="beepToneSeg" role="radiogroup" aria-label="系统默认提示音的音色风格">
+                  <button type="button" role="radio" data-v="by_level">按轻重</button>
+                  <button type="button" role="radio" data-v="all_soft">全部柔和</button>
+                  <button type="button" role="radio" data-v="all_crisp">全部清脆</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <p class="group-title">按事件类型单独设置</p>
+            <div id="tierBox"></div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="realert"><span class="item-label">无人回应时再喊一声</span><span class="hint">重要提醒没人理就隔一阵再喊一声，直到你处理。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="realert" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="realertPaceRow">
+              <div class="item-text"><span class="item-label">节奏</span><span class="hint">重要提醒没人理就隔一阵再喊一声、再升级成更重的警告音，跑满轮数停止：温和＝60 秒首呼、3 分钟升级、共 2 轮；标准（默认）＝30 秒、2 分钟、3 轮；执着＝30 秒、90 秒、5 轮。点了「知道了」或该对话有新动静就停。</span></div>
+              <div class="item-control">
+                <div class="seg" id="realertPaceSeg" role="radiogroup" aria-label="无人回应重呼的节奏">
+                  <button type="button" role="radio" data-v="gentle">温和</button>
+                  <button type="button" role="radio" data-v="standard">标准</button>
+                  <button type="button" role="radio" data-v="persistent">执着</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="realertVoiceRow">
+              <div class="item-text"><span class="item-label">补念内容</span><span class="hint">重呼时顺带把内容再念一遍，回屋一听就知道谁在等：升级时再念＝只在换成重警报音的那一刻念；每次都念＝每轮两次都念。照常受静音、免打扰、会议模式与语音开关约束，默认仅提示音（现状）。</span></div>
+              <div class="item-control">
+                <div class="seg" id="realertVoiceSeg" role="radiogroup" aria-label="无人回应重呼时是否再念一遍内容">
+                  <button type="button" role="radio" data-v="sound_only">仅提示音</button>
+                  <button type="button" role="radio" data-v="on_escalation">升级时再念</button>
+                  <button type="button" role="radio" data-v="every_round">每次都念</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section>
-    <h2>启动</h2>
-    <label class="toggle">
-      <input type="checkbox" id="autostart" />
-      <span class="switch"></span>
-      <span>开机自动启动（登录 Windows 后在托盘待命）</span>
-    </label>
-    <div class="row">
-      <span>启动补发</span>
-      <div class="seg" id="replaySeg" role="radiogroup" aria-label="启动后补发积压提醒">
-        <button type="button" role="radio" data-v="normal">默认补发</button>
-        <button type="button" role="radio" data-v="important_only">只补重要</button>
-        <button type="button" role="radio" data-v="none">全不补</button>
-      </div>
-    </div>
-    <div class="row" id="windowRow">
-      <span>通报保留</span>
-      <div class="seg" id="windowSeg" role="radiogroup" aria-label="普通通报补发保留档">
-        <button type="button" role="radio" data-v="one_hour">1 小时</button>
-        <button type="button" role="radio" data-v="twelve_hours">12 小时</button>
-        <button type="button" role="radio" data-v="twenty_four_hours">24 小时</button>
-        <button type="button" role="radio" data-v="off">不补</button>
-      </div>
-    </div>
-    <p class="hint">启动补发＝程序重新打开后把积压的提醒补弹出来。通报保留只对普通通报生效，待确认与出错积多久都补发。</p>
-  </section>
+      <!-- 语音播报 -->
+      <section class="page" data-page="voice">
+        <div class="page-inner">
+          <h1>语音播报</h1>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="voice"><span class="item-label">语音播报</span><span class="hint">用中文念出提醒内容，离开屏幕也能收到消息。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="voice" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="volumeRow">
+              <div class="item-text"><span class="item-label">音量</span></div>
+              <div class="item-control volume">
+                <input type="range" id="volume" min="1" max="100" aria-label="语音音量" />
+                <span class="vol-val" id="volumeVal"></span>
+              </div>
+            </div>
+            <div class="item sub" id="voiceRow" hidden>
+              <div class="item-text"><span class="item-label">嗓音</span></div>
+              <div class="item-control">
+                <select id="voiceSel" aria-label="朗读嗓音"></select>
+                <button type="button" class="ghost mini" id="previewVoiceBtn">试念</button>
+              </div>
+            </div>
+            <div class="item sub" id="rateRow">
+              <div class="item-text"><span class="item-label">朗读速度</span></div>
+              <div class="item-control volume">
+                <input type="range" id="rate" min="-10" max="10" step="1" aria-label="朗读速度" />
+                <span class="vol-val" id="rateVal"></span>
+              </div>
+            </div>
+            <div class="item sub" id="voiceDetailsToggle">
+              <label class="item-text" for="voiceDetails"><span class="item-label">念出要确认的内容与出错原因</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="voiceDetails" /><span class="switch"></span></label></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item sub" id="voiceFmtRow">
+              <div class="item-text"><span class="item-label">播报内容</span><span class="hint">每条语音念到哪一层：极简＝只念「谁完成了 / 谁需要确认」；标准＝再带对话标题（默认）；含项目名＝开头多念项目名，几个项目同时跑只听标题分不清是谁时用——本机、未命名项目这类占位自动省略。</span></div>
+              <div class="item-control">
+                <div class="seg" id="voiceFmtSeg" role="radiogroup" aria-label="语音播报的内容格式">
+                  <button type="button" role="radio" data-v="minimal">极简</button>
+                  <button type="button" role="radio" data-v="standard">标准</button>
+                  <button type="button" role="radio" data-v="with_project">含项目名</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="voiceScopeRow">
+              <div class="item-text"><span class="item-label">播报范围</span><span class="hint">仅重要＝只有待确认与出错才念出来，完成与普通通报不念。</span></div>
+              <div class="item-control">
+                <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
+                  <button type="button" role="radio" data-v="all">全部</button>
+                  <button type="button" role="radio" data-v="important_only">仅重要</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="voiceQueueRow">
+              <div class="item-text"><span class="item-label">连着来时</span><span class="hint">几条提醒挤在一起时怎么念：依次念完＝一条不漏（默认）；只念最新＝新语音打断前一句，只听最后一条——多助手同时跑时耳朵清净。提示音不受影响，每条照常响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="voiceQueueSeg" role="radiogroup" aria-label="多条语音撞车时的播报方式">
+                  <button type="button" role="radio" data-v="sequential">依次念完</button>
+                  <button type="button" role="radio" data-v="interrupt_latest">只念最新</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub" id="soundGapRow">
+              <div class="item-text"><span class="item-label">停顿间隔</span><span class="hint">提示音与语音同时响时，先响一声、隔一小段再念内容，免得语音盖住提示音的开头；默认不停顿（现状）。提示音关着时不插停顿。</span></div>
+              <div class="item-control">
+                <div class="seg" id="soundGapSeg" role="radiogroup" aria-label="提示音与语音之间的停顿间隔">
+                  <button type="button" role="radio" data-v="none">不停顿</button>
+                  <button type="button" role="radio" data-v="secs_0_5">0.5 秒</button>
+                  <button type="button" role="radio" data-v="secs_1">1 秒</button>
+                  <button type="button" role="radio" data-v="secs_1_5">1.5 秒</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section>
-    <h2>备份</h2>
-    <div class="row">
-      <button type="button" class="ghost mini" id="exportSettings">导出设置</button>
-      <button type="button" class="ghost mini" id="importSettings">导入设置</button>
-    </div>
-    <p class="hint">导出把当前全部配置存成 JSON 文件，换电脑或重装前留底；导入先检查文件再立即生效：开机自动启动保持本机现状不变，别的电脑才有的自定义提示音与朗读人声自动回到系统默认，检查不过原设置原样不动。</p>
-  </section>
+      <!-- 助手与项目 -->
+      <section class="page" data-page="agents">
+        <div class="page-inner">
+          <h1>助手与项目</h1>
+          <div class="group" id="agentGroup">
+            <p class="group-title">按助手接收提醒</p>
+            <p class="hint" id="agentScopeHint" hidden style="padding:0 18px 10px">关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
+            <div id="agentScopeBox"></div>
+          </div>
+          <div class="group" id="agentSoundGroup">
+            <p class="group-title">助手专属提示音</p>
+            <p class="hint" id="agentSoundHint" hidden style="padding:0 18px 10px">专属提示音按「这个助手 → 事件档位 → 全局」的顺序取用，谁干完了听声就知道。</p>
+            <div id="agentSoundBox"></div>
+          </div>
+          <div class="group" id="projectGroup">
+            <p class="group-title">按项目接收提醒</p>
+            <p class="hint" id="projectScopeHint" hidden style="padding:0 18px 10px">关掉的项目目录不再弹卡、不出声、也不计入待处理；历史里出现过的项目自动列出，已屏蔽的项目即使历史清空也留在列表里。</p>
+            <div id="projectScopeBox"></div>
+          </div>
+        </div>
+      </section>
 
-  <footer>
-    <span class="hint" id="saveHint">更改会自动保存并立即生效</span>
-    <div class="btns">
-      <button id="resetDefaults" class="ghost" type="button">恢复默认设置</button>
-      <button id="test" class="ghost" type="button">发送测试提醒</button>
-      <button id="close" class="primary" type="button">关闭</button>
+      <!-- 点击与回跳 -->
+      <section class="page" data-page="handoff">
+        <div class="page-inner">
+          <h1>点击与回跳</h1>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">点击卡片</span><span class="hint">点卡片标题或正文区域执行这里选的动作：打开对话＝与右下角跳转按钮同一落点；打开项目＝去工作区或项目文件夹，不跳对话；确认掉＝与「知道了」一致，清卡不代表对任何事点了确认。两个按钮不受影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="cardClickSeg" role="radiogroup" aria-label="点击卡片标题或正文空白处的动作">
+                  <button type="button" role="radio" data-v="session">打开对话</button>
+                  <button type="button" role="radio" data-v="workspace">打开项目</button>
+                  <button type="button" role="radio" data-v="ack">确认掉</button>
+                </div>
+              </div>
+            </div>
+            <div class="item">
+              <label class="item-text" for="ackDoubleClick"><span class="item-label">确认需二次点击</span><span class="hint">开着时点「知道了」先变成「再点一次确认」，2 秒内再点一次才清卡，超时自动还原；待处理列表里的「×」确认不受影响。默认关。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="ackDoubleClick" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">知道了范围</span><span class="hint">多张卡片同时挂着时点「知道了」清掉哪些：清空全部＝一次清完（默认）；仅当前条＝只撤正在看的这一张，其余留在待处理列表里接着看。点击卡片的「确认掉」动作同一套规则，列表底部的「全部确认」不受影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="ackScopeSeg" role="radiogroup" aria-label="卡片「知道了」确认的范围">
+                  <button type="button" role="radio" data-v="all">清空全部</button>
+                  <button type="button" role="radio" data-v="current">仅当前条</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="autoDetectTerminal"><span class="item-label">自动识别终端窗口</span><span class="hint">点「打开窗口」时，自动找出标题或进程对得上项目目录的终端窗口切到前台，找不到再打开项目文件夹，不用逐个应用手动配置跳转。默认开。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="autoDetectTerminal" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="terminalStrictToggle">
+              <label class="item-text" for="terminalStrictMatch"><span class="item-label">仅匹配终端和编辑器窗口</span><span class="hint">开着后，网页或记事本标题碰巧带项目名也不会误切，只认内置的终端与编辑器（Windows Terminal、VS Code、Cursor、JetBrains 各家、Warp 等）；小众软件在下面的「补充程序名」里填程序名即可。默认关。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="terminalStrictMatch" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub stack" id="terminalExtraRow">
+              <div class="item-text"><label class="item-label" for="terminalExtraExes">补充程序名</label><span class="hint">逗号分隔，没写 .exe 也行。</span></div>
+              <textarea id="terminalExtraExes" aria-label="补充常用编辑器或终端程序名" placeholder="例如：idea64.exe, pycharm64.exe, warp.exe"></textarea>
+            </div>
+            <div class="item sub" id="codexHandoffRow">
+              <div class="item-text"><span class="item-label">Codex 回跳</span><span class="hint">Codex 既有桌面端又有命令行版：桌面端直达＝点卡片按默认方式拉起桌面应用（默认）；优先切回终端＝点卡片先找发起会话的终端窗口切回去，找不到再拉桌面端。适合一直在终端里跑 Codex 命令行的人。</span></div>
+              <div class="item-control">
+                <div class="seg" id="codexHandoffSeg" role="radiogroup" aria-label="Codex 点击卡片后的回跳方式">
+                  <button type="button" role="radio" data-v="auto">桌面端直达</button>
+                  <button type="button" role="radio" data-v="terminal_first">优先切回终端</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 快捷键 -->
+      <section class="page" data-page="hotkeys">
+        <div class="page-inner">
+          <h1>快捷键</h1>
+          <div class="group">
+            <div class="item">
+              <div class="item-text"><span class="item-label">打开待处理列表</span><span class="hint">在电脑上任何地方按下组合键都能触发，不必先回到本程序的窗口。默认不启用、不绑定。</span><span class="hint hk-bad" id="hkBadOpenList" hidden>键位被占用，换个组合。</span></div>
+              <div class="item-control">
+                <label class="toggle"><input type="checkbox" id="hkEnabledOpenList" aria-label="启用「打开待处理列表」快捷键" /><span class="switch"></span></label>
+                <select id="hkComboOpenList" aria-label="打开待处理列表的键位组合"></select>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">暂停 / 恢复</span><span class="hint hk-bad" id="hkBadPause" hidden>键位被占用，换个组合。</span></div>
+              <div class="item-control">
+                <label class="toggle"><input type="checkbox" id="hkEnabledPause" aria-label="启用「暂停 / 恢复」快捷键" /><span class="switch"></span></label>
+                <select id="hkComboPause" aria-label="暂停 / 恢复的键位组合"></select>
+              </div>
+            </div>
+            <div class="item">
+              <div class="item-text"><span class="item-label">静音切换</span><span class="hint hk-bad" id="hkBadMute" hidden>键位被占用，换个组合。</span><span class="hint">改动即时生效：换键位先让出旧组合再占新组合；退出本程序时键位自动全部让出。</span></div>
+              <div class="item-control">
+                <label class="toggle"><input type="checkbox" id="hkEnabledMute" aria-label="启用「静音切换」快捷键" /><span class="switch"></span></label>
+                <select id="hkComboMute" aria-label="静音切换的键位组合"></select>
+              </div>
+            </div>
+            <div class="item sub" id="quickMuteRow">
+              <div class="item-text"><span class="item-label">静音时长</span><span class="hint">按一下静音快捷键静音多久：默认 30 分钟（现状），再按一次或托盘菜单随时取消；托盘菜单里选定时长的静音不受这里影响。</span></div>
+              <div class="item-control">
+                <div class="seg" id="quickMuteSeg" role="radiogroup" aria-label="静音快捷键一次静音多久">
+                  <button type="button" role="radio" data-v="15">15 分钟</button>
+                  <button type="button" role="radio" data-v="30">30 分钟</button>
+                  <button type="button" role="radio" data-v="60">60 分钟</button>
+                  <button type="button" role="radio" data-v="120">120 分钟</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 历史与备份 -->
+      <section class="page" data-page="data">
+        <div class="page-inner">
+          <h1>历史与备份</h1>
+          <div class="group">
+            <div class="item">
+              <label class="item-text" for="historyKeep"><span class="item-label">保留提醒历史</span><span class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。关掉后不再新增留底，已有的留底原样保留，想清空就点下面的「清空历史记录」。</span></label>
+              <div class="item-control"><label class="toggle"><input type="checkbox" id="historyKeep" /><span class="switch"></span></label></div>
+            </div>
+            <div class="item sub" id="historyDaysRow">
+              <div class="item-text"><span class="item-label">保留天数</span><span class="hint">超过保留期的留底按每条提醒的发生时间自动清理：程序启动时清一遍，之后每天第一次留底前再清。</span></div>
+              <div class="item-control">
+                <div class="seg" id="historyDaysSeg" role="radiogroup" aria-label="历史保留天数">
+                  <button type="button" role="radio" data-v="3">3 天</button>
+                  <button type="button" role="radio" data-v="7">7 天</button>
+                  <button type="button" role="radio" data-v="30">30 天</button>
+                </div>
+              </div>
+            </div>
+            <div class="item sub">
+              <div class="item-text"><span class="item-label">留底说明截断</span><span class="hint">只影响留底文件里存的说明内容，弹卡与语音不受影响；历史回看按留底文件内容展示，收紧后回看也只有收紧的部分。</span></div>
+              <div class="item-control">
+                <div class="seg" id="historyTruncSeg" role="radiogroup" aria-label="留底说明截断">
+                  <button type="button" role="radio" data-v="full">完整</button>
+                  <button type="button" role="radio" data-v="chars_100">100 字</button>
+                  <button type="button" role="radio" data-v="chars_50">50 字</button>
+                  <button type="button" role="radio" data-v="type_only">只留类型</button>
+                </div>
+              </div>
+            </div>
+            <div class="item stack">
+              <div class="item-text"><span class="item-label">查看、导出与清理</span><span class="hint">导出保存全部留底（不止回看窗口里的最新 200 条）：CSV 可用表格软件直接双击打开、中文不乱码，JSON 是逐行留底的原始格式。数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</span></div>
+              <div class="item-control">
+                <button type="button" class="ghost" id="openHistory">打开历史记录</button>
+                <button type="button" class="ghost" id="openDataFolder">打开数据文件夹</button>
+                <button type="button" class="ghost" id="exportHistoryCsv">导出 CSV</button>
+                <button type="button" class="ghost" id="exportHistoryJson">导出 JSON</button>
+                <button type="button" class="ghost" id="clearHistory">清空历史记录</button>
+              </div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="item stack">
+              <div class="item-text"><span class="item-label">设置备份</span><span class="hint">导出把当前全部配置存成 JSON 文件，换电脑或重装前留底；导入先检查文件再立即生效：开机自动启动保持本机现状不变，别的电脑才有的自定义提示音与朗读人声自动回到系统默认，检查不过原设置原样不动。</span></div>
+              <div class="item-control">
+                <button type="button" class="ghost" id="exportSettings">导出设置</button>
+                <button type="button" class="ghost" id="importSettings">导入设置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </div>
-  </footer>
-</main>
+    <footer class="statusbar">
+      <span class="hint" id="saveHint" role="status">更改会自动保存并立即生效</span>
+      <div class="btns">
+        <button id="test" class="ghost" type="button">发送测试提醒</button>
+        <button id="resetDefaults" class="ghost" type="button">恢复默认设置</button>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<dialog id="confirmDialog" class="modal" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+  <form method="dialog" class="modal-card">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmBody"></p>
+    <div class="modal-btns">
+      <button type="submit" class="ghost" id="confirmCancel" value="cancel">取消</button>
+      <button type="submit" class="danger" id="confirmOk" value="ok">确认</button>
+    </div>
+  </form>
+</dialog>
+
 
 <script>
   const POSITIONS = [
@@ -858,11 +1225,28 @@
   let settings = null;
   const grid = document.getElementById("grid");
 
+  // 是否运行在桌面程序里。脱离桌面外壳直接用浏览器打开本页时没有后台，
+  // 不读取设置，只按地址栏的 #分类 与 ?scheme=light|dark 显示静态版式，
+  // 方便截图核对（见文件末尾的启动流程）。
+  const inTauri = Boolean(window.__TAURI__ && window.__TAURI__.core);
+  const previewScheme = new URLSearchParams(location.search).get("scheme");
+  if (previewScheme === "light" || previewScheme === "dark") {
+    document.documentElement.style.colorScheme = previewScheme;
+  }
+
   function invoke(command, args) {
     if (window.__TAURI__ && window.__TAURI__.core) {
       return window.__TAURI__.core.invoke(command, args || {});
     }
     return Promise.reject("not in tauri");
+  }
+
+  // 拼进 innerHTML 的动态文字（助手名、项目名、路径）一律先转义，路径里带
+  // 引号或尖括号也不会把结构弄乱。
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, (ch) => (
+      { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+    ));
   }
 
   function posName(value) {
@@ -891,6 +1275,8 @@
       const on = btn.dataset.v === String(value);
       btn.classList.toggle("on", on);
       btn.setAttribute("aria-checked", on ? "true" : "false");
+      // 单选组的键盘惯例：Tab 一次进到选中的那一档，组内用方向键换档（见下方按键处理）。
+      btn.tabIndex = on ? 0 : -1;
     }
   }
   function bindSeg(el, apply) {
@@ -904,6 +1290,22 @@
       save();
     });
   }
+  // 分段按钮的键盘操作（所有分段按钮通用，含「跟随全局 / 自定义」这类）：焦点在
+  // 某一档上时，左右 / 上下方向键换到相邻的一档——等同点它一下。
+  document.addEventListener("keydown", (e) => {
+    const btn = e.target.closest ? e.target.closest(".seg button") : null;
+    if (!btn || !settings) return;
+    const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1
+      : (e.key === "ArrowLeft" || e.key === "ArrowUp") ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const options = Array.from(btn.parentElement.querySelectorAll("button:not([disabled])"));
+    const next = options[options.indexOf(btn) + step];
+    if (next) {
+      next.focus();
+      next.click();
+    }
+  });
 
   // 提示音来源（全局）：只重画这一小块，避免整页重设。
   function paintSound() {
@@ -926,11 +1328,22 @@
     paintSoundVolume();
   }
 
+  // 整行置灰 / 恢复（从属于某个开关的设置行）：除了变淡、挡住鼠标，同时把行里的
+  // 控件设为禁用——否则鼠标点不动，Tab 键却还能进去改，两边行为不一致。
+  function setOff(id, off) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle("off", off);
+    for (const control of el.querySelectorAll("input, select, textarea, button")) {
+      control.disabled = off;
+    }
+  }
+
   // 提示音音量（2.4）：固定音量才显示刻度条，跟随 Windows 时整行变灰；
   // 提示音关掉时这一块跟着变灰。
   function paintSoundVolume() {
     const fixed = settings.sound_volume_mode === "fixed";
-    document.getElementById("soundVolSlider").classList.toggle("off", !fixed);
+    setOff("soundVolSlider", !fixed);
     const dim = !settings.sound;
     // 音色风格只对系统默认提示音生效，提示音关着同样跟着变灰。
     for (const id of ["soundVolRow", "soundVolSlider", "soundVolHint", "beepToneRow", "beepToneHint"]) {
@@ -993,7 +1406,10 @@
   }
   function paintAgentScope() {
     for (const agent of agents) {
-      const input = document.querySelector("#agentScope-" + agent.id + " input");
+      // 与 paintAgentSound 同一写法：先按编号拿到整行再找里面的开关，
+      // 助手编号里带点号、空格这类字符也不会让选择器报错。
+      const row = document.getElementById("agentScope-" + agent.id);
+      const input = row ? row.querySelector("input") : null;
       if (input) input.checked = !isAgentMuted(agent.id);
     }
   }
@@ -1003,22 +1419,27 @@
     const scopeBox = document.getElementById("agentScopeBox");
     soundBox.innerHTML = "";
     scopeBox.innerHTML = "";
-    document.getElementById("agentSoundHint").hidden = agents.length === 0;
-    document.getElementById("agentScopeHint").hidden = agents.length === 0;
+    // 一个助手都没有时两块分组整块不出现，页面只留别的设置。
+    const empty = agents.length === 0;
+    document.getElementById("agentGroup").hidden = empty;
+    document.getElementById("agentSoundGroup").hidden = empty;
+    document.getElementById("agentSoundHint").hidden = empty;
+    document.getElementById("agentScopeHint").hidden = empty;
     for (const agent of agents) {
-      // 声音组：这个助手的专属提示音一行，复用分档行的「跟随全局 / 自定义」样式。
+      // 专属提示音行：左名称右「跟随全局 / 自定义」分段按钮，与分事件行同一套。
       const row = document.createElement("div");
-      row.className = "sound-tier";
+      row.className = "item";
       row.id = "agentSound-" + agent.id;
       row.innerHTML =
-        '<span class="tier-label">' + agent.name + '</span>' +
-        '<div class="seg" role="radiogroup" aria-label="' + agent.name + '专属提示音来源">' +
+        '<div class="item-text"><span class="item-label">' + esc(agent.name) + '</span></div>' +
+        '<div class="item-control">' +
+        '<div class="seg" role="radiogroup" aria-label="' + esc(agent.name) + '专属提示音来源">' +
         '<button type="button" role="radio" data-kind="global">跟随全局</button>' +
         '<button type="button" role="radio" data-kind="custom">自定义</button>' +
         '</div>' +
-        '<span class="spacer"></span>' +
         '<button type="button" class="ghost mini agent-change" hidden>更换</button>' +
-        '<button type="button" class="ghost mini agent-preview">试听</button>';
+        '<button type="button" class="ghost mini agent-preview">试听</button>' +
+        '</div>';
       soundBox.appendChild(row);
       row.querySelector(".seg").addEventListener("click", (e) => {
         const btn = e.target.closest("button[data-kind]");
@@ -1039,14 +1460,16 @@
           .catch((err) => setSaveHint("试听失败：" + err, true));
       });
 
-      // 提醒范围组：这个助手的提醒开关（默认开）。
-      const toggle = document.createElement("label");
-      toggle.className = "toggle";
+      // 接收提醒行：这个助手的提醒开关（默认开）。
+      const toggle = document.createElement("div");
+      toggle.className = "item";
       toggle.id = "agentScope-" + agent.id;
+      const inputId = "agentScopeOn-" + agent.id;
       toggle.innerHTML =
-        '<input type="checkbox" />' +
-        '<span class="switch"></span>' +
-        '<span>接收 ' + agent.name + ' 的提醒</span>';
+        '<label class="item-text" for="' + inputId + '"><span class="item-label">' + esc(agent.name) + '</span></label>' +
+        '<div class="item-control"><label class="toggle">' +
+        '<input type="checkbox" id="' + inputId + '" aria-label="接收 ' + esc(agent.name) + ' 的提醒" />' +
+        '<span class="switch"></span></label></div>';
       scopeBox.appendChild(toggle);
       toggle.querySelector("input").addEventListener("change", (e) => {
         if (!settings) return;
@@ -1055,6 +1478,7 @@
     }
     paintAgentSounds();
     paintAgentScope();
+    buildSearchIndex();
   }
 
   function loadAgents() {
@@ -1062,7 +1486,6 @@
       .then((list) => {
         agents = list || [];
         buildAgentRows();
-        fitWindow();
       })
       .catch(() => {});
   }
@@ -1099,16 +1522,21 @@
   function buildProjectRows() {
     const box = document.getElementById("projectScopeBox");
     box.innerHTML = "";
+    // 一个项目都没有时整块分组不出现。
+    document.getElementById("projectGroup").hidden = projects.length === 0;
     document.getElementById("projectScopeHint").hidden = projects.length === 0;
     for (let i = 0; i < projects.length; i++) {
-      const toggle = document.createElement("label");
-      toggle.className = "toggle";
+      const toggle = document.createElement("div");
+      toggle.className = "item";
       toggle.id = "projectScope-" + i;
+      const inputId = "projectScopeOn-" + i;
       toggle.innerHTML =
-        '<input type="checkbox" />' +
-        '<span class="switch"></span>' +
-        '<span>接收 ' + projects[i].name + ' 的提醒</span>';
-      toggle.title = projects[i].cwd;
+        '<label class="item-text" for="' + inputId + '" title="' + esc(projects[i].cwd) + '">' +
+        '<span class="item-label">' + esc(projects[i].name) + '</span>' +
+        '<span class="hint">' + esc(projects[i].cwd) + '</span></label>' +
+        '<div class="item-control"><label class="toggle">' +
+        '<input type="checkbox" id="' + inputId + '" aria-label="接收 ' + esc(projects[i].name) + ' 的提醒" />' +
+        '<span class="switch"></span></label></div>';
       box.appendChild(toggle);
       toggle.querySelector("input").addEventListener("change", (e) => {
         if (!settings) return;
@@ -1116,6 +1544,7 @@
       });
     }
     paintProjectScope();
+    buildSearchIndex();
   }
 
   function paintProjectScope() {
@@ -1130,14 +1559,13 @@
       .then((list) => {
         projects = list || [];
         buildProjectRows();
-        fitWindow();
       })
       .catch(() => {});
   }
 
   function paintWindowDim() {
     // 通报保留档只在「默认补发」下生效；选了只补重要/全不补就整行变灰。
-    document.getElementById("windowRow").classList.toggle("off", settings.replay_mode !== "normal");
+    setOff("windowRow", settings.replay_mode !== "normal");
   }
 
   // 配额告警的两档阈值（本次任务 1）：各档允许 5–50 的整数，第二档必须低于
@@ -1173,49 +1601,48 @@
   }
 
   function paintTimesOff() {
-    document.getElementById("dndTimes").classList.toggle("off", !settings.dnd_enabled);
-    document.getElementById("dndHideToggle").classList.toggle("off", !settings.dnd_enabled);
+    setOff("dndTimes", !settings.dnd_enabled);
+    setOff("dndHideToggle", !settings.dnd_enabled);
     // 时段内重要例外只对免打扰时段有意义：主开关关着整行变灰。
-    document.getElementById("dndImportantToggle").classList.toggle("off", !settings.dnd_enabled);
-    document.getElementById("quietTimes").classList.toggle("off", !settings.quiet_enabled);
+    setOff("dndImportantToggle", !settings.dnd_enabled);
+    setOff("quietTimes", !settings.quiet_enabled);
     // 全屏重要例外只对「全屏时自动静音」有意义：主开关关着整行变灰。
-    document.getElementById("fullscreenImportantToggle").classList.toggle("off", !settings.fullscreen_mute);
+    setOff("fullscreenImportantToggle", !settings.fullscreen_mute);
     // 离席阈值只对「有人敲键盘时不出语音」生效：开关关着就整行变灰。
-    document.getElementById("presenceIdleRow").classList.toggle("off", !settings.presence_voice_suppress);
+    setOff("presenceIdleRow", !settings.presence_voice_suppress);
     // 超时档只对「超时全屏提醒」生效：开关关着就整行变灰。
-    document.getElementById("maskTimeoutRow").classList.toggle("off", !settings.mask_enabled);
+    setOff("maskTimeoutRow", !settings.mask_enabled);
     // 忙碌阈值只对「小任务不弹卡」生效：开关关着就整行变灰。
-    document.getElementById("smallTaskRow").classList.toggle("off", !settings.small_task_skip);
+    setOff("smallTaskRow", !settings.small_task_skip);
     // 检查间隔只对「配额用量告警」生效：开关关着就整行变灰。
-    document.getElementById("usagePollRow").classList.toggle("off", !settings.usage_alert);
+    setOff("usagePollRow", !settings.usage_alert);
     // 告警阈值与盯守窗口同样只对「配额用量告警」生效：开关关着整行变灰。
-    document.getElementById("usageTiersRow").classList.toggle("off", !settings.usage_alert);
-    document.getElementById("usageScopeRow").classList.toggle("off", !settings.usage_alert);
+    setOff("usageTiersRow", !settings.usage_alert);
+    setOff("usageScopeRow", !settings.usage_alert);
     // 额度重置恢复提醒是「配额用量告警」的从属子项：主开关关着整行变灰。
-    document.getElementById("usageResetNotifyToggle").classList.toggle("off", !settings.usage_alert);
+    setOff("usageResetNotifyToggle", !settings.usage_alert);
     // 重呼节奏与补念内容只对「无人回应时再喊一声」生效：开关关着整行变灰。
-    document.getElementById("realertPaceRow").classList.toggle("off", !settings.realert);
-    document.getElementById("realertVoiceRow").classList.toggle("off", !settings.realert);
+    setOff("realertPaceRow", !settings.realert);
+    setOff("realertVoiceRow", !settings.realert);
     // 快捷静音时长只对「静音切换」快捷键生效：该行没启用就整行变灰。
-    document.getElementById("quickMuteRow").classList.toggle(
-      "off", !(settings.hotkey_toggle_mute && settings.hotkey_toggle_mute.enabled));
+    setOff("quickMuteRow", !(settings.hotkey_toggle_mute && settings.hotkey_toggle_mute.enabled));
     // 胶囊位置只对「悬浮胶囊」生效：开关关着就整行变灰。
-    document.getElementById("capsulePosRow").classList.toggle("off", !settings.indicator_capsule);
+    setOff("capsulePosRow", !settings.indicator_capsule);
     // 保留天数只对「保留提醒历史」生效：开关关着就整行变灰。
-    document.getElementById("historyDaysRow").classList.toggle("off", !settings.history_keep);
+    setOff("historyDaysRow", !settings.history_keep);
     // 仅匹配开关、补充程序名与 Codex 回跳都属于「自动识别终端窗口」的从属项：
     // 识别总开关关着就整行变灰。
     const terminalOff = !settings.auto_detect_terminal;
-    document.getElementById("terminalStrictToggle").classList.toggle("off", terminalOff);
-    document.getElementById("terminalExtraRow").classList.toggle("off", terminalOff);
-    document.getElementById("codexHandoffRow").classList.toggle("off", terminalOff);
+    setOff("terminalStrictToggle", terminalOff);
+    setOff("terminalExtraRow", terminalOff);
+    setOff("codexHandoffRow", terminalOff);
   }
 
   function paintVoiceExtras() {
     const off = !settings.voice;
-    // 播报内容、连着来时与停顿间隔同样只对语音播报生效：语音关着就整行变灰。
-    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle", "voiceFmtRow", "voiceQueueRow", "soundGapRow"]) {
-      document.getElementById(id).classList.toggle("off", off);
+    // 播报内容、播报范围、连着来时与停顿间隔同样只对语音播报生效：语音关着就整行变灰。
+    for (const id of ["voiceRow", "rateRow", "voiceDetailsToggle", "voiceFmtRow", "voiceScopeRow", "voiceQueueRow", "soundGapRow"]) {
+      setOff(id, off);
     }
   }
 
@@ -1316,6 +1743,7 @@
   }
 
   function render() {
+    applyMotionPreference();
     paintPosition();
     paintSound();
     paintTiers();
@@ -1400,7 +1828,7 @@
     volume.value = settings.voice_volume;
     volume.disabled = !settings.voice;
     document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
-    document.getElementById("volumeRow").classList.toggle("off", !settings.voice);
+    setOff("volumeRow", !settings.voice);
 
     const rate = document.getElementById("rate");
     rate.value = settings.voice_rate;
@@ -1424,7 +1852,14 @@
   function setSaveHint(text, isError) {
     const el = document.getElementById("saveHint");
     el.textContent = text || "更改会自动保存并立即生效";
+    el.title = text || "";    // 导出路径这类长提示被截断时，鼠标悬停能看全
     el.classList.toggle("error", Boolean(text && isError));
+  }
+
+  // 设置里开了「减弱弹窗与光晕动态效果」时，设置窗口自己的过渡动画也关掉
+  // （系统级的「减弱动态效果」由样式里的媒体查询负责）。
+  function applyMotionPreference() {
+    document.documentElement.classList.toggle("reduce-motion", Boolean(settings && settings.reduce_motion));
   }
 
   // 连续点击时上一笔还没回来就排队、只发最后一版，避免多条请求抢跑把旧值写回磁盘。
@@ -1450,25 +1885,11 @@
       });
   }
 
-  // 量出内容真正需要的高度（临时解除撑满），让宿主把窗口调到刚好放下，避免裁掉最后一块。
-  function fitWindow() {
-    const main = document.querySelector("main");
-    if (!main) return;
-    const previous = main.style.height;
-    main.style.height = "auto";
-    const height = Math.ceil(main.getBoundingClientRect().height);
-    main.style.height = previous;
-    invoke("resize_settings", { height }).catch(() => {});
-  }
-
   function load() {
     invoke("get_settings")
       .then((value) => {
         settings = value;
         render();
-        fitWindow();
-        // 字体加载完后高度可能变一点，再对一次。
-        if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitWindow);
         loadVoices();
         loadScreenSetup();
         loadAgents();
@@ -1484,7 +1905,7 @@
     invoke("screen_setup")
       .then((info) => {
         document.getElementById("screenBox").hidden = !(info && info.multi_monitor);
-        fitWindow();
+        buildSearchIndex();   // 这一行的显隐变了，搜索索引跟着更新
       })
       .catch(() => {});
   }
@@ -1516,7 +1937,7 @@
         voicesLoaded = true;
         paintVoiceSelection();
         document.getElementById("voiceRow").hidden = list.length === 0;
-        fitWindow();
+        buildSearchIndex();   // 「嗓音」行的显隐变了，搜索索引跟着更新
       })
       .catch(() => {});
   }
@@ -1544,17 +1965,18 @@
 
   for (const tier of TIERS) {
     const row = document.createElement("div");
-    row.className = "sound-tier";
+    row.className = "item";
     row.id = "tier-" + tier.key;
     row.innerHTML =
-      '<span class="tier-label">' + tier.label + '</span>' +
+      '<div class="item-text"><span class="item-label">' + tier.label + '</span></div>' +
+      '<div class="item-control">' +
       '<div class="seg" role="radiogroup" aria-label="' + tier.label + '提示音来源">' +
       '<button type="button" role="radio" data-kind="global">跟随全局</button>' +
       '<button type="button" role="radio" data-kind="custom">自定义</button>' +
       '</div>' +
-      '<span class="spacer"></span>' +
       '<button type="button" class="ghost mini tier-change" hidden>更换</button>' +
-      '<button type="button" class="ghost mini tier-preview">试听</button>';
+      '<button type="button" class="ghost mini tier-preview">试听</button>' +
+      '</div>';
     document.getElementById("tierBox").appendChild(row);
 
     row.querySelector(".seg").addEventListener("click", (e) => {
@@ -1631,8 +2053,8 @@
     save();
   }
   const mutedKeywordsEl = document.getElementById("mutedKeywords");
-  mutedKeywordsEl.addEventListener("input", () => {
-    if (!settings) return;
+  mutedKeywordsEl.addEventListener("input", (e) => {
+    if (!settings || e.isComposing) return;   // 输入法还在拼字：等拼完再计时
     clearTimeout(kwDebounce);
     kwDebounce = setTimeout(saveMutedKeywords, 800);
   });
@@ -1691,8 +2113,8 @@
     save();
   }
   const terminalExtraExesEl = document.getElementById("terminalExtraExes");
-  terminalExtraExesEl.addEventListener("input", () => {
-    if (!settings) return;
+  terminalExtraExesEl.addEventListener("input", (e) => {
+    if (!settings || e.isComposing) return;   // 输入法还在拼字：等拼完再计时
     clearTimeout(exeDebounce);
     exeDebounce = setTimeout(saveTerminalExtraExes, 800);
   });
@@ -1714,9 +2136,11 @@
     settings.terminal_first_agents = settings.terminal_first_agents.filter((a) => a !== id);
     if (on) settings.terminal_first_agents.push(id);
   }
-  // 减弱弹窗与光晕动态效果（第 7 波）：开关即时生效，后台把新档推给三个自绘页面。
+  // 减弱弹窗与光晕动态效果（第 7 波）：开关即时生效，后台把新档推给三个自绘页面；
+  // 设置窗口自己的过渡动画也跟着关。
   document.getElementById("reduceMotion").addEventListener("change", (e) => {
     settings.reduce_motion = e.target.checked;
+    applyMotionPreference();
     save();
   });
   // 确认需二次点击（本次任务 2）：开关即时生效，下一次点「知道了」按新行为走。
@@ -2062,22 +2486,21 @@
   // 不受影响。留底清空后重拉两份清单——设置里留存的屏蔽助手 / 专属音 / 屏蔽
   // 项目配置仍要在设置页列得出来，用户才有地方取消。
   document.getElementById("clearHistory").addEventListener("click", () => {
-    const btn = document.getElementById("clearHistory");
     if (!settings) return;
-    armConfirm(
-      btn,
-      "再点一次确认清空",
-      "清空会删掉全部过往留底且不能找回；设置与待处理列表不受影响。再点一次确认。",
-      () => {
-        invoke("clear_history")
-          .then((cleared) => {
-            setSaveHint("已清空 " + cleared + " 条历史留底");
-            loadAgents();
-            loadProjects();
-          })
-          .catch((err) => setSaveHint("清空历史失败：" + err, true));
-      }
-    );
+    confirmDialog({
+      title: "清空历史记录？",
+      body: "会删掉全部过往留底且不能找回；设置与待处理列表不受影响。",
+      okText: "清空"
+    }).then((ok) => {
+      if (!ok) return;
+      invoke("clear_history")
+        .then((cleared) => {
+          setSaveHint("已清空 " + cleared + " 条历史留底");
+          loadAgents();
+          loadProjects();
+        })
+        .catch((err) => setSaveHint("清空历史失败：" + err, true));
+    });
   });
 
   // ---- 备份与历史导出（第 8 波） ----
@@ -2120,7 +2543,6 @@
         }
         settings = value;
         render();
-        fitWindow();
         refreshHotkeyStatus();
         setSaveHint("已导入设置并生效");
       })
@@ -2130,26 +2552,24 @@
 
   // ---- 危险动作的二次确认（清空历史 / 恢复默认共用） ----
 
-  // 第一次点击把按钮变成红色的「再点一次…」，2 秒内点第二次才执行，
-  // 超时自动还原；期间再点别的设置不受影响。
-  function armConfirm(btn, armedText, armedHint, done) {
-    if (btn.classList.contains("danger")) {
-      btn.classList.remove("danger");
-      btn.textContent = btn.dataset.idleText;
-      clearTimeout(btn._armTimer);
-      done();
-      return;
-    }
-    btn.dataset.idleText = btn.textContent;
-    btn.classList.add("danger");
-    btn.textContent = armedText;
-    setSaveHint(armedHint, true);
-    btn._armTimer = setTimeout(() => {
-      btn.classList.remove("danger");
-      btn.textContent = btn.dataset.idleText;
-      setSaveHint("");
-    }, 2000);
+  // 窗口内的确认弹窗：标题 + 说明 + 「取消 / 确认」，Esc、点空白处或点「取消」
+  // 都算放弃；只有点确认才返回 true。弹窗期间后面的设置不可点。
+  function confirmDialog(opts) {
+    const dialog = document.getElementById("confirmDialog");
+    if (dialog.open) return Promise.resolve(false);   // 已有弹窗开着：不叠第二个
+    return new Promise((resolve) => {
+      document.getElementById("confirmTitle").textContent = opts.title;
+      document.getElementById("confirmBody").textContent = opts.body;
+      document.getElementById("confirmOk").textContent = opts.okText || "确认";
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+      dialog.returnValue = "cancel";
+      dialog.showModal();
+    });
   }
+  // 点在弹窗自身（遮罩空白处）而不是里面的卡片上：当作取消。只挂一次，不随弹窗次数累积。
+  document.getElementById("confirmDialog").addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.close("cancel");
+  });
 
   // ---- 恢复默认设置（第 4 波） ----
 
@@ -2157,24 +2577,22 @@
   // 生效流程），返回的默认设置直接拿来整页重画。开机自动启动同样恢复为
   // 默认的「开」，确认提示里已写明。
   document.getElementById("resetDefaults").addEventListener("click", () => {
-    const btn = document.getElementById("resetDefaults");
     if (!settings) return;
-    armConfirm(
-      btn,
-      "再点一次确认恢复",
-      "恢复默认会把全部配置（含开机自动启动）恢复为出厂默认并立即生效。再点一次确认。",
-      () => {
-        invoke("reset_settings")
-          .then((value) => {
-            settings = value;
-            render();
-            fitWindow();
-            refreshHotkeyStatus();
-            setSaveHint("已恢复默认设置");
-          })
-          .catch((err) => setSaveHint("恢复默认设置失败：" + err, true));
-      }
-    );
+    confirmDialog({
+      title: "恢复默认设置？",
+      body: "会把全部配置（含开机自动启动）恢复为出厂默认并立即生效。",
+      okText: "恢复默认"
+    }).then((ok) => {
+      if (!ok) return;
+      invoke("reset_settings")
+        .then((value) => {
+          settings = value;
+          render();
+          refreshHotkeyStatus();
+          setSaveHint("已恢复默认设置");
+        })
+        .catch((err) => setSaveHint("恢复默认设置失败：" + err, true));
+    });
   });
 
   // ---- 选文件 ----
@@ -2232,9 +2650,314 @@
   });
 
   document.getElementById("test").addEventListener("click", () => invoke("send_test").catch(() => {}));
-  document.getElementById("close").addEventListener("click", () => invoke("close_settings").catch(() => {}));
 
-  load();
+  // ---- 自绘标题栏（无边框窗口） ----
+
+  // 拖动、双击最大化由界面框架自带的标题栏拖动逻辑负责（认 data-tauri-drag-region
+  // 标记）；这里只接三个窗口按钮。都走框架给的「当前窗口」对象，浏览器预览里
+  // 没有它，按钮点了不动作。
+  function currentWindow() {
+    return window.__TAURI__ && window.__TAURI__.window ? window.__TAURI__.window.getCurrentWindow() : null;
+  }
+  // 窗口最大化时把「最大化」按钮换成「还原」图标与提示。
+  function paintMaximized(maximized) {
+    const btn = document.getElementById("captionMax");
+    const label = maximized ? "还原" : "最大化";
+    btn.classList.toggle("maximized", Boolean(maximized));
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  }
+  document.getElementById("captionMin").addEventListener("click", () => {
+    const win = currentWindow();
+    if (win) win.minimize().catch(() => {});
+  });
+  document.getElementById("captionMax").addEventListener("click", () => {
+    const win = currentWindow();
+    if (win) win.toggleMaximize().catch(() => {});
+  });
+  document.getElementById("captionClose").addEventListener("click", () => {
+    const win = currentWindow();
+    if (win) win.close().catch(() => {});
+  });
+  // 打开时对一次、之后窗口大小一变就对一次最大化状态（双击标题栏、拖到屏幕边缘
+  // 贴靠都会改变它）。
+  if (inTauri) {
+    const win = currentWindow();
+    if (win) {
+      win.isMaximized().then(paintMaximized).catch(() => {});
+      win.onResized(() => {
+        win.isMaximized().then(paintMaximized).catch(() => {});
+      }).catch(() => {});
+    }
+  }
+
+  // ---- 分类导航 ----
+
+  // 分类清单与左栏按钮、各分类页的 data-page 一一对应（后台 SETTINGS_PAGE_IDS 同一份顺序）。
+  const PAGES = [
+    ["general", "常规"], ["appearance", "提醒样式"], ["indicators", "常驻指示"],
+    ["scope", "提醒范围"], ["dnd", "免打扰"], ["sound", "提示音"], ["voice", "语音播报"],
+    ["agents", "助手与项目"], ["handoff", "点击与回跳"], ["hotkeys", "快捷键"], ["data", "历史与备份"]
+  ];
+  function pageName(id) {
+    const found = PAGES.find(([key]) => key === id);
+    return found ? found[1] : id;
+  }
+
+  // 切到某一分类：只显示该页、左栏高亮、内容滚回顶部；分类名无效时回「常规」。
+  // remember 为真时顺手记给后台，下次打开窗口还停在这一页（仅本次运行期间）。
+  function showPage(id, keepScroll, remember) {
+    if (!PAGES.some(([key]) => key === id)) id = PAGES[0][0];
+    for (const page of document.querySelectorAll(".page")) {
+      page.classList.toggle("active", page.dataset.page === id);
+    }
+    let active = null;
+    for (const btn of document.querySelectorAll("#navList [data-page]")) {
+      const on = btn.dataset.page === id;
+      btn.setAttribute("aria-current", on ? "page" : "false");
+      if (on) active = btn;
+    }
+    // 矮窗口里分类列表放不下时会滚动：把选中的那一项滚到可见范围，别让它藏在底下。
+    if (active) active.scrollIntoView({ block: "nearest" });
+    if (!keepScroll) {
+      document.getElementById("scroll").scrollTop = 0;
+      document.querySelector(".content").classList.remove("scrolled");
+    }
+    if (remember !== false) invoke("save_settings_ui", { page: id }).catch(() => {});
+  }
+  // 内容区往下滚后，标题栏下沿出现一条淡阴影（见样式里 .content.scrolled）。
+  document.getElementById("scroll").addEventListener("scroll", (e) => {
+    document.querySelector(".content").classList.toggle("scrolled", e.target.scrollTop > 0);
+  }, { passive: true });
+  document.getElementById("navList").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-page]");
+    if (btn) showPage(btn.dataset.page);
+  });
+
+  // ---- 搜索 ----
+
+  // 搜索索引：每个设置行取「名称 + 说明 + 所在分类」，按界面结构建一次；
+  // 按助手 / 按项目这些动态行生成后会重建。当前隐藏的行（单屏时的「出现屏幕」、
+  // 没装朗读人声时的「嗓音」）不收——搜出来点了也看不见。
+  const searchIndex = [];
+  function buildSearchIndex() {
+    searchIndex.length = 0;
+    for (const el of document.querySelectorAll(".page .item")) {
+      const label = el.querySelector(".item-label");
+      if (!label || el.closest("[hidden]")) continue;
+      const hint = el.querySelector(".hint");
+      searchIndex.push({
+        el,
+        page: el.closest(".page").dataset.page,
+        label: label.textContent.trim(),
+        text: (label.textContent + " " + (hint ? hint.textContent : "")).toLowerCase()
+      });
+    }
+  }
+
+  const searchInput = document.getElementById("searchInput");
+  const resultList = document.getElementById("resultList");
+  const navList = document.getElementById("navList");
+
+  // 清空搜索并还原左栏分类；moveFocus 为真时把键盘焦点交回当前分类按钮。
+  function clearSearch(moveFocus) {
+    searchInput.value = "";
+    runSearch();
+    if (moveFocus) {
+      const active = navList.querySelector('[aria-current="page"]') || navList.querySelector("[data-page]");
+      if (active) active.focus();
+    }
+  }
+
+  // 输入即筛：多个词用空格分开、都要命中；名称直接命中的排在前面，最多列 12 条。
+  function runSearch() {
+    const query = searchInput.value.trim().toLowerCase();
+    const searching = Boolean(query);
+    navList.hidden = searching;
+    resultList.hidden = !searching;
+    resultList.innerHTML = "";
+    if (!searching) return;
+    const terms = query.split(/\s+/);
+    const named = (item) => item.label.toLowerCase().includes(query);
+    const hits = searchIndex
+      .filter((item) => terms.every((t) => item.text.includes(t)))
+      .sort((a, b) => Number(named(b)) - Number(named(a)))
+      .slice(0, 12);
+    if (hits.length === 0) {
+      const none = document.createElement("div");
+      none.className = "none";
+      none.textContent = "没有找到相关设置";
+      resultList.appendChild(none);
+      return;
+    }
+    for (const item of hits) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const name = document.createElement("span");
+      // 名称里直接出现搜索词的那几个字加粗（整串能对上时才标）。
+      const at = query ? item.label.toLowerCase().indexOf(query) : -1;
+      if (at >= 0) {
+        const hit = document.createElement("mark");
+        hit.textContent = item.label.slice(at, at + query.length);
+        name.append(
+          document.createTextNode(item.label.slice(0, at)),
+          hit,
+          document.createTextNode(item.label.slice(at + query.length))
+        );
+      } else {
+        name.textContent = item.label;
+      }
+      const where = document.createElement("small");
+      where.textContent = pageName(item.page);
+      btn.append(name, where);
+      btn.addEventListener("click", () => jumpToSetting(item));
+      resultList.appendChild(btn);
+    }
+  }
+
+  // 跳到某条搜索结果所在的分类，滚到那一行并高亮一下。
+  function jumpToSetting(item) {
+    showPage(item.page, true);
+    clearSearch(false);
+    searchInput.blur();    // 结果列表已收起，焦点别留在搜索框里
+    item.el.scrollIntoView({ block: "center" });
+    item.el.classList.remove("flash");
+    void item.el.offsetWidth;    // 强制重排，让高亮动画能重新触发
+    item.el.classList.add("flash");
+    setTimeout(() => item.el.classList.remove("flash"), 1700);
+  }
+  searchInput.addEventListener("input", runSearch);
+  searchInput.addEventListener("keydown", (e) => {
+    // 输入法正在拼字时，回车是「上屏候选字」、不是给页面的命令。
+    if (e.isComposing) return;
+    // 回车直接跳到第一条结果；搜索框空着或结果列表没显示时不动作，
+    // 免得点到上一轮搜索留下的旧结果。下方向键把焦点移到第一条结果上。
+    if (e.key === "Enter") {
+      if (!searchInput.value.trim() || resultList.hidden) return;
+      const first = resultList.querySelector("button");
+      if (first) first.click();
+    } else if (e.key === "ArrowDown") {
+      const first = resultList.hidden ? null : resultList.querySelector("button");
+      if (first) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+  // 焦点在结果列表里：上下方向键在结果间移动，第一条上再往上回到搜索框，Esc 清空。
+  resultList.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    const items = Array.from(resultList.querySelectorAll("button"));
+    const index = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" && index >= 0 && index < items.length - 1) {
+      e.preventDefault();
+      items[index + 1].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (index > 0) items[index - 1].focus();
+      else searchInput.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      searchInput.focus();
+      clearSearch(true);
+    }
+  });
+  // 点到搜索框和结果列表以外的地方：收起结果、还原左栏分类（焦点不动）。
+  document.addEventListener("pointerdown", (e) => {
+    if (resultList.hidden) return;
+    if (e.target.closest("#searchInput, #resultList")) return;
+    clearSearch(false);
+  });
+  // Ctrl+F 聚焦搜索框；焦点在搜索框时按 Esc 清空并把焦点交回当前分类按钮。
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      searchInput.focus();
+      searchInput.select();
+    } else if (e.key === "Escape" && document.activeElement === searchInput) {
+      if (e.isComposing) return;   // 输入法正在拼字时，Esc 是「取消这次拼音」
+      e.preventDefault();
+      clearSearch(true);
+    }
+  });
+
+  // ---- 运行状态（左下角） ----
+
+  function remainingText(secs) {
+    if (!secs || secs < 60) return "不到 1 分钟";
+    const mins = Math.round(secs / 60);
+    if (mins < 60) return mins + " 分钟";
+    const hours = Math.floor(mins / 60);
+    const rest = mins % 60;
+    return rest ? hours + " 小时 " + rest + " 分钟" : hours + " 小时";
+  }
+
+  function paintStatus(status) {
+    if (!status) return;
+    const parts = [];
+    let tone = "ok";
+    let main = "运行中";
+    if (status.paused) {
+      main = "已暂停";
+      tone = "paused";
+    } else if (status.meeting) {
+      main = "会议中";
+      tone = "meeting";
+      if (status.meeting_remaining_secs) parts.push("还剩 " + remainingText(status.meeting_remaining_secs));
+    }
+    if (status.muted) parts.push("静音还剩 " + remainingText(status.mute_remaining_secs));
+    parts.push(status.pending ? "待处理 " + status.pending + " 条" : "没有待处理");
+    document.getElementById("statusBox").dataset.tone = tone;
+    document.getElementById("statusMain").textContent = main;
+    document.getElementById("statusSub").textContent = parts.join(" · ");
+    const pauseBtn = document.getElementById("statusPause");
+    pauseBtn.textContent = status.paused ? "恢复" : "暂停";
+    pauseBtn.title = status.paused ? "恢复提醒" : "暂停提醒（不限时，卡片照常弹出）";
+    const muteBtn = document.getElementById("statusMute");
+    muteBtn.textContent = status.muted ? "取消" : "静音";
+    muteBtn.title = status.muted ? "取消静音" : "按「快捷静音默认时长」静音";
+  }
+  function refreshStatus() {
+    invoke("settings_status").then(paintStatus).catch(() => {});
+  }
+  // 三个按钮与托盘菜单同一入口；暂停与静音由后台返回切换后的状态，当场重画。
+  document.getElementById("statusPause").addEventListener("click", () => {
+    invoke("settings_toggle_pause").then(paintStatus).catch(() => {});
+  });
+  document.getElementById("statusMute").addEventListener("click", () => {
+    invoke("settings_toggle_mute").then(paintStatus).catch(() => {});
+  });
+  document.getElementById("statusList").addEventListener("click", () => {
+    invoke("settings_open_pending_list").catch(() => {});
+  });
+  // 静音与会议模式会到点、托盘与快捷键也会改状态：窗口看得见时每 3 秒对一次表。
+  setInterval(() => {
+    if (document.visibilityState === "visible") refreshStatus();
+  }, 3000);
+
+  // ---- 启动 ----
+
+  buildSearchIndex();
+  // 地址栏带 #分类 时直接开到那一页（浏览器预览与以后的外部跳转共用），分类名
+  // 不认识、或者 # 后面是写坏了的编码，都按没带处理，不让启动流程半路报错。
+  // 否则先停在「常规」，等后台报上上次停留的分类再切过去。启动时的这两次
+  // 切换都不记给后台，免得把上次停留的分类冲掉。
+  let hashRaw = "";
+  try {
+    hashRaw = decodeURIComponent(location.hash.slice(1));
+  } catch (err) {
+    hashRaw = "";
+  }
+  const hashPage = PAGES.some(([key]) => key === hashRaw) ? hashRaw : "";
+  showPage(hashPage || PAGES[0][0], true, false);
+  if (inTauri) {
+    invoke("get_settings_ui")
+      .then((ui) => {
+        if (ui && ui.page && !hashPage) showPage(ui.page, true, false);
+      })
+      .catch(() => {});
+    refreshStatus();
+    load();
+  }
 </script>
 </body>
-</html>

@@ -106,6 +106,17 @@ pub enum CardKind {
     Bar,
 }
 
+/// 确认与跳转动作的来源（三区工作台）：角落卡片侧走旧路——确认会收起右下角
+/// 的卡片并刷新旧列表视图；主界面侧走新路——绝不弹出或关闭右下角角落的小
+/// 卡片，只刷新托盘角标与常驻指示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSource {
+    /// 右下角角落（卡片 / 细条 / 遮罩 / 旧列表视图）。
+    Card,
+    /// 主界面（概览 / 列表 / 设置三区工作台）。
+    Main,
+}
+
 /// 记住的「这个会话上次自动切过去的那扇终端窗口」：
 /// hwnd 是系统给窗口编的号（切窗口要用它），process 是所属进程的可执行文件
 /// 路径（小写）。重用前会核对窗口还在且进程没换，防止窗口关掉后编号被系统
@@ -312,6 +323,8 @@ impl AppState {
         };
         if expired {
             self.refresh_indicators();
+            // 限时静音到点自动解除：主界面的运行状态块同步。
+            crate::win::main_refresh(self, "mute");
         }
         if self.paused_active() {
             return true;
@@ -339,6 +352,8 @@ impl AppState {
             *self.paused.lock().unwrap() = false;
         }
         self.refresh_indicators();
+        // 主界面的运行状态块与概览控制条同步（静音/暂停变化，产品决定 5/6）。
+        crate::win::main_refresh(self, "mute");
         remaining
     }
 
@@ -380,6 +395,8 @@ impl AppState {
         let on = *paused;
         drop(paused);
         self.refresh_indicators();
+        // 主界面的运行状态块同步（暂停/恢复切换）。
+        crate::win::main_refresh(self, "mute");
         on
     }
 
@@ -398,6 +415,8 @@ impl AppState {
         };
         if expired {
             self.refresh_indicators();
+            // 会议模式到点自动恢复：主界面的运行状态块同步。
+            crate::win::main_refresh(self, "mute");
         }
         self.meeting_until.lock().unwrap().is_some()
     }
@@ -420,6 +439,8 @@ impl AppState {
         let until = Instant::now() + Duration::from_secs(mins * 60);
         *self.meeting_until.lock().unwrap() = Some(until);
         self.refresh_indicators();
+        // 主界面的运行状态块同步（会议模式开启/换时长）。
+        crate::win::main_refresh(self, "mute");
         let Some(state) = self.self_ref.get().and_then(|w| w.upgrade()) else {
             return;
         };
@@ -435,6 +456,9 @@ impl AppState {
             }
             *state.meeting_until.lock().unwrap() = None;
             state.refresh_indicators();
+            // 会议模式到点自动结束：主界面的运行状态块与概览控制条同步恢复
+            //（主界面一直开着时它自己是「被动方」，不推就停在「会议模式中」）。
+            crate::win::main_refresh(&state, "mute");
         });
     }
 
@@ -442,6 +466,8 @@ impl AppState {
     pub fn cancel_meeting_mode(&self) {
         if self.meeting_until.lock().unwrap().take().is_some() {
             self.refresh_indicators();
+            // 主界面的运行状态块同步（会议模式关闭）。
+            crate::win::main_refresh(self, "mute");
         }
     }
 
@@ -556,6 +582,39 @@ impl AppState {
     fn in_quiet_window(&self) -> bool {
         let s = self.settings.lock().unwrap();
         s.quiet_enabled && minute_in_window(local_minute_now(), s.quiet_start_min, s.quiet_end_min)
+    }
+
+    /// 免打扰时段是否生效中（公开版，主界面运行状态用）：与发声判断链同一口径。
+    pub fn dnd_active(&self) -> bool {
+        self.in_dnd_window()
+    }
+
+    /// 夜间轻声是否生效中（公开版，主界面运行状态用）：与发声判断链同一口径。
+    pub fn quiet_active(&self) -> bool {
+        self.in_quiet_window()
+    }
+
+    /// 免打扰时段还剩多少秒到窗口结束；未开启或不在时段内返回 None。
+    /// 分钟级窗口换算成秒，界面直接拿去倒计时。
+    pub fn dnd_remaining_secs(&self) -> Option<u64> {
+        if !self.dnd_active() {
+            return None;
+        }
+        let s = self.settings.lock().unwrap();
+        window_remaining_mins(local_minute_now(), s.dnd_start_min, s.dnd_end_min)
+            .map(u64::from)
+            .map(|mins| mins * 60)
+    }
+
+    /// 夜间轻声时段还剩多少秒到窗口结束；未开启或不在时段内返回 None。
+    pub fn quiet_remaining_secs(&self) -> Option<u64> {
+        if !self.quiet_active() {
+            return None;
+        }
+        let s = self.settings.lock().unwrap();
+        window_remaining_mins(local_minute_now(), s.quiet_start_min, s.quiet_end_min)
+            .map(u64::from)
+            .map(|mins| mins * 60)
     }
 
     /// 发声前的公共判断链前段，按优先级从高到低（本次任务 1/2 加入了两个重要例外）：
@@ -1351,6 +1410,10 @@ impl AppState {
         let path = self.history_file.lock().unwrap().clone();
         let cleared = crate::history::clear_file(&path);
         crate::pipe::log(&format!("history clear removed={cleared}"));
+        // 主界面的历史记录页签同步变空（清空历史，三区工作台）。
+        if cleared > 0 {
+            crate::win::main_refresh(self, "history");
+        }
         cleared
     }
 
@@ -1360,8 +1423,14 @@ impl AppState {
         crate::history::find_in(&path, id)
     }
 
-    /// 托盘「历史提醒」入口：打开历史回看视图。
+    /// 托盘「历史提醒」入口（三区工作台）：统一落到主界面「列表 · 历史记录」
+    /// 页签。设置页「打开历史记录」按钮也走这里；没有界面句柄（启动极早期）
+    /// 时退回角落旧回看视图，行为不变。
     pub fn open_history(&self) {
+        if let Some(app) = self.app.get() {
+            crate::win::open_main(app, Some("list"), Some("history"));
+            return;
+        }
         crate::win::show_history(self);
     }
 
@@ -1518,6 +1587,8 @@ impl AppState {
                         pending_reminder.duplicates = count;
                     }
                 }
+                // 主界面列表里的 ×N 计数同步刷新（连发合并也算新动态）。
+                crate::win::main_refresh(self, "reminder");
                 return json!({
                     "v": 1,
                     "id": id,
@@ -1766,6 +1837,11 @@ impl AppState {
                 // 被压住的重要提醒同样计入未确认清单，只是暂不展示。
                 if reminder.level >= 2 {
                     self.push_pending(reminder.clone());
+                } else {
+                    // 被压住的轻级别提醒不进清单（push_pending 不会跑），但
+                    // 历史留底已经写了——主界面的「历史记录」「按助手与项目」
+                    // 页签也要看得到它，这里补推一次刷新。
+                    crate::win::main_refresh(self, "reminder");
                 }
                 // 「保留原卡但照常出声」档：卡片仍让位给重要提醒，声音照常放
                 // （补发的旧闻只入账不出声，与正常路径同一口径）。
@@ -1851,6 +1927,9 @@ impl AppState {
             }
         }
 
+        // 主界面的待处理列表与概览同步（新提醒入账，三区工作台）。
+        crate::win::main_refresh(self, "reminder");
+
         json!({
             "v": 1,
             "id": id,
@@ -1887,9 +1966,18 @@ impl AppState {
         }
         drop(pending);
         self.refresh_indicators_flashing(&flash_title);
+        // 主界面的待处理列表与概览同步（新提醒入清单，三区工作台）。
+        crate::win::main_refresh(self, "reminder");
     }
 
     pub fn ack_all(&self, reason: &str) {
+        self.ack_all_for(reason, UiSource::Card);
+    }
+
+    /// 全部确认的按来源版本（三区工作台）：角落卡片侧走旧路（连右下角卡片一起
+    /// 收起）；主界面侧不碰角落卡片——确认后只刷新托盘角标与常驻指示，再推
+    /// 一条主界面刷新，让列表立即清空。
+    pub fn ack_all_for(&self, reason: &str, source: UiSource) {
         let current_id = self
             .current
             .lock()
@@ -1899,15 +1987,24 @@ impl AppState {
             .unwrap_or_else(|| "-".into());
         let cleared = self.pending.lock().unwrap().len();
         crate::pipe::log(&format!(
-            "ack_all reason={reason} reminder={current_id} cleared_pending={cleared}"
+            "ack_all reason={reason} reminder={current_id} cleared_pending={cleared} source={source:?}"
         ));
-        crate::win::hide_card(self);
-        *self.current.lock().unwrap() = None;
+        if source == UiSource::Card {
+            crate::win::hide_card(self);
+            // 只有角落侧的确认才撤下正在展示的卡片：主界面侧确认时 current
+            // 保持原样——角落卡片要等它自己的到点收起或用户点击，提前清掉
+            // current 会让到点收起找不到目标、卡片永远留在屏上。
+            *self.current.lock().unwrap() = None;
+        }
         self.pending.lock().unwrap().clear();
         // 清单清空即收起遮罩（4.7）：待处理都确认了，遮罩没有理由继续盖屏。
         self.mask_close_any();
         // 确认清零即还原默认图标、更新悬停文字，光晕渐隐、胶囊淡出（4.1/4.2/4.5）。
         self.refresh_indicators();
+        // 主界面（设置窗口）的列表同步清空；窗口没开或页面没加载完时静默忽略。
+        if cleared > 0 {
+            crate::win::main_refresh(self, "ack");
+        }
     }
 
     // ---------------- 「知道了」二次确认（本次任务 2） ----------------
@@ -1984,6 +2081,14 @@ impl AppState {
 
     /// 撤销单条提醒（自动收起 / 列表行内 ×）：只处理这一条，其他待处理保持不变。
     pub fn dismiss(&self, id: &str, reason: &str) {
+        self.dismiss_for(id, reason, UiSource::Card);
+    }
+
+    /// 撤销单条提醒的按来源版本（三区工作台）：角落卡片侧走旧路——正在展示的
+    /// 对应卡片收起、旧列表视图刷新为剩余项；主界面侧不碰角落卡片——正在展示
+    /// 的卡片原样留着（右下角只负责弹单条新提醒），只刷新托盘角标与常驻指示，
+    /// 并推一条主界面刷新让列表立即少一条。
+    pub fn dismiss_for(&self, id: &str, reason: &str, source: UiSource) {
         let mut pending = self.pending.lock().unwrap();
         let before = pending.len();
         pending.retain(|r| r.id != id);
@@ -1992,9 +2097,12 @@ impl AppState {
         // 撤掉一条就顺带收起遮罩（4.7）：遮的正是在撤的这条才动，否则无感。
         self.mask_close_if_showing(id);
         if removed {
-            crate::pipe::log(&format!("dismiss reason={reason} id={id}"));
+            crate::pipe::log(&format!(
+                "dismiss reason={reason} id={id} source={source:?}"
+            ));
             // 撤掉一条也同步刷新常驻指示三件套（4.1/4.2/4.5）。
             self.refresh_indicators();
+            crate::win::main_refresh(self, "ack");
         }
         let is_current = self
             .current
@@ -2003,7 +2111,9 @@ impl AppState {
             .as_ref()
             .map(|r| r.id == id)
             .unwrap_or(false);
-        if is_current {
+        // 只有角落侧的确认才收右下角卡片；主界面侧确认时角落卡片不动（产品
+        // 决定 3：角落小卡片只负责弹单条新提醒，收起仍走它自己的到点或点击）。
+        if is_current && source == UiSource::Card {
             crate::win::hide_card(self);
             *self.current.lock().unwrap() = None;
             // 列表可能还开着：刷新为剩余项。
@@ -2020,6 +2130,13 @@ impl AppState {
     /// 与「超时遮罩」的到点定时无需显式取消：它们每轮到点都先核对这条还在
     /// 不在清单里，条目被清后自然空转停掉。开关关着时整体不动作。
     pub fn clear_for_session(&self, session_id: &str) {
+        self.clear_for_session_for(session_id, UiSource::Card);
+    }
+
+    /// 清掉某个会话挂着的全部待处理提醒的按来源版本（三区工作台）：后台轮询
+    /// 「回到对话自动清卡」走角落侧老路（正在展示的对应卡片照旧收起）；
+    /// 主界面侧发起的清卡不碰角落卡片，只刷新托盘角标、常驻指示与主界面列表。
+    pub fn clear_for_session_for(&self, session_id: &str, source: UiSource) {
         let enabled = self.settings.lock().unwrap().back_to_chat_clear;
         if !enabled {
             return;
@@ -2039,34 +2156,37 @@ impl AppState {
         };
         for id in &cleared {
             crate::pipe::log(&format!(
-                "clear reason=back_to_chat session={session_id} id={id}"
+                "clear reason=back_to_chat session={session_id} id={id} source={source:?}"
             ));
             // 遮的正是在清的这条才收起遮罩，否则无感。
             self.mask_close_if_showing(id);
         }
-        // 正在展示的是这个会话的卡片（含普通通报卡）才收起：人已回到对话，
-        // 卡片让路；收起后若列表视图还开着，刷新为剩余项（与逐条撤销同一体验）。
-        let current_in_session = self
-            .current
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|r| r.session_id == session_id)
-            .unwrap_or(false);
-        if current_in_session {
-            let current_id = self
+        // 正在展示的是这个会话的卡片（含普通通报卡）：只有角落侧的清卡才把它
+        // 收起——人已回到对话，角落卡片让路；主界面侧的清卡不碰角落。
+        if source == UiSource::Card {
+            let current_in_session = self
                 .current
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map(|r| r.id.clone());
-            if let Some(id) = current_id {
-                self.collapse(&id, "back_to_chat");
+                .map(|r| r.session_id == session_id)
+                .unwrap_or(false);
+            if current_in_session {
+                let current_id = self
+                    .current
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|r| r.id.clone());
+                if let Some(id) = current_id {
+                    self.collapse(&id, "back_to_chat");
+                }
+                crate::win::show_pending_list(self);
             }
-            crate::win::show_pending_list(self);
         }
-        // 清单变少即刷新常驻指示三件套（托盘角标/光晕/胶囊）。
+        // 清单变少即刷新常驻指示三件套（托盘角标/光晕/胶囊）与主界面列表。
         self.refresh_indicators();
+        crate::win::main_refresh(self, "ack");
     }
 
     /// 回到对话自动清卡的轮询循环（1.3 第 3 条）：定期扫一遍会话线索目录，
@@ -2130,8 +2250,14 @@ impl AppState {
         }
     }
 
-    /// 打开待处理列表视图（无待处理时不动作）。
+    /// 打开待处理列表（三区工作台）：统一落到主界面「列表 · 待处理」页签。
+    /// 托盘菜单、悬浮胶囊、全局快捷键、设置页按钮与命令行 list 指令都走这里；
+    /// 没有界面句柄（启动极早期）时退回角落旧列表视图，行为不变。
     pub fn open_pending_list(&self) {
+        if let Some(app) = self.app.get() {
+            crate::win::open_main(app, Some("list"), Some("pending"));
+            return;
+        }
         crate::win::show_pending_list(self);
     }
 
@@ -2368,6 +2494,23 @@ fn minute_in_window(now_min: u32, start_min: u32, end_min: u32) -> bool {
     }
 }
 
+/// 时段窗口还剩多少分钟到结束（纯逻辑，主界面运行状态用）：当前时刻在窗口
+/// 内时返回剩余分钟数，跨零点窗口按绕回算（22:00–07:00 的 23:30 还剩 450
+/// 分钟）。窗口为空（起止相同）或当前不在窗口内返回 None。
+fn window_remaining_mins(now_min: u32, start_min: u32, end_min: u32) -> Option<u32> {
+    if !minute_in_window(now_min, start_min, end_min) {
+        return None;
+    }
+    let left = if start_min < end_min {
+        end_min - now_min
+    } else if now_min >= start_min {
+        end_min + 1440 - now_min
+    } else {
+        end_min - now_min
+    };
+    Some(left)
+}
+
 /// 语音念详情用的截断：直接取前 `max_chars` 个字，不加省略号（朗读时不念符号）。
 fn speech_excerpt(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
@@ -2509,14 +2652,15 @@ fn realert_round_speaks(mode: RealertVoice, heavy: bool) -> bool {
     }
 }
 
-/// 会议模式时长档（本次任务 5）的纯逻辑校验：只认 30/60/180 分钟，
-/// 旁路送来的界外值回到默认 1 小时（现状行为）。
-fn clamp_meeting_mins(mins: u64) -> u64 {
-    match mins {
-        30 | 60 | 180 => mins,
-        _ => MEETING_MODE_DEFAULT_MINS,
+    /// 会议模式时长档（本次任务 5 + 三区工作台）的纯逻辑校验：只认
+    /// 30/60/120 分钟（第三档统一为 2 小时），旁路送来的界外值回到默认
+    /// 1 小时（现状行为）。
+    fn clamp_meeting_mins(mins: u64) -> u64 {
+        match mins {
+            30 | 60 | 120 => mins,
+            _ => MEETING_MODE_DEFAULT_MINS,
+        }
     }
-}
 
 /// 细横条停留秒数 → 滑走等待时长（形态细节 1 的纯逻辑换算）。秒数来自设置，
 /// 保存时已钳制在 3/5/8 档，这里只做机械换算，测试覆盖三档与默认值。
@@ -3788,14 +3932,81 @@ mod tests {
 
     #[test]
     fn meeting_mins_clamp_to_known_tiers() {
-        // 托盘菜单的 30 分钟/1 小时/2 小时三档原样保留。
-        for mins in [30u64, 60, 180] {
+        // 托盘菜单的 30 分钟/1 小时/2 小时三档原样保留（第三档 120 分钟）。
+        for mins in [30u64, 60, 120] {
             assert_eq!(clamp_meeting_mins(mins), mins);
         }
-        // 旁路送来的界外值回到默认 1 小时（现状行为）。
+        // 旧的 180 分钟档不再合法，与其他界外值一样回到默认 1 小时。
         assert_eq!(clamp_meeting_mins(0), 60);
         assert_eq!(clamp_meeting_mins(45), 60);
+        assert_eq!(clamp_meeting_mins(180), 60);
         assert_eq!(clamp_meeting_mins(300), 60);
+    }
+
+    #[test]
+    fn window_remaining_mins_counts_inside_and_crosses_midnight() {
+        // 普通窗口：剩余分钟到窗口结束为止（半开区间，起始那一分钟还在窗口内）。
+        assert_eq!(window_remaining_mins(600, 600, 660), Some(60));
+        assert_eq!(window_remaining_mins(659, 600, 660), Some(1));
+        // 窗口外（结束那分钟起已出窗）与空窗口：None。
+        assert_eq!(window_remaining_mins(660, 600, 660), None);
+        assert_eq!(window_remaining_mins(599, 600, 660), None);
+        assert_eq!(window_remaining_mins(100, 100, 100), None);
+        // 跨零点窗口（22:00–07:00）：绕回计算。
+        assert_eq!(window_remaining_mins(22 * 60, 22 * 60, 7 * 60), Some(9 * 60));
+        assert_eq!(window_remaining_mins(23 * 60 + 30, 22 * 60, 7 * 60), Some(7 * 60 + 30));
+        assert_eq!(window_remaining_mins(6 * 60, 22 * 60, 7 * 60), Some(60));
+        // 跨零点窗口外（07:00–22:00 之间）：None。
+        assert_eq!(window_remaining_mins(12 * 60, 22 * 60, 7 * 60), None);
+    }
+
+    /// 免打扰与夜间轻声的公开口径：开启且在窗口内时报「生效中」并带剩余秒数；
+    /// 开关关着或窗口外时如实报不生效、剩余为空。用「一定包含现在」的窗口，
+    /// 不绑死任何一台机器的时钟。
+    #[test]
+    fn dnd_and_quiet_active_expose_state_and_remaining() {
+        let (st, _audio_rx) = state();
+        // 默认关：不生效、无剩余。
+        assert!(!st.dnd_active());
+        assert_eq!(st.dnd_remaining_secs(), None);
+        assert!(!st.quiet_active());
+        assert_eq!(st.quiet_remaining_secs(), None);
+
+        // 免打扰开着且窗口盖住现在：生效中，剩余秒数在窗口长度内。
+        let (start, end) = window_covering_now();
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.dnd_enabled = true;
+            s.dnd_start_min = start;
+            s.dnd_end_min = end;
+        }
+        assert!(st.dnd_active());
+        let secs = st.dnd_remaining_secs().expect("窗口内应有剩余秒数");
+        assert!(secs > 0 && secs <= 2 * 60, "盖住现在的 2 分钟窗口剩余应在 0–120 秒，实际 {secs}");
+
+        // 窗口挪走（结束时刻等于开始时刻＝空窗口）：不生效。
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.dnd_start_min = s.dnd_end_min;
+        }
+        assert!(!st.dnd_active());
+        assert_eq!(st.dnd_remaining_secs(), None);
+
+        // 夜间轻声同理。
+        let (start, end) = window_covering_now();
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.quiet_enabled = true;
+            s.quiet_start_min = start;
+            s.quiet_end_min = end;
+        }
+        assert!(st.quiet_active());
+        let secs = st.quiet_remaining_secs().expect("窗口内应有剩余秒数");
+        assert!(secs > 0 && secs <= 2 * 60, "盖住现在的 2 分钟窗口剩余应在 0–120 秒，实际 {secs}");
+        // 开关关掉：立即恢复「不生效」。
+        st.settings.lock().unwrap().quiet_enabled = false;
+        assert!(!st.quiet_active());
+        assert_eq!(st.quiet_remaining_secs(), None);
     }
 
     // ---------------- 语音念详情的截断 ----------------
@@ -4026,12 +4237,13 @@ mod tests {
             "30 分钟档剩余应在 1740–1800 秒之间，实际 {secs}"
         );
 
-        // 开启中换时长：重新计时为 2 小时档（上一轮的到点定时对不上截止时刻自然空转）。
-        st.start_meeting_mode(180);
+        // 开启中换时长：重新计时为 2 小时档（120 分钟，第三档统一口径）；
+        // 上一轮的到点定时对不上截止时刻自然空转。
+        st.start_meeting_mode(120);
         let secs = st.meeting_remaining_secs().unwrap();
         assert!(
-            (179 * 60..=180 * 60).contains(&secs),
-            "2 小时档剩余应在 10740–10800 秒之间，实际 {secs}"
+            (119 * 60..=120 * 60).contains(&secs),
+            "2 小时档剩余应在 7140–7200 秒之间，实际 {secs}"
         );
 
         // 「关闭会议模式」：立即恢复；未开启时再点一次只是空动作。

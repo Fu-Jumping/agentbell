@@ -3,6 +3,7 @@
 mod audio;
 mod history;
 mod indicators;
+mod mainui;
 mod pipe;
 mod quota;
 mod settings;
@@ -56,6 +57,19 @@ fn main() {
             win::mask_open,
             win::mask_back,
             indicators::capsule_open_list,
+            // 主界面（三区工作台）的数据与操作接口：概览 / 列表 / 设置三区
+            // 共用的取数与操作命令，全部不碰右下角角落卡片。
+            mainui::main_pending,
+            mainui::main_history,
+            mainui::main_agents_projects,
+            mainui::main_quota,
+            mainui::main_ack,
+            mainui::main_ack_all,
+            mainui::main_open_session,
+            mainui::main_open_history_entry,
+            mainui::main_show_last,
+            mainui::main_mute,
+            mainui::main_set_meeting,
             settings::get_settings,
             settings::save_settings,
             settings::reset_settings,

@@ -89,8 +89,16 @@ enum Cmd {
     },
     /// 确认全部提醒并收起卡片
     Ack,
-    /// 打开待处理提醒列表视图
+    /// 打开主界面的待处理列表（三区工作台；与 open list pending 等价）
     List,
+    /// 打开主界面：open [overview|list|settings] [pending|history|agents]。
+    /// 不带参数＝按上次停留的落点打开；页签只在 list 视图下生效。
+    Open {
+        /// 一级视图：overview（概览）/ list（列表）/ settings（设置）
+        view: Option<String>,
+        /// 列表页签：pending（待处理）/ history（历史记录）/ agents（按助手与项目）
+        tab: Option<String>,
+    },
     /// 确认单条提醒
     AckOne {
         #[arg(long)]
@@ -183,6 +191,24 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        // 三区工作台：open 子命令打开主界面并落到指定视图/页签；页签可选，
+        // 只在 list 视图下有意义（其他视图忽略）。
+        Cmd::Open { view, tab } => {
+            let payload = json!({ "view": view, "tab": tab });
+            match runtime().block_on(ipc::send_command("open", payload)) {
+                Ok(v) => {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    let ok = v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+                    if !ok {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("后台未运行或不可达：{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Cmd::AckOne { id } => {
             match runtime().block_on(ipc::send_command("ack_one", json!({ "target_id": id }))) {
                 Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),

@@ -358,8 +358,8 @@ fn next_epoch(epoch: &std::sync::Mutex<u64>) -> u64 {
 
 // ---------------- 界面命令 ----------------
 
-/// 胶囊点击：打开现有待处理列表视图——与托盘「待处理列表」同一入口（4.5），
-/// index.html 里的列表视图原样复用。
+/// 胶囊点击：打开主界面「列表 · 待处理」页签（三区工作台）——与托盘菜单
+/// 「待处理列表」同一入口（4.5）；旧列表视图已被主界面承接，胶囊不再弹它。
 #[tauri::command]
 pub fn capsule_open_list(state: tauri::State<'_, std::sync::Arc<AppState>>) {
     state.open_pending_list();

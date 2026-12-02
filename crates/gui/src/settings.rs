@@ -1561,7 +1561,7 @@ pub struct AgentInfo {
 /// 不出现），合并去重后按已知名单顺序返回，行序稳定。「清空历史记录」
 /// （第 4 波）清掉留底后，设置里留存的屏蔽助手与专属提示音登记仍靠这里
 /// 列出来，用户才有地方取消。
-fn merge_known_agents(history_seen: Vec<String>, settings_ids: Vec<String>) -> Vec<String> {
+pub(crate) fn merge_known_agents(history_seen: Vec<String>, settings_ids: Vec<String>) -> Vec<String> {
     let known = agentbell_core::event::known_agent_ids();
     let mut ids = history_seen;
     for id in settings_ids {
@@ -1586,7 +1586,9 @@ fn merge_known_agents(history_seen: Vec<String>, settings_ids: Vec<String>) -> V
 /// 没接入过任何助手时返回空列表，设置页整块只留「运行出错时弹卡片」开关。
 #[tauri::command]
 pub fn connected_agents(state: tauri::State<'_, Arc<AppState>>) -> Vec<AgentInfo> {
-    let path = crate::history::history_file();
+    // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
+    // 不读真实历史。
+    let path = state.history_file.lock().unwrap().clone();
     let seen = crate::history::agents_seen(&path);
     let settings = state.settings.lock().unwrap();
     let mut extra: Vec<String> = settings.muted_agents.clone();
@@ -1617,7 +1619,9 @@ pub struct ProjectInfo {
 /// 设置页整块不出现。
 #[tauri::command]
 pub fn connected_projects(state: tauri::State<'_, Arc<AppState>>) -> Vec<ProjectInfo> {
-    let path = crate::history::history_file();
+    // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
+    // 不读真实历史。
+    let path = state.history_file.lock().unwrap().clone();
     let muted = state.settings.lock().unwrap().muted_projects.clone();
     let cwds = merge_project_dirs(crate::history::projects_seen(&path), muted);
     cwds.into_iter()
@@ -1882,6 +1886,12 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     // 减弱动态效果（第 7 波 reduce-motion）变化：立即推给卡片、遮罩与光晕
     // 三个自绘页面，切换即时生效。
     let reduce_motion_changed = next.reduce_motion != previous.reduce_motion;
+    // 防窥或屏蔽清单（按助手/按项目/关键词）变化：主界面的列表要跟着藏或露
+    // 项目名与正文，推送一条刷新让页面重新取数重画（三区工作台）。
+    let privacy_changed = next.privacy_hide_details != previous.privacy_hide_details
+        || next.muted_agents != previous.muted_agents
+        || next.muted_projects != previous.muted_projects
+        || next.muted_keywords != previous.muted_keywords;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state);
@@ -1900,6 +1910,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     }
     if reduce_motion_changed {
         crate::win::apply_reduce_motion(state);
+    }
+    if privacy_changed {
+        crate::win::main_refresh(state, "privacy");
     }
     save_async(next);
     Ok(())
@@ -2081,28 +2094,67 @@ pub fn normalize_settings_page(page: &str) -> &str {
     }
 }
 
-/// 设置页上次停留的分类：打开窗口时页面先问这个，再决定显示哪一页。
-#[tauri::command]
-pub fn get_settings_ui(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
-    let page = state
+/// 主界面上次停留的落点：窗口打开时页面先问这个，再决定显示哪个一级视图、
+/// 列表页签与分类页（三区工作台，产品决定 8）。无效值在返回前按回退档归一。
+pub fn get_settings_ui_inner(state: &AppState) -> serde_json::Value {
+    let (view, tab, page) = state
         .settings_win
         .lock()
-        .map(|memory| memory.page.clone())
+        .map(|memory| (memory.view.clone(), memory.tab.clone(), memory.page.clone()))
         .unwrap_or_default();
-    serde_json::json!({ "page": normalize_settings_page(&page) })
+    serde_json::json!({
+        "view": crate::win::normalize_main_view(&view),
+        "tab": crate::win::normalize_main_tab(&tab),
+        "page": normalize_settings_page(&page),
+    })
 }
 
-/// 设置页切到某一分类时记下，下次打开还停在这一页（只在本次运行期间）。
+/// 主界面上次停留的落点：窗口打开时页面先问这个，再决定显示哪个一级视图、
+/// 列表页签与分类页（三区工作台，产品决定 8）。
 #[tauri::command]
-pub fn save_settings_ui(state: tauri::State<'_, Arc<AppState>>, page: String) {
-    let page = normalize_settings_page(&page).to_string();
+pub fn get_settings_ui(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    get_settings_ui_inner(state.inner().as_ref())
+}
+
+/// 主界面切换落点时记下的实质逻辑（只在本次运行期间，不落盘）：一级视图、
+/// 列表页签与分类页三个字段都可以单独保存——没给（None）的字段不动，
+/// 给了的按回退档归一（无效值回落到概览 / 待处理 / 常规）。
+pub fn save_settings_ui_inner(
+    state: &AppState,
+    view: Option<String>,
+    tab: Option<String>,
+    page: Option<String>,
+) {
+    let view = view.map(|v| crate::win::normalize_main_view(&v).to_string());
+    let tab = tab.map(|t| crate::win::normalize_main_tab(&t).to_string());
+    let page = page.map(|p| normalize_settings_page(&p).to_string());
     if let Ok(mut memory) = state.settings_win.lock() {
-        memory.page = page;
+        if let Some(view) = view {
+            memory.view = view;
+        }
+        if let Some(tab) = tab {
+            memory.tab = tab;
+        }
+        if let Some(page) = page {
+            memory.page = page;
+        }
     }
 }
 
-/// 设置页左下角「运行状态」的数据：暂停、限时静音、会议模式与待处理条数，
-/// 与托盘角标同一套判断口径。
+/// 主界面切换落点时记下（只在本次运行期间，不落盘）。
+#[tauri::command]
+pub fn save_settings_ui(
+    state: tauri::State<'_, Arc<AppState>>,
+    view: Option<String>,
+    tab: Option<String>,
+    page: Option<String>,
+) {
+    save_settings_ui_inner(state.inner().as_ref(), view, tab, page)
+}
+
+/// 主界面左下角「运行状态」的数据：暂停、限时静音、会议模式、定时免打扰、
+/// 夜间轻声与待处理条数，与托盘角标同一套判断口径。免打扰与夜间轻声是
+/// 三区工作台新增的两项（生效与否 + 距窗口结束还剩多少秒）。
 fn status_snapshot(state: &AppState) -> serde_json::Value {
     serde_json::json!({
         "paused": state.paused_active(),
@@ -2110,6 +2162,10 @@ fn status_snapshot(state: &AppState) -> serde_json::Value {
         "mute_remaining_secs": state.mute_remaining_secs(),
         "meeting": state.meeting_active(),
         "meeting_remaining_secs": state.meeting_remaining_secs(),
+        "dnd": state.dnd_active(),
+        "dnd_remaining_secs": state.dnd_remaining_secs(),
+        "quiet": state.quiet_active(),
+        "quiet_remaining_secs": state.quiet_remaining_secs(),
         "pending": state.pending(),
     })
 }
@@ -2249,6 +2305,105 @@ mod tests {
         assert_eq!(normalize_settings_page("general"), "general");
         assert_eq!(normalize_settings_page(""), SETTINGS_PAGE_IDS[0]);
         assert_eq!(normalize_settings_page("no-such-page"), SETTINGS_PAGE_IDS[0]);
+    }
+
+    // ---------------- 主界面落点记忆（三区工作台） ----------------
+
+    /// 主界面落点记忆：无效的视图/页签/分类页保存时各自回落到默认
+    /// （概览 / 待处理 / 常规），只存名单内的值；没给的字段不动。
+    #[test]
+    fn main_ui_memory_saves_normalized_and_keeps_unset() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+        *state.settings.lock().unwrap() = Settings::default();
+
+        save_settings_ui_inner(
+            &state,
+            Some("list".into()),
+            Some("history".into()),
+            Some("sound".into()),
+        );
+        let memory = state.settings_win.lock().unwrap();
+        assert_eq!(memory.view, "list");
+        assert_eq!(memory.tab, "history");
+        assert_eq!(memory.page, "sound");
+        drop(memory);
+
+        // 名单外的值各自回落：视图回「概览」、页签回「待处理」、分类回「常规」。
+        save_settings_ui_inner(
+            &state,
+            Some("home".into()),
+            Some("done".into()),
+            Some("no-such-page".into()),
+        );
+        let memory = state.settings_win.lock().unwrap();
+        assert_eq!(memory.view, "overview");
+        assert_eq!(memory.tab, "pending");
+        assert_eq!(memory.page, SETTINGS_PAGE_IDS[0]);
+        drop(memory);
+
+        // 没给的字段不动：只改页签，视图与分类页维持原样。
+        save_settings_ui_inner(&state, None, Some("agents".into()), None);
+        let memory = state.settings_win.lock().unwrap();
+        assert_eq!(memory.view, "overview");
+        assert_eq!(memory.tab, "agents");
+        assert_eq!(memory.page, SETTINGS_PAGE_IDS[0]);
+    }
+
+    /// get_settings_ui 返回 view、tab、page 三个归一化后的落点：默认是
+    /// 「概览 · 待处理 · 常规」，重启后回默认首页（产品决定 8）。
+    #[test]
+    fn get_settings_ui_returns_view_tab_page() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+        *state.settings.lock().unwrap() = Settings::default();
+        let out = get_settings_ui_inner(&state);
+        assert_eq!(out["view"], "overview");
+        assert_eq!(out["tab"], "pending");
+        assert_eq!(out["page"], SETTINGS_PAGE_IDS[0]);
+        save_settings_ui_inner(&state, Some("list".into()), Some("agents".into()), None);
+        let out = get_settings_ui_inner(&state);
+        assert_eq!(out["view"], "list");
+        assert_eq!(out["tab"], "agents");
+    }
+
+    // ---------------- 运行状态快照（免打扰 / 夜间轻声） ----------------
+
+    /// 运行状态快照带上免打扰与夜间轻声两项：开关关着时报不生效、剩余为空；
+    /// 开着且窗口盖住现在时报生效中并带剩余秒数。窗口用「一定包含现在」的
+    /// 构造，不绑死任何一台机器的时钟。
+    #[test]
+    fn status_snapshot_includes_dnd_and_quiet() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+        *state.settings.lock().unwrap() = Settings::default();
+
+        let snapshot = status_snapshot(&state);
+        assert_eq!(snapshot["dnd"], false);
+        assert_eq!(snapshot["dnd_remaining_secs"], serde_json::Value::Null);
+        assert_eq!(snapshot["quiet"], false);
+        assert_eq!(snapshot["quiet_remaining_secs"], serde_json::Value::Null);
+
+        use chrono::Timelike;
+        let m = chrono::Local::now().time();
+        let now_min = m.hour() * 60 + m.minute();
+        let (start, end) = ((now_min + 1439) % 1440, (now_min + 2) % 1440);
+        {
+            let mut s = state.settings.lock().unwrap();
+            s.dnd_enabled = true;
+            s.dnd_start_min = start;
+            s.dnd_end_min = end;
+            s.quiet_enabled = true;
+            s.quiet_start_min = start;
+            s.quiet_end_min = end;
+        }
+        let snapshot = status_snapshot(&state);
+        assert_eq!(snapshot["dnd"], true);
+        let secs = snapshot["dnd_remaining_secs"].as_u64().expect("应有剩余秒数");
+        assert!(secs > 0 && secs <= 120, "剩余应在窗口长度内，实际 {secs}");
+        assert_eq!(snapshot["quiet"], true);
+        let secs = snapshot["quiet_remaining_secs"].as_u64().expect("应有剩余秒数");
+        assert!(secs > 0 && secs <= 120, "剩余应在窗口长度内，实际 {secs}");
     }
 
     #[test]

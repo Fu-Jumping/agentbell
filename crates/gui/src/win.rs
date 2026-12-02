@@ -101,20 +101,22 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         true,
         &[&m30, &m60, &m180, &pause, &unmute],
     )?;
-    // 会议模式（本次任务 5）：时长开放为 30 分钟/1 小时/2 小时三档，菜单文字带时长；
-    // 开启中点别的时长即换时长重新计时，提前结束走菜单里的「关闭会议模式」。
-    // 到点自动恢复（3.7）。
+    // 会议模式（本次任务 5 + 三区工作台）：时长三档 30 分钟/1 小时/2 小时
+    // （第三档 120 分钟），菜单文字带时长；开启中点别的时长即换时长重新计时，
+    // 提前结束走菜单里的「关闭会议模式」。到点自动恢复（3.7）。
     let meeting30 = MenuItem::with_id(app, "meeting30", "会议模式 · 本次 30 分钟", true, None::<&str>)?;
     let meeting60 = MenuItem::with_id(app, "meeting60", "会议模式 · 本次 1 小时", true, None::<&str>)?;
-    let meeting180 = MenuItem::with_id(app, "meeting180", "会议模式 · 本次 2 小时", true, None::<&str>)?;
+    let meeting120 = MenuItem::with_id(app, "meeting120", "会议模式 · 本次 2 小时", true, None::<&str>)?;
     let meeting_off = MenuItem::with_id(app, "meeting_off", "关闭会议模式", true, None::<&str>)?;
     let meeting_menu = Submenu::with_items(
         app,
         "会议模式",
         true,
-        &[&meeting30, &meeting60, &meeting180, &meeting_off],
+        &[&meeting30, &meeting60, &meeting120, &meeting_off],
     )?;
-    let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
+    // 托盘「主界面」（三区工作台）：打开主界面窗口（概览/列表/设置三区工作台），
+    // 已开着就聚焦，没开就按上次停留的落点新建。
+    let settings_item = MenuItem::with_id(app, "settings", "主界面", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 AgentBell", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -163,13 +165,13 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "meeting60" => {
                 tray_state.start_meeting_mode(60);
             }
-            "meeting180" => {
-                tray_state.start_meeting_mode(180);
+            "meeting120" => {
+                tray_state.start_meeting_mode(120);
             }
             "meeting_off" => {
                 tray_state.cancel_meeting_mode();
             }
-            "settings" => open_settings(app),
+            "settings" => open_main(app, None, None),
             _ => {}
         });
 
@@ -197,9 +199,10 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                     click_state.toggle_pause();
                 }
                 TrayClickTarget::Settings => {
-                    // 与托盘菜单「设置」同一入口：已开着就聚焦，没开就新建。
+                    // 与托盘菜单「主界面」同一入口：已开着就聚焦，没开就按
+                    // 记忆落点新建（概览/列表/设置三区工作台）。
                     if let Some(app) = click_state.app.get() {
-                        open_settings(&app);
+                        open_main(&app, None, None);
                     }
                 }
             }
@@ -466,9 +469,102 @@ fn card_visible(window: &WebviewWindow) -> bool {
 const SETTINGS_DEFAULT_SIZE: (f64, f64) = (960.0, 680.0);
 const SETTINGS_MIN_SIZE: (f64, f64) = (800.0, 560.0);
 
+// ---------------- 主界面的一级视图与页签（三区工作台） ----------------
+
+/// 主界面的一级视图（三区工作台，产品决定 1）：概览 / 列表 / 设置。
+/// 取值标记在页面的 data-view 上，与设置分类页的 data-page 名单互不混用。
+pub const MAIN_VIEW_IDS: [&str; 3] = ["overview", "list", "settings"];
+
+/// 「列表」视图的页签（产品决定 2）：待处理 / 历史记录 / 按助手与项目。
+pub const MAIN_TAB_IDS: [&str; 3] = ["pending", "history", "agents"];
+
+/// 一级视图的无效值回落档（产品决定 8：重启后回默认首页「概览」）。
+pub const MAIN_DEFAULT_VIEW: &str = "overview";
+/// 列表页签的无效值回落档（默认「待处理」）。
+pub const MAIN_DEFAULT_TAB: &str = "pending";
+
+/// 校验一级视图名：名单里的原样返回，其余（旧值、手改、空串）一律回「概览」。
+pub fn normalize_main_view(view: &str) -> &'static str {
+    MAIN_VIEW_IDS
+        .iter()
+        .find(|candidate| **candidate == view)
+        .copied()
+        .unwrap_or(MAIN_DEFAULT_VIEW)
+}
+
+/// 校验列表页签名：名单里的原样返回，其余一律回「待处理」。
+pub fn normalize_main_tab(tab: &str) -> &'static str {
+    MAIN_TAB_IDS
+        .iter()
+        .find(|candidate| **candidate == tab)
+        .copied()
+        .unwrap_or(MAIN_DEFAULT_TAB)
+}
+
+/// 入口参数的统一清洗（纯逻辑，测试覆盖）：去前后空格、空串与全空白当
+/// 「不指定」。与 check_open_args 的校验口径完全一致——校验放行的值，
+/// 落点解析也按同一个意思处理，不会出现「校验说合法、落点却切回默认」。
+pub fn clean_open_arg(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// 主界面落点解析（纯逻辑，测试覆盖）：把外部入口指定的视图/页签与记忆合并，
+/// 算出打开后应停留的位置。入口参数先按 clean_open_arg 清洗（去前后空格、
+/// 空串当「不指定」，与 check_open_args 同一口径），再按规则落位：
+/// - 视图与页签都给了：以给定为准；
+/// - 只给页签不给视图：按「打开列表」处理（页签只在列表视图里有意义）；
+/// - 视图为列表、没给页签：上次就停在列表时沿用上次页签，否则回默认「待处理」；
+/// - 视图不是列表：页签一律回默认（页签不适用）；
+/// - 什么都没给（含空串、全空白）：维持上次停留的落点（托盘「主界面」就是
+///   这种纯聚焦入口）。
+pub fn resolve_main_target(
+    want_view: Option<&str>,
+    want_tab: Option<&str>,
+    memory_view: &str,
+    memory_tab: &str,
+) -> (String, String) {
+    let want_view = clean_open_arg(want_view);
+    let want_tab = clean_open_arg(want_tab);
+    let view = match want_view {
+        Some(v) => normalize_main_view(v).to_string(),
+        None if want_tab.is_some() => MAIN_VIEW_IDS[1].to_string(),
+        None => normalize_main_view(memory_view).to_string(),
+    };
+    let tab = if view == "list" {
+        match want_tab {
+            Some(t) => normalize_main_tab(t).to_string(),
+            None if memory_view == "list" => normalize_main_tab(memory_tab).to_string(),
+            None => MAIN_DEFAULT_TAB.to_string(),
+        }
+    } else {
+        MAIN_DEFAULT_TAB.to_string()
+    };
+    (view, tab)
+}
+
+/// 指令通道 open 参数的合法性检查（纯逻辑，测试覆盖）：视图与页签只认固定
+/// 名单，空串或缺省视为「不指定」；名单外的值返回带原因的错误，让命令行
+/// 那头能直接看到哪里写错了。
+pub fn check_open_args(view: Option<&str>, tab: Option<&str>) -> Result<(), String> {
+    for (label, given, known) in [
+        ("视图", view, &MAIN_VIEW_IDS[..]),
+        ("页签", tab, &MAIN_TAB_IDS[..]),
+    ] {
+        if let Some(value) = given.map(str::trim).filter(|s| !s.is_empty()) {
+            if !known.contains(&value) {
+                return Err(format!(
+                    "{label}只认 {}，收到「{value}」",
+                    known.join(" / ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 设置窗口的记忆（只在本次运行期间，不落盘）：关掉重开按它恢复上次的样子，
-/// 程序重启回默认。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// 程序重启回默认首页「概览 · 待处理 · 常规」（产品决定 8）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsWinMemory {
     /// 上次关闭且没最大化、没最小化时的窗口外框矩形（x, y, 宽, 高，物理像素）。
     /// 最大化状态下关闭只记「上次是最大化」，矩形沿用更早的记录。
@@ -477,6 +573,22 @@ pub struct SettingsWinMemory {
     pub maximized: bool,
     /// 上次停留的分类页（取值见 settings::SETTINGS_PAGE_IDS）。
     pub page: String,
+    /// 上次停留的一级视图（取值见 MAIN_VIEW_IDS）。
+    pub view: String,
+    /// 上次停留的列表页签（取值见 MAIN_TAB_IDS）。
+    pub tab: String,
+}
+
+impl Default for SettingsWinMemory {
+    fn default() -> Self {
+        Self {
+            rect: None,
+            maximized: false,
+            page: crate::settings::SETTINGS_PAGE_IDS[0].to_string(),
+            view: MAIN_DEFAULT_VIEW.to_string(),
+            tab: MAIN_DEFAULT_TAB.to_string(),
+        }
+    }
 }
 
 /// 把记忆中的设置窗口矩形和当前显示器列表比对，算出重开时该放的样子。
@@ -518,10 +630,12 @@ pub fn restore_settings_rect(
     ))
 }
 
-/// 打开（或聚焦已存在的）设置窗口。窗口不带系统标题栏（自绘标题栏与界面连成
-/// 一体，拖动、最小化、最大化、关闭都由页面自己负责）；新建时先隐藏着按记忆
-/// 摆好大小、位置与最大化状态再显示，避免先按默认大小闪一下再跳到上次的位置；
-/// 记忆位置已不在任何显示器上时按默认大小居中。
+/// 打开（或聚焦已存在的）主界面窗口。窗口内部标签仍是 "settings"、页面文件
+/// 仍是 settings.html（不改名不拆文件）；窗口不带系统标题栏（自绘标题栏与
+/// 界面连成一体，拖动、最小化、最大化、关闭都由页面自己负责）；新建时先
+/// 隐藏着按记忆摆好大小、位置与最大化状态再显示，避免先按默认大小闪一下
+/// 再跳到上次的位置；记忆位置已不在任何显示器上时按默认大小居中。
+/// 新建后补推一次当前主题（G）：启动推送可能落在页面脚本加载完成之前。
 pub fn open_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.unminimize();
@@ -530,7 +644,7 @@ pub fn open_settings(app: &AppHandle) {
         return;
     }
     let built = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
-        .title("AgentBell 设置")
+        .title("AgentBell")
         .decorations(false)
         .inner_size(SETTINGS_DEFAULT_SIZE.0, SETTINGS_DEFAULT_SIZE.1)
         .min_inner_size(SETTINGS_MIN_SIZE.0, SETTINGS_MIN_SIZE.1)
@@ -540,11 +654,81 @@ pub fn open_settings(app: &AppHandle) {
     match built {
         Ok(window) => {
             restore_settings_window(app, &window);
+            if let Some(state) = app.try_state::<Arc<AppState>>() {
+                push_current_theme(state.inner().as_ref(), &window);
+            }
             let _ = window.show();
             let _ = window.set_focus();
         }
-        Err(err) => crate::pipe::log(&format!("open_settings: {err}")),
+        Err(err) => crate::pipe::log(&format!("open_main: {err}")),
     }
+}
+
+/// 打开主界面并落到目标位置（三区工作台的统一入口，产品决定 3/8）：
+/// 给了目标视图/页签时先把它与记忆合并写进本次运行的落点记忆，再开窗
+/// （或聚焦已开的窗口）并推一条 "goto" 刷新——页面收到后调用
+/// get_settings_ui 读回记忆里的 view/tab/page 切过去。窗口未开时页面加载完
+/// 会先问 get_settings_ui，直接落在记忆里刚写好的位置，不丢落点。
+/// 旧入口（托盘菜单、悬浮胶囊、全局快捷键、设置页按钮、命令行）全部走这里；
+/// 右下角角落卡片不受影响。视图与页签都不给时与 open_settings 相同：
+/// 纯聚焦/新建，维持上次停留的落点，不推刷新。
+pub fn open_main(app: &AppHandle, view: Option<&str>, tab: Option<&str>) {
+    // 入口参数按与校验（check_open_args）同一口径清洗：去前后空格、空串当
+    // 「不指定」——校验放行的「 list 」要落到列表，而不是被当无效值切回默认。
+    let view = clean_open_arg(view);
+    let tab = clean_open_arg(tab);
+    // 目标落点先算好、先记账：窗口未开时页面加载完从记忆里读；已开时靠
+    // 下面的 goto 推送切换。
+    let target = if view.is_some() || tab.is_some() {
+        let resolved = {
+            let (memory_view, memory_tab) = match app.try_state::<Arc<AppState>>() {
+                Some(state) => match state.settings_win.lock() {
+                    Ok(memory) => (memory.view.clone(), memory.tab.clone()),
+                    Err(_) => (String::new(), String::new()),
+                },
+                None => (String::new(), String::new()),
+            };
+            resolve_main_target(view, tab, &memory_view, &memory_tab)
+        };
+        if let Some(state) = app.try_state::<Arc<AppState>>() {
+            if let Ok(mut memory) = state.settings_win.lock() {
+                memory.view = resolved.0.clone();
+                memory.tab = resolved.1.clone();
+            }
+        }
+        Some(resolved)
+    } else {
+        None
+    };
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        if target.is_some() {
+            // 页面按 get_settings_ui 读回记忆里的落点切换；页面脚本还没加载完
+            // 时静默忽略，加载完读记忆同样能落到目标。
+            let _ = window.eval("window.agentbellMainRefresh && window.agentbellMainRefresh(\"goto\");");
+        }
+        return;
+    }
+    open_settings(app);
+}
+
+/// 主界面数据变化时的刷新推送（E）：向设置窗口（主界面页面）eval 一条
+/// window.agentbellMainRefresh('原因')。原因用简短英文标识（reminder/ack/
+/// mute/history/privacy/goto）。窗口没开或页面脚本还没定义处理函数（刚建窗、
+/// 仍在加载）时静默忽略——随后的下一次变化会再推，不会永久丢。
+/// 状态侧入口：拿不到应用句柄（单元测试、启动极早期）时整段跳过。
+pub fn main_refresh(state: &AppState, reason: &str) {
+    let Some(app) = state.app.get() else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("settings") else {
+        return;
+    };
+    let _ = window.eval(&format!(
+        "window.agentbellMainRefresh && window.agentbellMainRefresh(\"{reason}\");"
+    ));
 }
 
 /// 新建的设置窗口按记忆摆回去：先恢复上次的大小位置，再按需最大化
@@ -793,17 +977,18 @@ fn ui_theme_mode(theme: UiTheme) -> &'static str {
     }
 }
 
-/// 把当前设置的主题档推给三块自绘界面（卡片/细横条、遮罩、悬浮胶囊）：
+/// 把当前设置的主题档推给四块自绘界面（卡片/细横条、遮罩、悬浮胶囊、主界面）：
 /// 「跟随系统」传 system，页面交给界面框架读系统深浅的现成能力（CSS 的
 /// color-scheme 与 light-dark() 双值变量）；框架读不了系统深浅时页面自行
 /// 降级为固定深色。光晕是级别色光带，不受主题影响，不在推送范围。
 /// 网页窗口随启动创建并常驻，隐藏时同样收得到推送——换档即时生效，无需重启。
+/// 主界面（产品决定 6）：设置里换主题档时主界面和小卡片一起换色。
 pub fn apply_ui_theme(state: &AppState) {
     let Some(app) = state.app.get() else {
         return;
     };
     let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
-    for name in ["card", "mask", "capsule"] {
+    for name in ["card", "mask", "capsule", "settings"] {
         if let Some(window) = app.get_webview_window(name) {
             push_theme_once(&window, mode);
         }
@@ -1253,7 +1438,10 @@ pub fn card_blank_click(state: tauri::State<'_, Arc<AppState>>, id: Option<Strin
 pub fn card_blank_click_inner(state: &AppState, id: Option<String>) {
     let action = state.settings.lock().unwrap().card_click_action;
     match action {
-        CardClickAction::Session => open_session_inner(state, id),
+        // 跳转成败对卡片点击无感（成败都由被撤提醒与既有日志记录）。
+        CardClickAction::Session => {
+            open_session_inner(state, id, crate::state::UiSource::Card);
+        }
         CardClickAction::Workspace => open_workspace_inner(state, id),
         // 「确认掉」与卡片「知道了」按钮同一套范围规则（第 1 波）：默认清空
         // 全部（现状），选「仅当前条」时只撤正在展示的这一条。
@@ -1273,12 +1461,19 @@ pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
 /// 避免用户点了没反应还以为程序坏了。打开成功后撤销这一条提醒——人已经去处理了。
 #[tauri::command]
 pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
-    open_session_inner(state.inner().as_ref(), id);
+    open_session_inner(state.inner().as_ref(), id, crate::state::UiSource::Card);
 }
 
-/// open_session 的实质逻辑：遮罩上的「打开对话」（4.7）与卡片按钮共用同一套
-/// 落点跳转，跳转成功提醒随之撤销。
-fn open_session_inner(state: &AppState, id: Option<String>) {
+/// open_session 的实质逻辑：遮罩上的「打开对话」（4.7）、卡片按钮与主界面的
+/// 跳回按钮共用同一套落点跳转，跳转成功提醒随之撤销。返回是否打开成功
+/// （主界面侧要把成功或失败带回去给用户看）。来源决定撤销的方式：角落侧
+/// 走旧路（卡片一并收起），主界面侧不碰角落卡片。
+/// 返回值：false＝没找到这条提醒，或落点打不开（深链未注册、目录不存在等）。
+pub fn open_session_inner(
+    state: &AppState,
+    id: Option<String>,
+    source: crate::state::UiSource,
+) -> bool {
     let current = state.current.lock().unwrap().clone();
     let pending = state.pending.lock().unwrap().clone();
     // 列表里点开的行必须按 id 定位：宿主侧的 current 只在实时事件时更新。
@@ -1291,11 +1486,13 @@ fn open_session_inner(state: &AppState, id: Option<String>) {
         None => current,
     };
     let Some(reminder) = reminder else {
-        return;
+        return false;
     };
     if launch_handoff(state, &reminder, false) {
-        state.dismiss(&reminder.id, "ui:open_session");
+        state.dismiss_for(&reminder.id, "ui:open_session", source);
+        return true;
     }
+    false
 }
 
 /// 「打开项目」档（本次任务 1）：按纯逻辑计划执行——优先工作区/目录档的
@@ -1331,7 +1528,9 @@ fn open_workspace_inner(state: &AppState, id: Option<String>) {
                 state.dismiss(&reminder.id, "ui:card_click_workspace");
             }
         }
-        WorkspaceOpen::SessionFallback => open_session_inner(state, Some(reminder.id)),
+        WorkspaceOpen::SessionFallback => {
+            open_session_inner(state, Some(reminder.id), crate::state::UiSource::Card);
+        }
     }
 }
 
@@ -1387,7 +1586,7 @@ pub fn mask_open(state: tauri::State<'_, Arc<AppState>>, id: String) {
     crate::pipe::log(&format!("mask open id={id}"));
     let inner = state.inner().as_ref();
     inner.mask_close_any();
-    open_session_inner(inner, Some(id));
+    open_session_inner(inner, Some(id), crate::state::UiSource::Card);
 }
 
 /// 点遮罩任意空白处退回：收起遮罩，这一条不再自动重试（提醒仍在待处理清单里）。
@@ -1406,14 +1605,37 @@ pub fn mask_back(state: tauri::State<'_, Arc<AppState>>) {
 /// 人已经被带去处理了，视图还挂在屏幕上反而碍事。
 #[tauri::command]
 pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
-    let Some(reminder) = state.history_find(&id) else {
+    open_history_entry_inner(
+        state.inner().as_ref(),
+        &id,
+        crate::state::UiSource::Card,
+    );
+}
+
+/// 历史条目点击回跳的实质逻辑（三区工作台）：按 id 从本机历史留底里找出那条
+/// 记录，走与卡片点击完全相同的落点逻辑。返回是否打开成功（主界面侧要把
+/// 成功或失败带回去给用户看）。来源决定收尾方式：角落侧走旧路（回看视图
+/// 随之收起），主界面侧不碰角落卡片。
+/// 返回值：false＝历史里找不到这条，或落点打不开。
+pub fn open_history_entry_inner(
+    state: &AppState,
+    id: &str,
+    source: crate::state::UiSource,
+) -> bool {
+    let Some(reminder) = state.history_find(id) else {
         crate::pipe::log(&format!("history open miss id={id}"));
-        return;
+        return false;
     };
-    if launch_handoff(state.inner().as_ref(), &reminder, false) {
+    if launch_handoff(state, &reminder, false) {
         crate::pipe::log(&format!("history open ok id={id} agent={}", reminder.agent));
-        hide_card(state.inner().as_ref());
+        // 只有角落侧的回跳才收起旧回看视图；主界面侧的回跳不碰角落卡片
+        // （产品决定 3：角落只负责弹单条新提醒）。
+        if source == crate::state::UiSource::Card {
+            hide_card(state);
+        }
+        return true;
     }
+    false
 }
 
 /// 解析并执行一条提醒的落点打开（会话 / 项目 / 窗口 / 目录四档 + 各家直达路径），
@@ -2008,6 +2230,129 @@ const SW_HIDE: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---------------- 主界面一级视图与页签（三区工作台） ----------------
+
+    /// 一级视图与页签的归一：名单内的原样保留，名单外、空串一律回默认
+    /// （概览 / 待处理）——产品决定 8「重启后回默认首页」的同一套回退档。
+    #[test]
+    fn main_view_and_tab_normalize_to_known_ids() {
+        assert_eq!(normalize_main_view("overview"), "overview");
+        assert_eq!(normalize_main_view("list"), "list");
+        assert_eq!(normalize_main_view("settings"), "settings");
+        assert_eq!(normalize_main_view(""), "overview");
+        assert_eq!(normalize_main_view("home"), "overview");
+        assert_eq!(normalize_main_view("Overview"), "overview", "只认小写名单");
+
+        assert_eq!(normalize_main_tab("pending"), "pending");
+        assert_eq!(normalize_main_tab("history"), "history");
+        assert_eq!(normalize_main_tab("agents"), "agents");
+        assert_eq!(normalize_main_tab(""), "pending");
+        assert_eq!(normalize_main_tab("done"), "pending");
+    }
+
+    /// 主界面记忆的默认值：重启后回默认首页「概览 · 待处理 · 常规」，
+    /// 矩形不恢复、不最大化。
+    #[test]
+    fn settings_win_memory_defaults_to_overview_pending() {
+        let memory = SettingsWinMemory::default();
+        assert_eq!(memory.view, "overview");
+        assert_eq!(memory.tab, "pending");
+        assert_eq!(memory.page, crate::settings::SETTINGS_PAGE_IDS[0]);
+        assert_eq!(memory.rect, None);
+        assert!(!memory.maximized);
+    }
+
+    /// 主界面落点解析：显式指定以给定为准；只给页签按「打开列表」处理；
+    /// 列视图没给页签时，上次停在列表才沿用上次页签，否则回默认；
+    /// 非列表视图页签一律回默认；什么都没给维持上次落点。
+    #[test]
+    fn resolve_main_target_merges_explicit_and_memory() {
+        // 显式指定以给定为准。
+        assert_eq!(
+            resolve_main_target(Some("list"), Some("history"), "overview", "pending"),
+            ("list".to_string(), "history".to_string())
+        );
+        assert_eq!(
+            resolve_main_target(Some("settings"), Some("history"), "overview", "pending"),
+            ("settings".to_string(), "pending".to_string()),
+            "页签只在列表视图有意义，非列表视图页签回默认"
+        );
+        // 只给页签：按「打开列表」处理。
+        assert_eq!(
+            resolve_main_target(None, Some("agents"), "settings", "pending"),
+            ("list".to_string(), "agents".to_string())
+        );
+        // 列视图没给页签：上次停在列表时沿用上次页签。
+        assert_eq!(
+            resolve_main_target(Some("list"), None, "list", "history"),
+            ("list".to_string(), "history".to_string())
+        );
+        // 列视图没给页签：上次停在别的视图时回默认「待处理」。
+        assert_eq!(
+            resolve_main_target(Some("list"), None, "overview", "agents"),
+            ("list".to_string(), "pending".to_string())
+        );
+        // 什么都没给：维持上次落点（托盘「主界面」的纯聚焦入口）。
+        assert_eq!(
+            resolve_main_target(None, None, "list", "history"),
+            ("list".to_string(), "history".to_string())
+        );
+        // 上次落点是无效旧值：回退到默认首页。
+        assert_eq!(
+            resolve_main_target(None, None, "weird", "weird"),
+            ("overview".to_string(), "pending".to_string())
+        );
+    }
+
+    /// 指令通道 open 参数校验：名单内放行、空串/缺省视为不指定放行、
+    /// 名单外的值回带名单的错误提示。
+    #[test]
+    fn check_open_args_accepts_known_and_rejects_unknown() {
+        assert!(check_open_args(None, None).is_ok());
+        assert!(check_open_args(Some(""), Some("")).is_ok());
+        assert!(check_open_args(Some("overview"), None).is_ok());
+        assert!(check_open_args(Some("list"), Some("pending")).is_ok());
+        assert!(check_open_args(Some("list"), Some("history")).is_ok());
+        assert!(check_open_args(Some("list"), Some("agents")).is_ok());
+        assert!(check_open_args(Some("settings"), Some("")).is_ok());
+
+        let err = check_open_args(Some("home"), None).unwrap_err();
+        assert!(err.contains("视图"), "{err}");
+        assert!(err.contains("overview"), "错误里带名单：{err}");
+        let err = check_open_args(Some("list"), Some("done")).unwrap_err();
+        assert!(err.contains("页签"), "{err}");
+        assert!(err.contains("pending"), "错误里带名单：{err}");
+    }
+
+    /// open 参数的清洗与落点口径一致：空串/全空白＝不指定（维持记忆落点，
+    /// 不切回默认首页）；带前后空格的合法名落到对应视图/页签；清洗只去空格、
+    /// 不洗白名单外的值。
+    #[test]
+    fn open_arg_cleaning_matches_check_and_lands_correctly() {
+        // 空串与全空白＝不指定：校验放行、清洗后为空、落点维持记忆。
+        for raw in [Some(""), Some("   ")] {
+            assert!(check_open_args(raw, raw).is_ok());
+            assert_eq!(clean_open_arg(raw), None);
+        }
+        assert_eq!(
+            resolve_main_target(Some(""), Some(""), "list", "history"),
+            ("list".to_string(), "history".to_string()),
+            "空串不是「回默认概览」，是维持上次落点"
+        );
+        // 带前后空格的合法名：校验放行、清洗后按名单落位。
+        let view = clean_open_arg(Some(" list "));
+        let tab = clean_open_arg(Some(" history "));
+        assert!(check_open_args(view, tab).is_ok());
+        assert_eq!(
+            resolve_main_target(view, tab, "settings", "agents"),
+            ("list".to_string(), "history".to_string()),
+            "带空格的合法名落到对应视图/页签，而不是被当无效值切回概览"
+        );
+        // 清洗只去空格：名单外的值校验照样拦截。
+        assert_eq!(clean_open_arg(Some(" home ")), Some("home"));
+        assert!(check_open_args(Some(" home "), None).is_err());
+    }
 
     // ---------------- 设置窗口记忆的位置回收 ----------------
 

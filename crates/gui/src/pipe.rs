@@ -132,8 +132,24 @@ fn handle_line(state: &AppState, line: &str) -> String {
                     }
                 }
                 "list" => {
+                    // 三区工作台：list 指令改为打开主界面「列表 · 待处理」页签
+                    // （与 agentbell-cli open list pending 等价）。
                     state.open_pending_list();
                     json!({"v": 1, "id": id, "ok": true, "count": state.pending()}).to_string()
+                }
+                // 三区工作台：打开主界面并落到指定视图/页签（agentbell-cli open
+                // 走这里）。视图与页签只认固定名单，空/缺省＝按上次停留的落点。
+                "open" => {
+                    let view = payload.get("view").and_then(|v| v.as_str());
+                    let tab = payload.get("tab").and_then(|v| v.as_str());
+                    if let Err(err) = crate::win::check_open_args(view, tab) {
+                        json!({"v": 1, "id": id, "ok": false, "error": err}).to_string()
+                    } else if let Some(app) = state.app.get() {
+                        crate::win::open_main(app, view, tab);
+                        json!({"v": 1, "id": id, "ok": true}).to_string()
+                    } else {
+                        json!({"v": 1, "id": id, "ok": false, "error": "后台界面还没就绪，稍后再试"}).to_string()
+                    }
                 }
                 "mute" => {
                     let minutes = payload.get("minutes").and_then(|v| v.as_u64());
@@ -183,5 +199,72 @@ pub fn log(message: &str) {
         .open(path)
     {
         let _ = file.write_all(line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+
+    /// 指令通道 open 的参数解析（内存状态，不碰真实数据）：名单内的视图与
+    /// 页签放行；空串/缺省视为「不指定」放行；名单外的值回错误，命令行那头
+    /// 能看到哪里写错了。后台界面句柄未就绪时同样回错误，不假装成功。
+    #[test]
+    fn open_action_parses_and_reports() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+        *state.settings.lock().unwrap() = crate::settings::Settings::default();
+
+        // 名单内的组合：参数合法，但测试环境没有界面句柄，如实回「未就绪」。
+        let ok_view = handle_line(&state, r#"{"v":1,"kind":"command","id":"o1","action":"open","view":"list","tab":"history"}"#);
+        let parsed: Value = serde_json::from_str(&ok_view).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert!(parsed["error"].as_str().unwrap().contains("就绪"), "合法参数但无句柄，回未就绪：{parsed}");
+
+        // 名单外的视图：直接回错误并指出名单。
+        let bad_view = handle_line(&state, r#"{"v":1,"kind":"command","id":"o2","action":"open","view":"home"}"#);
+        let parsed: Value = serde_json::from_str(&bad_view).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert!(parsed["error"].as_str().unwrap().contains("视图"), "{parsed}");
+
+        // 名单外的页签：同样回错误。
+        let bad_tab = handle_line(&state, r#"{"v":1,"kind":"command","id":"o3","action":"open","view":"list","tab":"done"}"#);
+        let parsed: Value = serde_json::from_str(&bad_tab).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert!(parsed["error"].as_str().unwrap().contains("页签"), "{parsed}");
+
+        // 不给参数（打开主界面按上次落点）：参数合法，走到「未就绪」这一步。
+        let no_args = handle_line(&state, r#"{"v":1,"kind":"command","id":"o4","action":"open"}"#);
+        let parsed: Value = serde_json::from_str(&no_args).unwrap();
+        assert!(parsed["error"].as_str().unwrap().contains("就绪"), "{parsed}");
+
+        // 空串与带前后空格的合法名：校验按「不指定 / 合法名」放行（同 win.rs
+        // 的落点清洗口径），走到「未就绪」这一步，而不是被当无效值拦截。
+        for (label, body) in [
+            ("空串视图", r#"{"v":1,"kind":"command","id":"o5","action":"open","view":"","tab":""}"#),
+            ("带空格合法名", r#"{"v":1,"kind":"command","id":"o6","action":"open","view":" list ","tab":" history "}"#),
+        ] {
+            let out = handle_line(&state, body);
+            let parsed: Value = serde_json::from_str(&out).unwrap();
+            assert!(
+                parsed["error"].as_str().unwrap().contains("就绪"),
+                "{label} 应放行到落点计算，实际 {parsed}"
+            );
+        }
+    }
+
+    /// list 指令的三区工作台行为：改走主界面「列表 · 待处理」（此处验证
+    /// 指令仍回成功与条数——落点切换在 win::open_main 里，界面句柄缺席时
+    /// state 侧退回旧列表视图，行为不炸）。
+    #[test]
+    fn list_action_still_reports_count() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+        *state.settings.lock().unwrap() = crate::settings::Settings::default();
+        let out = handle_line(&state, r#"{"v":1,"kind":"command","id":"l1","action":"list"}"#);
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["count"], 0);
     }
 }

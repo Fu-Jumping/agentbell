@@ -260,6 +260,18 @@ pub fn agents_seen(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// 历史条目集合里出现过的助手标识（agents_seen 的内存版）：主界面「按助手
+/// 与项目」汇总用——判定口径与文件版完全一致，只认已登记的助手标识，
+/// 按已知名单顺序返回。
+pub fn agents_seen_in(entries: &[Reminder]) -> Vec<String> {
+    let known = agentbell_core::event::known_agent_ids();
+    known
+        .iter()
+        .filter(|id| entries.iter().any(|r| &r.agent == *id))
+        .map(|id| (*id).to_string())
+        .collect()
+}
+
 /// 历史留底里出现过的项目目录（第 1 波「按项目目录屏蔽」的快捷开关数据源）：
 /// 收集所有非空 cwd，按文件中出现顺序首次出现即收录。去重按归一化后的写法
 /// （settings::normalize_dir_path——统一大小写、斜杠方向与尾斜杠）判定，

@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AgentBell 设置</title>
+<title>AgentBell</title>
 <style>
   :root {
     color-scheme: light dark;
     --accent: light-dark(#047857, #34d399);
     --accent-soft: light-dark(rgba(4, 120, 87, 0.12), rgba(52, 211, 153, 0.14));
+    --accent-border: light-dark(rgba(4, 120, 87, 0.22), rgba(52, 211, 153, 0.26));
     --accent-ink: light-dark(#ffffff, #062018);
     --text: light-dark(#26262c, #f5f5f7);
     --text-title: light-dark(#16161b, #f8f8fa);
@@ -19,6 +20,7 @@
     --panel: light-dark(#ffffff, #1e2026);
     --page: light-dark(#f4f4f7, #16181d);
     --sidebar: light-dark(#ebebee, #121419);
+    --rail: light-dark(#e4e5ea, #0e1015);
     --ghost-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.06));
     --ghost-bg-hover: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.11));
     --ghost-text: light-dark(rgba(0, 0, 0, 0.66), rgba(255, 255, 255, 0.72));
@@ -54,22 +56,22 @@
     stroke-linecap: round; stroke-linejoin: round;
   }
 
-  .app { flex: 1; display: flex; min-height: 0; }
-
-  /* ---- 左栏：程序名、搜索、分类导航、运行状态 ---- */
-  .sidebar {
-    width: 224px; flex: none;
-    display: flex; flex-direction: column; min-height: 0;
-    background: var(--sidebar);
-    border-right: 1px solid var(--border-soft);
-  }
-  /* ---- 自绘标题栏（无边框窗口）：左栏顶部的程序名行与右栏顶部的窗口按钮行 ----
-     两行同为 36 高、各自连在所在的栏上，整条按住即可拖动窗口、双击最大化。 */
-  .titlebar {
+  /* ---- 自绘顶栏（无边框窗口）：整条覆盖最顶边（含一级导航条顶部），按住可拖动、双击最大化 ---- */
+  .topbar {
     flex: none; height: 36px;
-    display: flex; align-items: center; justify-content: flex-end;
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--border-soft);
     user-select: none;
   }
+  .brand {
+    height: 100%;
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 14px;
+    color: var(--text-title); font-size: 13.5px; font-weight: 650;
+    white-space: nowrap;
+  }
+  .brand .icon { width: 17px; height: 17px; color: var(--accent); }
   .caption { display: flex; height: 100%; }
   .caption-btn {
     width: 46px; height: 100%; padding: 0;
@@ -85,18 +87,69 @@
   #captionMax.maximized .glyph-max { display: none; }
   #captionMax.maximized .glyph-restore { display: inline; }
 
-  .brand {
-    height: 36px;
-    display: flex; align-items: center; gap: 9px;
-    padding: 0 16px;
-    color: var(--text-title); font-size: 14px; font-weight: 650;
+  /* ---- 三区工作台主体网格：按当前一级视图切换列与底栏 ---- */
+  .workspace {
+    flex: 1; min-height: 0;
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  body[data-view="list"] .workspace {
+    grid-template-columns: 64px minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  body[data-view="settings"] .workspace {
+    grid-template-columns: 64px 216px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto auto;
+  }
+
+  /* ---- 一级导航条（最左侧：概览 / 列表 / 设置，按钮不在标题栏拖动区内） ---- */
+  .rail {
+    grid-column: 1; grid-row: 1;
+    display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+    padding: 10px 6px;
+    background: var(--rail);
+    border-right: 1px solid var(--border-soft);
     user-select: none;
   }
-  .brand .icon { width: 18px; height: 18px; color: var(--accent); }
-  .brand-sub { margin-left: 2px; font-weight: 500; color: var(--text-dim); }
-  .search { position: relative; padding: 0 10px 8px; }
+  body[data-view="list"] .rail { grid-row: 1 / 3; }
+  body[data-view="settings"] .rail { grid-row: 1 / 4; }
+  .rail-btn {
+    position: relative;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    width: 100%; padding: 8px 4px;
+    border: 1px solid transparent; border-radius: 9px;
+    background: transparent; color: var(--text-dim);
+    font-size: 11.5px; font-weight: 550; line-height: 1.2;
+    cursor: pointer;
+  }
+  .rail-btn .icon { width: 19px; height: 19px; color: currentColor; }
+  .rail-btn:hover { background: var(--ghost-bg); color: var(--text); }
+  .rail-btn:active { transform: none; background: var(--ghost-bg-hover); }
+  .rail-btn[aria-current="page"] {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 650;
+  }
+  .rail-btn[aria-current="page"]::before {
+    content: "";
+    position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+
+  /* ---- 二级侧边栏（仅「设置」视图显示：搜索框 + 11 个分类） ---- */
+  .sub-sidebar {
+    grid-column: 2; grid-row: 1 / 2;
+    display: flex; flex-direction: column; min-height: 0; min-width: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border-soft);
+  }
+  .search { padding: 10px 10px 8px; }
+  .search-field { position: relative; }
   .search .icon {
-    position: absolute; left: 21px; top: 9px;
+    position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
     width: 14px; height: 14px;
     color: var(--text-faint); pointer-events: none;
   }
@@ -131,41 +184,101 @@
   .results button small { margin-left: auto; flex: none; font-size: 12px; color: var(--text-faint); }
   .results .none { padding: 10px 12px; font-size: 12.5px; color: var(--text-faint); }
 
+  /* ---- 左下角运行状态块（设置/列表视图显示，概览视图收起） ---- */
   .status {
-    flex: none; padding: 12px 14px 14px;
+    background: var(--sidebar);
     border-top: 1px solid var(--border-soft);
     font-size: 12.5px;
+    min-width: 0;
+  }
+  body[data-view="settings"] .status {
+    grid-column: 2; grid-row: 2 / 4;
+    padding: 12px 14px 14px;
+    border-right: 1px solid var(--border-soft);
+  }
+  body[data-view="list"] .status {
+    grid-column: 2; grid-row: 2 / 3;
+    min-height: 44px;
+    display: flex; align-items: center; gap: 12px;
+    padding: 6px 12px 6px 20px;
+  }
+  .status-info { min-width: 0; }
+  body[data-view="list"] .status-info {
+    display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0;
   }
   .status-line {
     display: flex; align-items: center; gap: 8px;
     font-size: 13px; font-weight: 600; color: var(--text-title);
+    white-space: nowrap; flex: none;
   }
   .status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--accent); }
   .status[data-tone="paused"] .status-dot,
   .status[data-tone="meeting"] .status-dot { background: var(--warn); }
   .status-sub { margin-top: 4px; min-height: 17px; color: var(--text-dim); }
-  /* 三个按钮并成整齐的一排：文字都控制在三字以内，窄栏里也不换行。 */
+  body[data-view="list"] .status-sub {
+    margin-top: 0; min-height: 0; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* 设置视图下三个按钮并成整齐的一排；列表视图下紧贴状态文字右侧。 */
   .status .actions { display: flex; gap: 6px; margin-top: 10px; }
   .status .actions button { flex: 1 1 0; min-width: 0; padding: 5px 4px; white-space: nowrap; }
+  body[data-view="list"] .status .actions { margin-top: 0; flex: none; }
+  body[data-view="list"] .status .actions button { flex: none; padding: 4px 10px; }
 
-  /* ---- 右栏：分类页（每页若干分组卡片，每个设置行左名称右控件） ---- */
-  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-  /* 内容区往下滚之后，标题栏下沿出现一条淡阴影：看得出上面还有内容。 */
+  /* ---- 主内容区：三视图共用滚动区，顶部滚动阴影紧贴顶栏下沿 ---- */
+  .content {
+    grid-column: 2; grid-row: 1;
+    display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative;
+  }
+  body[data-view="list"] .content { grid-column: 2 / 4; grid-row: 1 / 2; }
+  body[data-view="settings"] .content { grid-column: 3; grid-row: 1 / 3; }
+  /* 内容区往下滚之后，顶栏下沿出现一条淡阴影：看得出上面还有内容。 */
   .content::after {
-    content: ""; position: absolute; left: 0; right: 0; top: 36px; height: 8px;
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 8px;
     box-shadow: inset 0 1px 0 var(--border-soft), 0 4px 8px -4px rgba(0, 0, 0, 0.22);
     opacity: 0; transition: opacity 140ms ease; pointer-events: none;
   }
   .content.scrolled::after { opacity: 1; }
   .scroll {
     flex: 1; min-height: 0; overflow-y: auto;
-    padding: 8px 28px 28px;
+    padding: 14px 28px 28px;
     scrollbar-width: thin; scrollbar-color: var(--border) transparent;
   }
+  .view { display: none; }
+  .view.active { display: block; }
+  .view-inner { max-width: 960px; }
   .page { display: none; }
   .page.active { display: block; }
   .page-inner { max-width: 860px; }
   h1 { margin: 0 0 14px; font-size: 22px; font-weight: 650; color: var(--text-title); }
+
+  /* ---- 列表视图顶部页签条 ---- */
+  .list-header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+    margin-bottom: 14px;
+  }
+  .list-header h1 { margin: 0; }
+  .list-tabs {
+    display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px;
+    border-radius: 10px; background: var(--cell); border: 1px solid var(--border);
+  }
+  .tab-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 12px; border-radius: 7px; border: 1px solid transparent;
+    background: transparent; color: var(--text-dim);
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+  }
+  .tab-btn .icon { width: 14px; height: 14px; color: currentColor; }
+  .tab-btn:hover { background: var(--ghost-bg); color: var(--text); }
+  .tab-btn[aria-selected="true"] {
+    background: var(--panel); color: var(--accent);
+    border-color: var(--border-soft);
+    box-shadow: var(--shadow);
+  }
+  .list-header-actions {
+    margin-left: auto;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
 
   .group {
     background: var(--panel);
@@ -222,7 +335,8 @@
     100% { background: transparent; }
   }
 
-  /* ---- 过渡：切分类时内容淡入、确认弹窗放大淡入、遮罩淡入 ---- */
+  /* ---- 过渡：切视图或分类时内容淡入、确认弹窗放大淡入、遮罩淡入 ---- */
+  .view.active > .view-inner,
   .page.active .page-inner { animation: page-in 150ms ease-out; }
   @keyframes page-in {
     from { opacity: 0; transform: translateY(4px); }
@@ -375,15 +489,26 @@
   .volume input[type="range"]:disabled { cursor: default; }
   .vol-val { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-dim); }
 
-  /* ---- 底栏：自动保存提示 + 常用入口 ---- */
+  /* ---- 底栏：设置视图显示自动保存与常用入口；列表视图右侧留计数栏空位 ---- */
   .statusbar {
-    flex: none; min-height: 44px;
+    grid-column: 3; grid-row: 3 / 4;
+    min-height: 44px; min-width: 0;
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     padding: 8px 16px 8px 28px;
     border-top: 1px solid var(--border-soft); background: var(--sidebar);
   }
   .statusbar .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .statusbar .btns { display: flex; flex: none; gap: 8px; }
+  .list-footer {
+    grid-column: 3; grid-row: 2 / 3;
+    min-height: 44px; min-width: 0;
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    padding: 6px 20px 6px 12px;
+    border-top: 1px solid var(--border-soft); background: var(--sidebar);
+  }
+  .list-footer .hint { margin: 0; white-space: nowrap; }
+  .list-footer .btns { display: flex; flex: none; gap: 8px; }
+  .list-footer .btns:empty { display: none; }
 
   button {
     font-family: inherit; font-size: 13px; font-weight: 600;
@@ -414,32 +539,49 @@
   .danger { color: #ffffff; background: var(--danger); border-color: transparent; }
   .danger:hover { filter: brightness(1.08); }
 
-  /* 窗口收到最窄时收紧留白，保证左名称右控件仍放得下。 */
+  /* 窗口收到最窄（800 宽）时收紧一级导航条、二级栏与留白，保证无重叠、溢出或遮挡。 */
   @media (max-width: 880px) {
-    .scroll { padding: 6px 20px 24px; }
-    .item { padding: 11px 14px; gap: 6px 16px; }
-    .item.sub { padding-left: 36px; }
-    .item.sub::before { left: 22px; }
-    .statusbar { padding-left: 20px; }
+    .workspace { grid-template-columns: 56px minmax(0, 1fr); }
+    body[data-view="list"] .workspace { grid-template-columns: 56px minmax(0, 1fr) auto; }
+    body[data-view="settings"] .workspace { grid-template-columns: 56px 196px minmax(0, 1fr); }
+    .rail { padding: 8px 4px; }
+    .rail-btn { padding: 7px 2px; font-size: 11px; }
+    .search { padding: 8px 8px 6px; }
+    .nav { padding: 2px 6px 6px; }
+    .nav button { padding: 6px 8px; gap: 8px; font-size: 13px; }
+    .scroll { padding: 10px 16px 22px; }
+    .item { padding: 11px 14px; gap: 6px 14px; }
+    .item-text { flex-basis: 240px; }
+    .item.sub { padding-left: 34px; }
+    .item.sub::before { left: 20px; }
+    .volume { min-width: 220px; }
+    .statusbar { padding: 8px 14px 8px 16px; }
+    body[data-view="settings"] .status { padding: 10px 10px 12px; }
+    body[data-view="list"] .status { padding: 6px 10px 6px 14px; gap: 8px; }
+    .list-footer { padding: 6px 14px 6px 8px; }
   }
 
-  /* 窗口收到最矮（560）时左栏收紧间距，让 11 个分类尽量一屏放下；
+  /* 窗口收到最矮（560 高）时左栏收紧间距，让 11 个分类尽量一屏放下；
      实在放不下时分类列表可滚动，切换分类会把选中项滚到可见范围。 */
   @media (max-height: 620px) {
-    .titlebar, .brand { height: 32px; }
-    .search { padding-bottom: 6px; }
-    .nav { padding: 0 8px 4px; }
+    .topbar { height: 32px; }
+    .search { padding: 8px 8px 6px; }
+    .nav { padding: 0 6px 4px; }
     .nav button { padding: 4px 10px; }
-    .nav .sep { margin: 4px 10px; }
-    .status { padding: 10px 14px 12px; }
-    .status .actions { margin-top: 8px; }
+    .nav .sep { margin: 4px 8px; }
+    body[data-view="settings"] .status { padding: 8px 10px 10px; }
+    body[data-view="settings"] .status .actions { margin-top: 7px; }
   }
 </style>
 </head>
-<body>
+<body data-view="overview">
 <!-- 图标：导航与搜索用的小线条图形，按编号引用，避免每处重复整段路径。 -->
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
+  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="i-pending" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
   <symbol id="i-general" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
   <symbol id="i-appearance" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></symbol>
@@ -458,12 +600,31 @@
   <symbol id="i-close" viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></symbol>
 </svg>
 
-<div class="app">
-  <aside class="sidebar">
-    <div class="brand" data-tauri-drag-region="deep"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>AgentBell<span class="brand-sub">设置</span></div>
+<!-- 自绘标题栏：整条窗口顶边均可拖动与双击最大化，左侧品牌，右侧三颗窗口按钮。 -->
+<header class="topbar" data-tauri-drag-region="deep">
+  <div class="brand"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><span>AgentBell</span></div>
+  <div class="caption">
+    <button type="button" class="caption-btn" id="captionMin" title="最小化" aria-label="最小化"><svg class="icon caption-icon" aria-hidden="true"><use href="#i-min"/></svg></button>
+    <button type="button" class="caption-btn" id="captionMax" title="最大化" aria-label="最大化"><svg class="icon caption-icon glyph-max" aria-hidden="true"><use href="#i-max"/></svg><svg class="icon caption-icon glyph-restore" aria-hidden="true"><use href="#i-restore"/></svg></button>
+    <button type="button" class="caption-btn close" id="captionClose" title="关闭" aria-label="关闭"><svg class="icon caption-icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </div>
+</header>
+
+<div class="workspace">
+  <!-- 一级导航条（概览 / 列表 / 设置） -->
+  <nav class="rail" id="viewNav" aria-label="主导航">
+    <button type="button" class="rail-btn" data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg><span>概览</span></button>
+    <button type="button" class="rail-btn" data-view="list" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>列表</span></button>
+    <button type="button" class="rail-btn" data-view="settings" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-general"/></svg><span>设置</span></button>
+  </nav>
+
+  <!-- 设置二级侧边栏（仅「设置」视图显示） -->
+  <aside class="sub-sidebar" id="subSidebar" hidden>
     <div class="search">
-      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-      <input type="search" id="searchInput" placeholder="搜索设置  Ctrl+F" aria-label="搜索设置" autocomplete="off" />
+      <div class="search-field">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="searchInput" placeholder="搜索设置  Ctrl+F" aria-label="搜索设置" autocomplete="off" />
+      </div>
     </div>
     <nav class="nav" id="navList" aria-label="设置分类">
       <button type="button" data-page="general"><svg class="icon" aria-hidden="true"><use href="#i-general"/></svg>常规</button>
@@ -482,27 +643,57 @@
       <button type="button" data-page="data"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>历史与备份</button>
     </nav>
     <div class="nav results" id="resultList" aria-label="搜索结果" hidden></div>
-    <div class="status" id="statusBox" data-tone="ok">
-      <div class="status-line"><span class="status-dot"></span><span id="statusMain">运行中</span></div>
-      <div class="status-sub" id="statusSub"></div>
-      <div class="actions">
-        <button type="button" class="ghost mini" id="statusPause">暂停</button>
-        <button type="button" class="ghost mini" id="statusMute">静音</button>
-        <button type="button" class="ghost mini" id="statusList" title="打开待处理列表">待处理</button>
-      </div>
-    </div>
   </aside>
 
-  <main class="content">
-    <!-- 自绘标题栏：整条可拖动窗口（双击最大化），右侧是三个窗口按钮。 -->
-    <div class="titlebar" data-tauri-drag-region="deep">
-      <div class="caption">
-        <button type="button" class="caption-btn" id="captionMin" title="最小化" aria-label="最小化"><svg class="icon caption-icon" aria-hidden="true"><use href="#i-min"/></svg></button>
-        <button type="button" class="caption-btn" id="captionMax" title="最大化" aria-label="最大化"><svg class="icon caption-icon glyph-max" aria-hidden="true"><use href="#i-max"/></svg><svg class="icon caption-icon glyph-restore" aria-hidden="true"><use href="#i-restore"/></svg></button>
-        <button type="button" class="caption-btn close" id="captionClose" title="关闭" aria-label="关闭"><svg class="icon caption-icon" aria-hidden="true"><use href="#i-close"/></svg></button>
-      </div>
+  <!-- 左下角运行状态块（列表与设置视图显示，概览视图收起） -->
+  <div class="status" id="statusBox" data-tone="ok" hidden>
+    <div class="status-info">
+      <div class="status-line"><span class="status-dot"></span><span id="statusMain">运行中</span></div>
+      <div class="status-sub" id="statusSub"></div>
     </div>
+    <div class="actions">
+      <button type="button" class="ghost mini" id="statusPause">暂停</button>
+      <button type="button" class="ghost mini" id="statusMute">静音</button>
+      <button type="button" class="ghost mini" id="statusList" title="打开待处理列表">待处理</button>
+    </div>
+  </div>
+
+  <main class="content">
     <div class="scroll" id="scroll">
+
+      <!-- 概览视图（具体内容由后续波次填入 #overviewRoot） -->
+      <div class="view active" id="viewOverview" data-view="overview">
+        <div class="view-inner" id="overviewRoot">
+          <h1>概览</h1>
+        </div>
+      </div>
+
+      <!-- 列表视图（待处理 / 历史记录 / 按助手与项目三个页签容器留给后续波次） -->
+      <div class="view" id="viewList" data-view="list">
+        <div class="view-inner">
+          <div class="list-header">
+            <h1>列表</h1>
+            <div class="list-tabs" id="listTabs" role="tablist" aria-label="列表页签">
+              <button type="button" class="tab-btn" role="tab" data-tab="pending" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-pending"/></svg><span>待处理</span></button>
+              <button type="button" class="tab-btn" role="tab" data-tab="history" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>历史记录</span></button>
+              <button type="button" class="tab-btn" role="tab" data-tab="agents" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-agents"/></svg><span>按助手与项目</span></button>
+            </div>
+            <div class="list-header-actions" id="listHeaderActions"></div>
+          </div>
+          <div class="tab-panel" id="listTabPending" data-tab-panel="pending" role="tabpanel">
+            <p class="page-empty">暂无待处理提醒</p>
+          </div>
+          <div class="tab-panel" id="listTabHistory" data-tab-panel="history" role="tabpanel" hidden>
+            <p class="page-empty">暂无历史记录</p>
+          </div>
+          <div class="tab-panel" id="listTabAgents" data-tab-panel="agents" role="tabpanel" hidden>
+            <p class="page-empty">暂无助手与项目记录</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 设置视图（保留原有 11 个设置分类） -->
+      <div class="view" id="viewSettings" data-view="settings">
 
       <!-- 常规 -->
       <section class="page" data-page="general">
@@ -1214,15 +1405,24 @@
         </div>
       </section>
 
+      </div><!-- /#viewSettings -->
     </div>
-    <footer class="statusbar">
-      <span class="hint" id="saveHint" role="status">更改会自动保存并立即生效</span>
-      <div class="btns">
-        <button id="test" class="ghost" type="button">发送测试提醒</button>
-        <button id="resetDefaults" class="ghost" type="button">恢复默认设置</button>
-      </div>
-    </footer>
   </main>
+
+  <!-- 设置底栏（仅「设置」视图显示） -->
+  <footer class="statusbar" id="settingsFooter" hidden>
+    <span class="hint" id="saveHint" role="status">更改会自动保存并立即生效</span>
+    <div class="btns">
+      <button id="test" class="ghost" type="button">发送测试提醒</button>
+      <button id="resetDefaults" class="ghost" type="button">恢复默认设置</button>
+    </div>
+  </footer>
+
+  <!-- 列表底栏计数空位（仅「列表」视图显示，后两波写入计数与操作） -->
+  <footer class="list-footer" id="listFooter" hidden>
+    <span class="hint" id="listFooterText"></span>
+    <div class="btns" id="listFooterActions"></div>
+  </footer>
 </div>
 
 <dialog id="confirmDialog" class="modal" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
@@ -1259,8 +1459,30 @@
   // 方便截图核对（见文件末尾的启动流程）。
   const inTauri = Boolean(window.__TAURI__ && window.__TAURI__.core);
   const previewScheme = new URLSearchParams(location.search).get("scheme");
-  if (previewScheme === "light" || previewScheme === "dark") {
+  const hasPreviewScheme = previewScheme === "light" || previewScheme === "dark";
+  if (hasPreviewScheme) {
     document.documentElement.style.colorScheme = previewScheme;
+  }
+
+  // 主题联动（与小卡片等自绘页面同一口径）：system 恢复 color-scheme: light dark
+  // 跟随系统深浅，dark / light 强制对应配色；地址栏 ?scheme= 预览参数始终优先。
+  window.agentbellTheme = function (mode) {
+    if (hasPreviewScheme) return;
+    const root = document.documentElement;
+    if (mode === "dark") {
+      root.style.colorScheme = "dark";
+    } else if (mode === "light") {
+      root.style.colorScheme = "light";
+    } else {
+      root.style.colorScheme = "light dark";
+    }
+  };
+
+  function applyThemeFromSettings() {
+    if (!settings) return;
+    const mode = settings.ui_theme === "dark" ? "dark"
+      : settings.ui_theme === "light" ? "light" : "system";
+    window.agentbellTheme(mode);
   }
 
   function invoke(command, args) {
@@ -1789,6 +2011,7 @@
   }
 
   function render() {
+    applyThemeFromSettings();
     applyMotionPreference();
     paintPosition();
     paintSound();
@@ -2773,8 +2996,11 @@
     }
   }
 
-  // ---- 分类导航 ----
+  // ---- 一级视图与设置分类导航 ----
 
+  // 一级视图与列表页签名单（与后台 MAIN_VIEW_IDS / MAIN_TAB_IDS 一致）。
+  const VIEWS = ["overview", "list", "settings"];
+  const LIST_TABS = ["pending", "history", "agents"];
   // 分类清单与左栏按钮、各分类页的 data-page 一一对应（后台 SETTINGS_PAGE_IDS 同一份顺序）。
   const PAGES = [
     ["general", "常规"], ["appearance", "提醒样式"], ["indicators", "常驻指示"],
@@ -2785,11 +3011,87 @@
     const found = PAGES.find(([key]) => key === id);
     return found ? found[1] : id;
   }
+  function normalizeView(view) {
+    return VIEWS.includes(view) ? view : VIEWS[0];
+  }
+  function normalizeTab(tab) {
+    return LIST_TABS.includes(tab) ? tab : LIST_TABS[0];
+  }
+
+  let currentView = VIEWS[0];
+  let currentTab = LIST_TABS[0];
+  let currentPage = PAGES[0][0];
+
+  // 供后两波（概览 / 列表）挂载的刷新钩子：切到对应视图或收到后台推送时自动调用。
+  //   window.agentbellViewHooks.onOverview = (reason) => { ... };
+  //   window.agentbellViewHooks.onList = (tab, reason) => { ... };
+  const viewHooks = { onOverview: null, onList: null };
+  window.agentbellViewHooks = viewHooks;
+
+  function refreshCurrentView(reason) {
+    if (currentView === "overview" && typeof viewHooks.onOverview === "function") {
+      viewHooks.onOverview(reason);
+    } else if (currentView === "list" && typeof viewHooks.onList === "function") {
+      viewHooks.onList(currentTab, reason);
+    }
+  }
+
+  function paintListTabs() {
+    for (const btn of document.querySelectorAll("#listTabs [data-tab]")) {
+      const on = btn.dataset.tab === currentTab;
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.tabIndex = on ? 0 : -1;
+    }
+    for (const panel of document.querySelectorAll(".tab-panel[data-tab-panel]")) {
+      panel.hidden = panel.dataset.tabPanel !== currentTab;
+    }
+  }
+
+  // 切到一级视图（概览 / 列表 / 设置），并在需要时同步列表页签（待处理 / 历史记录 / 按助手与项目）。
+  // opts: { remember = true, keepScroll = false, refresh = true, reason = "view" }
+  function showView(view, tab, opts) {
+    const options = opts || {};
+    currentView = normalizeView(view);
+    if (tab !== undefined && tab !== null && String(tab) !== "") {
+      currentTab = normalizeTab(tab);
+    }
+    document.body.dataset.view = currentView;
+    for (const btn of document.querySelectorAll("#viewNav [data-view]")) {
+      btn.setAttribute("aria-current", btn.dataset.view === currentView ? "page" : "false");
+    }
+    for (const section of document.querySelectorAll(".view[data-view]")) {
+      section.classList.toggle("active", section.dataset.view === currentView);
+    }
+    // 二级侧栏与设置底栏只在「设置」显示；列表底栏只在「列表」显示；
+    // 左下角运行状态块在「列表」「设置」显示、「概览」收起。
+    document.getElementById("subSidebar").hidden = currentView !== "settings";
+    document.getElementById("statusBox").hidden = currentView === "overview";
+    document.getElementById("settingsFooter").hidden = currentView !== "settings";
+    document.getElementById("listFooter").hidden = currentView !== "list";
+    if (currentView !== "settings" && !resultList.hidden) {
+      clearSearch(false);
+    }
+    paintListTabs();
+    if (!options.keepScroll) {
+      document.getElementById("scroll").scrollTop = 0;
+      document.querySelector(".content").classList.remove("scrolled");
+    }
+    if (options.remember !== false) {
+      const payload = currentView === "list"
+        ? { view: currentView, tab: currentTab }
+        : { view: currentView };
+      invoke("save_settings_ui", payload).catch(() => {});
+    }
+    if (options.refresh !== false) {
+      refreshCurrentView(options.reason || "view");
+    }
+  }
 
   // 切到某一分类：只显示该页、左栏高亮、内容滚回顶部；分类名无效时回「常规」。
   // remember 为真时顺手记给后台，下次打开窗口还停在这一页（仅本次运行期间）。
   function showPage(id, keepScroll, remember) {
     if (!PAGES.some(([key]) => key === id)) id = PAGES[0][0];
+    currentPage = id;
     for (const page of document.querySelectorAll(".page")) {
       page.classList.toggle("active", page.dataset.page === id);
     }
@@ -2807,10 +3109,32 @@
     }
     if (remember !== false) invoke("save_settings_ui", { page: id }).catch(() => {});
   }
-  // 内容区往下滚后，标题栏下沿出现一条淡阴影（见样式里 .content.scrolled）。
+  // 内容区往下滚后，顶栏下沿出现一条淡阴影（见样式里 .content.scrolled）。
   document.getElementById("scroll").addEventListener("scroll", (e) => {
     document.querySelector(".content").classList.toggle("scrolled", e.target.scrollTop > 0);
   }, { passive: true });
+  document.getElementById("viewNav").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-view]");
+    if (btn) showView(btn.dataset.view);
+  });
+  document.getElementById("listTabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tab]");
+    if (btn) showView("list", btn.dataset.tab);
+  });
+  document.getElementById("listTabs").addEventListener("keydown", (e) => {
+    const btn = e.target.closest ? e.target.closest("[data-tab]") : null;
+    if (!btn) return;
+    const step = (e.key === "ArrowRight" || e.key === "ArrowDown") ? 1
+      : (e.key === "ArrowLeft" || e.key === "ArrowUp") ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const tabs = Array.from(document.querySelectorAll("#listTabs [data-tab]"));
+    const next = tabs[(tabs.indexOf(btn) + step + tabs.length) % tabs.length];
+    if (next) {
+      next.focus();
+      next.click();
+    }
+  });
   document.getElementById("navList").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-page]");
     if (btn) showPage(btn.dataset.page);
@@ -2897,8 +3221,9 @@
     }
   }
 
-  // 跳到某条搜索结果所在的分类，滚到那一行并高亮一下。
+  // 跳到某条搜索结果所在的分类：先切到「设置」视图再落到对应分类，滚到那一行并高亮一下。
   function jumpToSetting(item) {
+    if (currentView !== "settings") showView("settings", null, { keepScroll: true });
     showPage(item.page, true);
     clearSearch(false);
     searchInput.blur();    // 结果列表已收起，焦点别留在搜索框里
@@ -2950,10 +3275,12 @@
     if (e.target.closest("#searchInput, #resultList")) return;
     clearSearch(false);
   });
-  // Ctrl+F 聚焦搜索框；焦点在搜索框时按 Esc 清空并把焦点交回当前分类按钮。
+  // Ctrl+F 只在「设置」视图生效：在概览或列表视图按 Ctrl+F 时先切到设置再聚焦搜索框；
+  // 焦点在搜索框时按 Esc 清空并把焦点交回当前分类按钮。
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
+      if (currentView !== "settings") showView("settings");
       searchInput.focus();
       searchInput.select();
     } else if (e.key === "Escape" && document.activeElement === searchInput) {
@@ -2989,9 +3316,12 @@
     }
     if (status.muted) parts.push("静音还剩 " + remainingText(status.mute_remaining_secs));
     parts.push(status.pending ? "待处理 " + status.pending + " 条" : "没有待处理");
+    const subText = parts.join(" · ");
     document.getElementById("statusBox").dataset.tone = tone;
     document.getElementById("statusMain").textContent = main;
-    document.getElementById("statusSub").textContent = parts.join(" · ");
+    const statusSubEl = document.getElementById("statusSub");
+    statusSubEl.textContent = subText;
+    statusSubEl.title = subText;
     const pauseBtn = document.getElementById("statusPause");
     pauseBtn.textContent = status.paused ? "恢复" : "暂停";
     pauseBtn.title = status.paused ? "恢复提醒" : "暂停提醒（不限时，卡片照常弹出）";
@@ -3002,7 +3332,7 @@
   function refreshStatus() {
     invoke("settings_status").then(paintStatus).catch(() => {});
   }
-  // 三个按钮与托盘菜单同一入口；暂停与静音由后台返回切换后的状态，当场重画。
+  // 暂停与静音由后台返回切换后的状态，当场重画；「待处理」直接切到「列表 → 待处理」页签。
   document.getElementById("statusPause").addEventListener("click", () => {
     invoke("settings_toggle_pause").then(paintStatus).catch(() => {});
   });
@@ -3010,32 +3340,87 @@
     invoke("settings_toggle_mute").then(paintStatus).catch(() => {});
   });
   document.getElementById("statusList").addEventListener("click", () => {
-    invoke("settings_open_pending_list").catch(() => {});
+    showView("list", "pending");
   });
   // 静音与会议模式会到点、托盘与快捷键也会改状态：窗口看得见时每 3 秒对一次表。
   setInterval(() => {
     if (document.visibilityState === "visible") refreshStatus();
   }, 3000);
 
+  // ---- 后台推送刷新钩子 ----
+
+  // 后台通过 window.eval 推送 window.agentbellMainRefresh(reason)：
+  // reason 为 goto / view / tab 时按 get_settings_ui 切到目标视图与页签；
+  // 其余原因（reminder / ack / mute / history / privacy）刷新运行状态与当前可见视图。
+  window.agentbellMainRefresh = function (reason) {
+    refreshStatus();
+    if (reason === "goto" || reason === "view" || reason === "tab") {
+      invoke("get_settings_ui")
+        .then((ui) => {
+          if (!ui) return;
+          if (ui.page) showPage(ui.page, true, false);
+          showView(ui.view, ui.tab, { remember: false, reason: reason || "goto" });
+        })
+        .catch(() => {});
+      return;
+    }
+    refreshCurrentView(reason || "refresh");
+  };
+
   // ---- 启动 ----
 
   buildSearchIndex();
-  // 地址栏带 #分类 时直接开到那一页（浏览器预览与以后的外部跳转共用），分类名
-  // 不认识、或者 # 后面是写坏了的编码，都按没带处理，不让启动流程半路报错。
-  // 否则先停在「常规」，等后台报上上次停留的分类再切过去。启动时的这两次
-  // 切换都不记给后台，免得把上次停留的分类冲掉。
-  let hashRaw = "";
-  try {
-    hashRaw = decodeURIComponent(location.hash.slice(1));
-  } catch (err) {
-    hashRaw = "";
+  // 地址栏 hash 直达（浏览器预览与调试共用）：
+  //   #overview / #list / #list/<tab> / #settings / #settings/<page> / #<分类名>
+  // 名字不认识或编码损坏都当没带处理；无 hash 时桌面端再读 get_settings_ui 落地。
+  function parseHashTarget() {
+    let raw = "";
+    try {
+      raw = decodeURIComponent(location.hash.slice(1)).trim();
+    } catch (err) {
+      return null;
+    }
+    if (!raw) return null;
+    if (raw === "overview") return { view: "overview" };
+    if (raw === "list") return { view: "list", tab: LIST_TABS[0] };
+    if (raw.startsWith("list/")) {
+      return { view: "list", tab: normalizeTab(raw.slice(5)) };
+    }
+    if (raw === "settings") return { view: "settings" };
+    if (raw.startsWith("settings/")) {
+      const page = raw.slice(9);
+      return { view: "settings", page: PAGES.some(([k]) => k === page) ? page : PAGES[0][0] };
+    }
+    if (PAGES.some(([k]) => k === raw)) return { view: "settings", page: raw };
+    return null;
   }
-  const hashPage = PAGES.some(([key]) => key === hashRaw) ? hashRaw : "";
-  showPage(hashPage || PAGES[0][0], true, false);
+
+  function applyHashTarget(target) {
+    if (!target) return;
+    if (target.page) showPage(target.page, true, false);
+    showView(target.view, target.tab, { remember: false, keepScroll: true });
+  }
+
+  const hashTarget = parseHashTarget();
+  showPage((hashTarget && hashTarget.page) || PAGES[0][0], true, false);
+  showView((hashTarget && hashTarget.view) || VIEWS[0], hashTarget && hashTarget.tab, {
+    remember: false,
+    keepScroll: true
+  });
+  window.addEventListener("hashchange", () => {
+    const next = parseHashTarget();
+    if (next) applyHashTarget(next);
+  });
   if (inTauri) {
     invoke("get_settings_ui")
       .then((ui) => {
-        if (ui && ui.page && !hashPage) showPage(ui.page, true, false);
+        if (!ui || hashTarget) return;
+        if (ui.page) showPage(ui.page, true, false);
+        showView(ui.view || VIEWS[0], ui.tab || LIST_TABS[0], {
+          remember: false,
+          keepScroll: true,
+          reason: "init"
+        });
       })
       .catch(() => {});
     refreshStatus();

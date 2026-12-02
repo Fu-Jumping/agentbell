@@ -2069,6 +2069,13 @@ pub fn send_test(state: tauri::State<'_, Arc<AppState>>) {
 
 // ---------------- 设置窗口的界面状态（本次运行期间，不落盘） ----------------
 
+/// 主界面一级视图与列表页签的名单常量及回落归一化（单一事实源在 win.rs，
+/// 这里一并公开，方便主界面壳层与页面源码自动检查同处核对）。
+pub use crate::win::{
+    normalize_main_tab, normalize_main_view, MAIN_DEFAULT_TAB, MAIN_DEFAULT_VIEW, MAIN_TAB_IDS,
+    MAIN_VIEW_IDS,
+};
+
 /// 设置页左栏的分类（按显示顺序）。页面记忆与校验都以这份清单为准：页面里
 /// 各分类页的 `data-page` 取值必须与这里一一对应。
 pub const SETTINGS_PAGE_IDS: [&str; 11] = [
@@ -2305,6 +2312,93 @@ mod tests {
         assert_eq!(normalize_settings_page("general"), "general");
         assert_eq!(normalize_settings_page(""), SETTINGS_PAGE_IDS[0]);
         assert_eq!(normalize_settings_page("no-such-page"), SETTINGS_PAGE_IDS[0]);
+    }
+
+    #[test]
+    fn settings_page_views_match_backend_list() {
+        let (markup, _) = settings_markup_and_script();
+        let mut views = quoted_after(markup, "data-view=\"");
+        views.sort_unstable();
+        views.dedup();
+        let mut expected: Vec<&str> = MAIN_VIEW_IDS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(views, expected, "页面里的一级视图与后台 MAIN_VIEW_IDS 不一致");
+
+        // 每个一级视图都要同时有一级导航按钮（.rail-btn）和视图容器（.view）。
+        for view in MAIN_VIEW_IDS {
+            let nav_btn = format!("class=\"rail-btn\" data-view=\"{view}\"");
+            let container_marker = format!("data-view=\"{view}\"");
+            assert_eq!(
+                markup.matches(&nav_btn).count(),
+                1,
+                "一级导航条应恰好包含一个 {view} 按钮"
+            );
+            assert!(
+                markup.matches(&container_marker).count() >= 2,
+                "视图 {view} 应同时具备导航按钮和视图容器"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_page_list_tabs_match_backend_list() {
+        let (markup, _) = settings_markup_and_script();
+        let mut tabs = quoted_after(markup, "data-tab=\"");
+        tabs.sort_unstable();
+        tabs.dedup();
+        let mut panels = quoted_after(markup, "data-tab-panel=\"");
+        panels.sort_unstable();
+        panels.dedup();
+        let mut expected: Vec<&str> = MAIN_TAB_IDS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(tabs, expected, "列表页签按钮与后台 MAIN_TAB_IDS 不一致");
+        assert_eq!(panels, expected, "列表页签面板与后台 MAIN_TAB_IDS 不一致");
+    }
+
+    #[test]
+    fn settings_page_exposes_main_hooks_and_clean_brand() {
+        let (markup, script) = settings_markup_and_script();
+        assert_eq!(
+            SETTINGS_HTML.matches("<script>").count(),
+            1,
+            "页面只能有一处 <script>，避免破坏页面源码切分检查"
+        );
+        assert!(
+            markup.contains("<title>AgentBell</title>"),
+            "窗口标题应只显示 AgentBell，不带「设置」"
+        );
+        assert!(
+            !markup.contains("AgentBell 设置") && !markup.contains("brand-sub"),
+            "左上角品牌应只显示 AgentBell，不带「设置」"
+        );
+        assert!(
+            script.contains("window.agentbellMainRefresh ="),
+            "页面脚本应暴露后台刷新钩子 window.agentbellMainRefresh"
+        );
+        assert!(
+            script.contains("window.agentbellTheme ="),
+            "页面脚本应暴露主题响应钩子 window.agentbellTheme"
+        );
+        assert!(
+            script.contains("function showView("),
+            "页面脚本应提供一级视图切换函数 showView"
+        );
+    }
+
+    #[test]
+    fn settings_page_main_view_and_tab_fallback() {
+        for view in MAIN_VIEW_IDS {
+            assert_eq!(normalize_main_view(view), view);
+        }
+        for bad in ["", " ", "home", "Overview", "SETTINGS", "unknown"] {
+            assert_eq!(normalize_main_view(bad), MAIN_DEFAULT_VIEW);
+        }
+        for tab in MAIN_TAB_IDS {
+            assert_eq!(normalize_main_tab(tab), tab);
+        }
+        for bad in ["", " ", "done", "Pending", "HISTORY", "unknown"] {
+            assert_eq!(normalize_main_tab(bad), MAIN_DEFAULT_TAB);
+        }
     }
 
     // ---------------- 主界面落点记忆（三区工作台） ----------------

@@ -27,8 +27,17 @@
     --cell: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
     --screen: light-dark(rgba(0, 0, 0, 0.03), rgba(0, 0, 0, 0.28));
     --danger: #dc2626;
+    --danger-fg: light-dark(#b91c1c, #f87171);
+    --danger-soft: light-dark(rgba(185, 28, 28, 0.11), rgba(248, 113, 113, 0.15));
+    --danger-border: light-dark(rgba(185, 28, 28, 0.24), rgba(248, 113, 113, 0.28));
     --warn: light-dark(#b45309, #fbbf24);
+    --warn-soft: light-dark(rgba(180, 83, 9, 0.12), rgba(251, 191, 36, 0.14));
+    --warn-border: light-dark(rgba(180, 83, 9, 0.24), rgba(251, 191, 36, 0.28));
+    --info: light-dark(#1d4ed8, #60a5fa);
+    --info-soft: light-dark(rgba(29, 78, 216, 0.10), rgba(96, 165, 250, 0.14));
+    --info-border: light-dark(rgba(29, 78, 216, 0.22), rgba(96, 165, 250, 0.26));
     --shadow: light-dark(0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35));
+    --pop-shadow: light-dark(0 10px 28px rgba(0, 0, 0, 0.14), 0 10px 30px rgba(0, 0, 0, 0.48));
   }
 
   html, body {
@@ -523,6 +532,307 @@
   .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
   .ghost:hover { background: var(--ghost-bg-hover); }
   .mini { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; }
+  .btn-ico {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    white-space: nowrap;
+  }
+  .btn-ico .icon { width: 14px; height: 14px; color: currentColor; }
+  .btn-ico .chev { width: 12px; height: 12px; opacity: 0.72; margin-left: -2px; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+  /* ---- 概览与列表共用的底栏操作回执条（设置视图仍走常驻的 #saveHint） ---- */
+  .main-notice {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 30;
+    min-height: 36px;
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 20px;
+    background: var(--sidebar);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12);
+    font-size: 12.5px; font-weight: 600; color: var(--accent);
+  }
+  .main-notice.error { color: var(--danger-fg); }
+  .main-notice-text {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* ---- 概览视图：顶部控制条 + 浮层 + 数据卡片 ---- */
+  .ov-control {
+    padding: 14px 18px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .ov-status-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+    min-height: 24px;
+  }
+  .ov-status-main {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 15px; font-weight: 650; color: var(--text-title);
+    white-space: nowrap;
+  }
+  .ov-status-dot {
+    width: 9px; height: 9px; border-radius: 50%; flex: none;
+    background: var(--accent);
+  }
+  .ov-control[data-tone="paused"] .ov-status-dot,
+  .ov-control[data-tone="meeting"] .ov-status-dot { background: var(--warn); }
+  .ov-status-pills {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    min-width: 0;
+  }
+  .ov-status-pills:empty { display: none; }
+  .ov-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; line-height: 1.3;
+    border: 1px solid var(--border);
+    background: var(--ghost-bg); color: var(--text-dim);
+    white-space: nowrap; max-width: 100%;
+  }
+  .ov-pill .icon { width: 13px; height: 13px; color: currentColor; }
+  .ov-pill.warn {
+    background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn);
+  }
+  .ov-pill.info {
+    background: var(--info-soft); border-color: var(--info-border); color: var(--info);
+  }
+  .ov-pill.danger {
+    background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-fg);
+  }
+  .ov-pill.accent {
+    background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);
+  }
+
+  .ov-toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+  .ov-btn {
+    padding: 6px 12px; font-size: 13px; font-weight: 600;
+    border-radius: 8px;
+    background: var(--ghost-bg); color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .ov-btn:hover:not(:disabled) { background: var(--ghost-bg-hover); border-color: var(--text-faint); }
+  .ov-btn.is-active {
+    background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn);
+  }
+  .ov-btn.is-active:hover:not(:disabled) { filter: brightness(1.04); }
+
+  /* 轻巧浮层菜单（静音时长 / 会议模式时长） */
+  .ov-pop-wrap { position: relative; display: inline-flex; }
+  .ov-popover {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
+    min-width: 152px; padding: 5px;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    box-shadow: var(--pop-shadow);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .ov-popover.align-right { left: auto; right: 0; }
+  .ov-menu-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; padding: 7px 10px;
+    text-align: left; font-size: 13px; font-weight: 550;
+    border-radius: 7px; border: 1px solid transparent;
+    background: transparent; color: var(--text);
+  }
+  .ov-menu-item:hover:not(:disabled) {
+    background: var(--ghost-bg); border-color: var(--border-soft);
+  }
+  .ov-menu-item:active:not(:disabled) { transform: none; background: var(--ghost-bg-hover); }
+  .ov-menu-item.danger-item { color: var(--danger-fg); }
+  .ov-menu-item.danger-item:hover:not(:disabled) {
+    background: var(--danger-soft); border-color: var(--danger-border);
+  }
+  .ov-menu-sep { height: 1px; margin: 3px 6px; background: var(--border-soft); }
+
+  /* 概览通用数据卡片头/底/空状态 */
+  .ov-card-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+    padding: 13px 18px 10px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .ov-card-title {
+    margin: 0; font-size: 14.5px; font-weight: 650; color: var(--text-title);
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  .ov-card-title .icon { width: 16px; height: 16px; color: var(--accent); }
+  .ov-card-meta { font-size: 12px; color: var(--text-faint); }
+  .ov-card-actions {
+    margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .ov-card-foot {
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    padding: 10px 18px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .ov-empty {
+    padding: 22px 18px;
+    text-align: center; font-size: 13px; line-height: 1.55; color: var(--text-faint);
+  }
+
+  /* ---- 共用提醒行组件（概览紧急速览 + 第 4 波列表页直接复用） ---- */
+  .rem-list { display: flex; flex-direction: column; }
+  .rem-row {
+    --rem-accent: var(--accent);
+    --rem-soft: var(--accent-soft);
+    --rem-border: var(--accent-border);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+    padding: 11px 18px 11px 14px;
+    border-left: 3px solid var(--rem-accent);
+  }
+  .rem-row + .rem-row { border-top: 1px solid var(--border-soft); }
+  .rem-row.level-2 {
+    --rem-accent: var(--warn);
+    --rem-soft: var(--warn-soft);
+    --rem-border: var(--warn-border);
+  }
+  .rem-row.level-3 {
+    --rem-accent: var(--danger-fg);
+    --rem-soft: var(--danger-soft);
+    --rem-border: var(--danger-border);
+  }
+  .rem-main { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .rem-meta {
+    display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap;
+    font-size: 12px; color: var(--text-dim);
+  }
+  .rem-agent {
+    display: inline-block; vertical-align: middle;
+    font-weight: 650; color: var(--text-title);
+    max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .rem-badge {
+    display: inline-flex; align-items: center;
+    padding: 1px 7px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 650; line-height: 1.4;
+    background: var(--rem-soft); color: var(--rem-accent);
+    border: 1px solid var(--rem-border);
+    white-space: nowrap;
+  }
+  .rem-dup {
+    padding: 0 6px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 650; font-variant-numeric: tabular-nums;
+    background: var(--cell); color: var(--text-dim);
+  }
+  .rem-project {
+    display: inline-block; vertical-align: middle;
+    min-width: 0; max-width: 220px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--text-faint);
+  }
+  .rem-project.masked { font-style: normal; opacity: 0.78; }
+  .rem-time {
+    margin-left: auto; flex: none; font-size: 12px; color: var(--text-faint);
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .rem-title {
+    font-size: 13.5px; font-weight: 600; color: var(--text-title);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .rem-msg {
+    font-size: 12.5px; color: var(--text-dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .rem-actions {
+    flex: none; margin-left: auto;
+    display: flex; align-items: center; gap: 6px;
+  }
+
+  /* ---- 概览 · Codex 剩余额度卡 ---- */
+  .ov-quota-body { padding: 14px 18px; cursor: pointer; }
+  .ov-quota-card:hover { border-color: var(--border); }
+  .ov-quota-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;
+  }
+  .ov-quota-win {
+    padding: 12px 14px; border-radius: 10px;
+    background: var(--page); border: 1px solid var(--border-soft);
+    display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  }
+  .ov-quota-top {
+    display: flex; align-items: center; gap: 8px; min-width: 0;
+  }
+  .ov-quota-name {
+    font-size: 13.5px; font-weight: 650; color: var(--text-title);
+    white-space: nowrap;
+  }
+  .ov-quota-pct {
+    margin-left: auto; font-size: 16px; font-weight: 700;
+    font-variant-numeric: tabular-nums; color: var(--accent); white-space: nowrap;
+  }
+  .ov-quota-win.tone-warn .ov-quota-pct { color: var(--warn); }
+  .ov-quota-win.tone-danger .ov-quota-pct { color: var(--danger-fg); }
+  .ov-quota-win.tone-reset .ov-quota-pct { color: var(--text-dim); font-size: 13.5px; font-weight: 600; }
+  .ov-bar-track {
+    height: 7px; border-radius: 999px; overflow: hidden;
+    background: var(--cell);
+  }
+  .ov-bar-fill {
+    height: 100%; border-radius: 999px;
+    background: var(--accent);
+    transition: width 180ms ease;
+  }
+  .ov-quota-win.tone-warn .ov-bar-fill { background: var(--warn); }
+  .ov-quota-win.tone-danger .ov-bar-fill { background: var(--danger); }
+  .ov-quota-win.tone-reset .ov-bar-fill { background: var(--text-faint); opacity: 0.35; }
+  .ov-quota-bottom {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; color: var(--text-dim); min-width: 0;
+  }
+  .ov-quota-cd {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ov-quota-note {
+    margin-top: 10px; font-size: 12px; color: var(--text-faint);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .ov-quota-empty {
+    padding: 8px 0; font-size: 13px; line-height: 1.6; color: var(--text-dim);
+  }
+
+  /* ---- 概览 · 活跃助手与项目卡 ---- */
+  .ov-ap-body { padding: 14px 18px; }
+  .ov-ap-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;
+  }
+  .ov-ap-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .ov-ap-col-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; font-weight: 650; color: var(--text-dim);
+    padding: 0 2px;
+  }
+  .ov-ap-list { display: flex; flex-direction: column; gap: 6px; }
+  .ov-ap-item {
+    display: flex; flex-direction: column; gap: 4px;
+    width: 100%; padding: 9px 12px; text-align: left;
+    border-radius: 9px;
+    background: var(--page); border: 1px solid var(--border-soft);
+    color: var(--text);
+  }
+  .ov-ap-item:hover {
+    background: var(--ghost-bg); border-color: var(--accent-border);
+  }
+  .ov-ap-item:active { transform: scale(0.99); }
+  .ov-ap-item.is-muted { opacity: 0.72; }
+  .ov-ap-row1 {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  .ov-ap-name {
+    font-size: 13.5px; font-weight: 600; color: var(--text-title);
+    min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ov-ap-badges { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+  .ov-ap-row2 {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; color: var(--text-faint);
+  }
+  .ov-ap-col-empty {
+    padding: 12px; border-radius: 9px;
+    border: 1px dashed var(--border);
+    text-align: center; font-size: 12.5px; color: var(--text-faint);
+  }
 
   /* ---- 危险动作的确认弹窗（清空历史 / 恢复默认） ---- */
   dialog.modal {
@@ -559,6 +869,15 @@
     body[data-view="settings"] .status { padding: 10px 10px 12px; }
     body[data-view="list"] .status { padding: 6px 10px 6px 14px; gap: 8px; }
     .list-footer { padding: 6px 14px 6px 8px; }
+    .ov-control { padding: 12px 14px; gap: 10px; }
+    .ov-btn { padding: 5px 10px; font-size: 12.5px; }
+    .ov-card-head { padding: 11px 14px 9px; }
+    .ov-card-foot { padding: 9px 14px; }
+    .rem-row { padding: 10px 14px 10px 11px; gap: 6px 10px; }
+    .rem-main { flex-basis: 240px; }
+    .ov-quota-body, .ov-ap-body { padding: 12px 14px; }
+    .ov-quota-grid { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+    .ov-ap-grid { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
   }
 
   /* 窗口收到最矮（560 高）时左栏收紧间距，让 11 个分类尽量一屏放下；
@@ -594,6 +913,16 @@
   <symbol id="i-handoff" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></symbol>
   <symbol id="i-hotkeys" viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></symbol>
   <symbol id="i-data" viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></symbol>
+  <symbol id="i-meeting" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></symbol>
+  <symbol id="i-quota" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></symbol>
+  <symbol id="i-card" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="14" y2="10"/><line x1="6" y1="14" x2="18" y2="14"/></symbol>
   <symbol id="i-min" viewBox="0 0 10 10"><line x1="0" y1="5" x2="10" y2="5"/></symbol>
   <symbol id="i-max" viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9"/></symbol>
   <symbol id="i-restore" viewBox="0 0 10 10"><path d="M2.5 2.5V0.5h7v7h-2"/><rect x="0.5" y="2.5" width="7" height="7"/></symbol>
@@ -661,10 +990,115 @@
   <main class="content">
     <div class="scroll" id="scroll">
 
-      <!-- 概览视图（具体内容由后续波次填入 #overviewRoot） -->
+      <!-- 概览视图：顶部控制条 + 紧急待处理速览 + Codex 剩余额度 + 活跃助手与项目 -->
       <div class="view active" id="viewOverview" data-view="overview">
         <div class="view-inner" id="overviewRoot">
           <h1>概览</h1>
+
+          <!-- A. 顶部控制条 -->
+          <section class="group ov-control" id="ovControl" data-tone="ok" aria-label="运行控制">
+            <div class="ov-status-row">
+              <div class="ov-status-main"><span class="ov-status-dot"></span><span id="ovStatusMain">运行中</span></div>
+              <div class="ov-status-pills" id="ovStatusPills"></div>
+            </div>
+            <div class="ov-toolbar">
+              <button type="button" class="ov-btn btn-ico" id="ovPauseBtn">
+                <svg class="icon" aria-hidden="true"><use id="ovPauseIcon" href="#i-pause"/></svg>
+                <span id="ovPauseLabel">暂停</span>
+              </button>
+
+              <div class="ov-pop-wrap">
+                <button type="button" class="ov-btn btn-ico" id="ovMuteBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="ovMuteMenu">
+                  <svg class="icon" aria-hidden="true"><use href="#i-mute"/></svg>
+                  <span>静音</span>
+                  <svg class="icon chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div class="ov-popover" id="ovMuteMenu" role="menu" aria-label="选择静音时长" hidden>
+                  <button type="button" class="ov-menu-item" role="menuitem" data-mute-mins="30"><span>30 分钟</span></button>
+                  <button type="button" class="ov-menu-item" role="menuitem" data-mute-mins="60"><span>1 小时</span></button>
+                  <button type="button" class="ov-menu-item" role="menuitem" data-mute-mins="180"><span>3 小时</span></button>
+                  <div class="ov-menu-sep" role="separator"></div>
+                  <button type="button" class="ov-menu-item danger-item" role="menuitem" id="ovMuteCancel" data-mute-mins="0"><span>取消静音</span></button>
+                </div>
+              </div>
+
+              <div class="ov-pop-wrap">
+                <button type="button" class="ov-btn btn-ico" id="ovMeetingBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="ovMeetingMenu">
+                  <svg class="icon" aria-hidden="true"><use href="#i-meeting"/></svg>
+                  <span>会议模式</span>
+                  <svg class="icon chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div class="ov-popover" id="ovMeetingMenu" role="menu" aria-label="选择会议模式时长" hidden>
+                  <button type="button" class="ov-menu-item" role="menuitem" data-meeting-mins="30"><span>30 分钟</span></button>
+                  <button type="button" class="ov-menu-item" role="menuitem" data-meeting-mins="60"><span>1 小时</span></button>
+                  <button type="button" class="ov-menu-item" role="menuitem" data-meeting-mins="120"><span>2 小时</span></button>
+                  <div class="ov-menu-sep" role="separator"></div>
+                  <button type="button" class="ov-menu-item danger-item" role="menuitem" id="ovMeetingCancel" data-meeting-mins="0"><span>关闭会议模式</span></button>
+                </div>
+              </div>
+
+              <button type="button" class="ov-btn btn-ico" id="ovTestBtn">
+                <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+                <span>发送测试提醒</span>
+              </button>
+
+              <button type="button" class="ov-btn btn-ico" id="ovLastBtn">
+                <svg class="icon" aria-hidden="true"><use href="#i-card"/></svg>
+                <span>看最后一条</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- B. 紧急待处理速览 -->
+          <section class="group ov-card" aria-label="紧急待处理">
+            <div class="ov-card-head">
+              <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-pending"/></svg><span>紧急待处理</span></h2>
+              <span class="ov-pill warn" id="ovPendingCount" hidden></span>
+              <span class="ov-pill" id="ovPrivacyBadge" hidden><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg><span>防窥已隐藏</span></span>
+            </div>
+            <div class="rem-list" id="ovPendingList">
+              <div class="ov-empty">目前没有待确认或出错的提醒</div>
+            </div>
+            <div class="ov-card-foot">
+              <button type="button" class="ghost mini btn-ico" id="ovViewAllPending">
+                <span>查看全部待处理</span>
+                <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+              </button>
+            </div>
+          </section>
+
+          <!-- C. Codex 剩余额度 -->
+          <section class="group ov-card ov-quota-card" id="ovQuotaCard" aria-label="Codex 剩余额度">
+            <div class="ov-card-head">
+              <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-quota"/></svg><span>Codex 剩余额度</span></h2>
+              <span class="ov-card-meta">目前只支持 Codex</span>
+              <div class="ov-card-actions">
+                <button type="button" class="ghost mini btn-ico" id="ovQuotaSettingsBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-scope"/></svg>
+                  <span>告警设置</span>
+                </button>
+              </div>
+            </div>
+            <div class="ov-quota-body" id="ovQuotaBody" title="点击前往「设置 → 提醒范围」调整配额告警">
+              <div class="ov-quota-empty">正在读取本机 Codex 额度快照…</div>
+            </div>
+          </section>
+
+          <!-- D. 活跃助手与项目 -->
+          <section class="group ov-card" aria-label="活跃助手与项目">
+            <div class="ov-card-head">
+              <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-agents"/></svg><span>活跃助手与项目</span></h2>
+              <div class="ov-card-actions">
+                <button type="button" class="ghost mini btn-ico" id="ovAgentsSettingsBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-general"/></svg>
+                  <span>管理助手与项目</span>
+                </button>
+              </div>
+            </div>
+            <div class="ov-ap-body" id="ovAgentsProjectsBody">
+              <div class="ov-empty">还没有收到过提醒，助手发来提醒后会自动出现在这里</div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -1407,6 +1841,10 @@
 
       </div><!-- /#viewSettings -->
     </div>
+    <!-- 概览与列表共用的底栏操作回执条（有操作反馈或跳回失败时显现，超时自动收起） -->
+    <div class="main-notice" id="mainNotice" role="status" aria-live="polite" hidden>
+      <span class="main-notice-text" id="mainNoticeText"></span>
+    </div>
   </main>
 
   <!-- 设置底栏（仅「设置」视图显示） -->
@@ -2129,19 +2567,47 @@
     el.classList.remove("saved");
   }
 
-  // 底栏的一句回执（「已保存并生效」「已发送一条测试提醒」）：主题色显示一小会儿，
-  // 随后回到默认提示；期间若被别的提示（导出路径、报错）顶掉，就不再动它。
+  // 底栏的一句回执（「已保存并生效」「已发送一条测试提醒」「跳回失败：…」）：
+  // 设置视图写在常驻的 #saveHint，概览与列表视图显示在底栏回执条 #mainNotice；
+  // 正常提示主题色显示一小会儿自动收起，失败提示标红并多停留一会儿。
   let flashTimer = null;
-  function flashStatus(text) {
+  let mainNoticeTimer = null;
+  function hideMainNotice() {
+    clearTimeout(mainNoticeTimer);
+    const box = document.getElementById("mainNotice");
+    if (box) box.hidden = true;
+  }
+  function flashStatus(text, isError) {
+    const msg = String(text || "");
+    const err = Boolean(isError);
     const el = document.getElementById("saveHint");
-    el.textContent = text;
-    el.title = "";
-    el.classList.remove("error");
-    el.classList.add("saved");
+    el.textContent = msg || "更改会自动保存并立即生效";
+    el.title = msg;
+    el.classList.toggle("error", Boolean(msg && err));
+    el.classList.toggle("saved", Boolean(msg && !err));
     clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => {
-      if (el.textContent === text) setSaveHint("");
-    }, 1500);
+    if (msg) {
+      flashTimer = setTimeout(() => {
+        if (el.textContent === msg) setSaveHint("");
+      }, err ? 3600 : 1500);
+    }
+
+    // 非设置视图下 #settingsFooter 隐藏，把回执同步显示在主内容区底部的 #mainNotice。
+    const noticeBox = document.getElementById("mainNotice");
+    const noticeText = document.getElementById("mainNoticeText");
+    if (!noticeBox || !noticeText) return;
+    if (!msg || currentView === "settings") {
+      hideMainNotice();
+      return;
+    }
+    noticeText.textContent = msg;
+    noticeText.title = msg;
+    noticeBox.classList.toggle("error", err);
+    noticeBox.hidden = false;
+    clearTimeout(mainNoticeTimer);
+    mainNoticeTimer = setTimeout(() => {
+      if (noticeText.textContent === msg) noticeBox.hidden = true;
+    }, err ? 4000 : 2200);
   }
 
   // 设置里开了「减弱弹窗与光晕动态效果」时，设置窗口自己的过渡动画也关掉
@@ -2183,6 +2649,7 @@
         loadAgents();
         loadProjects();
         refreshHotkeyStatus();
+        if (lastQuotaData) paintOverviewQuota(lastQuotaData);
       })
       .catch((err) => setSaveHint("读取设置失败：" + err, true));
   }
@@ -3071,6 +3538,12 @@
     if (currentView !== "settings" && !resultList.hidden) {
       clearSearch(false);
     }
+    if (currentView === "settings") {
+      hideMainNotice();
+    }
+    if (typeof closeOverviewPopovers === "function") {
+      closeOverviewPopovers(false);
+    }
     paintListTabs();
     if (!options.keepScroll) {
       document.getElementById("scroll").scrollTop = 0;
@@ -3290,7 +3763,57 @@
     }
   });
 
-  // ---- 运行状态（左下角） ----
+  // ---- 主界面共用：防窥、时间倒计时、提醒行渲染与主界面专用操作 ----
+  // 概览（第 3 波）与列表（第 4 波）共用这一套工具函数与 .rem-* 样式，避免重复实现。
+
+  const PRIVACY_PLACEHOLDER = "已隐藏";
+  let privacyEnabled = false;
+  // 本次运行内的防窥「临时显示」开关（第 4 波列表顶部按钮直接切换）。
+  let privacyTempReveal = false;
+  let lastStatus = null;
+  let lastQuotaData = null;
+  let lastPendingData = null;
+  let lastAgentsProjectsData = null;
+
+  function isPrivacyMasked(overrideTempReveal) {
+    const revealed = overrideTempReveal !== undefined ? Boolean(overrideTempReveal) : privacyTempReveal;
+    return Boolean(privacyEnabled && !revealed);
+  }
+  function setPrivacyTempReveal(reveal) {
+    privacyTempReveal = Boolean(reveal);
+    refreshCurrentView("privacy");
+  }
+  // 提醒行防窥展示口径（与后端 win.rs 的 privacy_display_copy 一致）：
+  // 遮蔽时项目名换「已隐藏」且不把真实目录放进 title，正文清空不展示；原始数据不动。
+  function maskReminderForDisplay(item, masked) {
+    const hide = masked !== undefined ? Boolean(masked) : isPrivacyMasked();
+    if (hide) {
+      return {
+        projectText: PRIVACY_PLACEHOLDER,
+        projectTitle: "防窥模式已隐藏项目名",
+        messageText: "",
+        masked: true
+      };
+    }
+    const proj = String((item && item.project) || "").trim();
+    const cwd = String((item && item.cwd) || "").trim();
+    return {
+      projectText: proj || "本机",
+      projectTitle: cwd || proj || "本机",
+      messageText: String((item && item.message) || "").trim(),
+      masked: false
+    };
+  }
+  function maskProjectNameForDisplay(name, cwd, masked) {
+    const hide = masked !== undefined ? Boolean(masked) : isPrivacyMasked();
+    if (hide) {
+      return { text: PRIVACY_PLACEHOLDER, title: "防窥模式已隐藏项目名", masked: true };
+    }
+    const label = String(name || "").trim() || String(cwd || "").trim() || "未命名项目";
+    return { text: label, title: String(cwd || label), masked: false };
+  }
+
+  // ---- 时间与倒计时（共用，统一由下方 30 秒对表器刷新） ----
 
   function remainingText(secs) {
     if (!secs || secs < 60) return "不到 1 分钟";
@@ -3301,8 +3824,717 @@
     return rest ? hours + " 小时 " + rest + " 分钟" : hours + " 小时";
   }
 
+  function formatQuotaCountdown(resetsAtUnix, nowMs) {
+    const now = nowMs || Date.now();
+    const targetSecs = Number(resetsAtUnix);
+    if (!targetSecs || Number.isNaN(targetSecs)) {
+      return { expired: true, text: "额度窗口重置后等新数据" };
+    }
+    const diffSecs = Math.floor(targetSecs - now / 1000);
+    if (diffSecs <= 0) {
+      return { expired: true, text: "额度窗口重置后等新数据" };
+    }
+    if (diffSecs >= 86400) {
+      const days = Math.floor(diffSecs / 86400);
+      const hours = Math.floor((diffSecs % 86400) / 3600);
+      return {
+        expired: false,
+        text: (hours > 0 ? days + " 天 " + hours + " 小时" : days + " 天") + "后重置"
+      };
+    }
+    return { expired: false, text: remainingText(diffSecs) + "后重置" };
+  }
+
+  function formatClockTime(isoOrUnix) {
+    let dt = null;
+    if (typeof isoOrUnix === "number") {
+      if (!isoOrUnix) return "";
+      dt = new Date(isoOrUnix * 1000);
+    } else if (isoOrUnix) {
+      dt = new Date(isoOrUnix);
+    }
+    if (!dt || Number.isNaN(dt.getTime())) return "";
+    const mm = String(dt.getMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getDate()).padStart(2, "0");
+    const hh = String(dt.getHours()).padStart(2, "0");
+    const mi = String(dt.getMinutes()).padStart(2, "0");
+    return mm + "-" + dd + " " + hh + ":" + mi;
+  }
+
+  function relativeTime(iso) {
+    if (!iso) return "";
+    const then = new Date(iso).getTime();
+    if (Number.isNaN(then)) return "刚刚";
+    const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+    if (seconds < 60) return "刚刚";
+    if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + " 小时前";
+    return Math.floor(seconds / 86400) + " 天前";
+  }
+
+  // ---- 共用提醒行渲染与事件委托（概览速览与第 4 波列表页共用） ----
+
+  // 生成一条 .rem-row 提醒行的 HTML：
+  // opts: { showAck = true, showOpen = true, showMessage = true, masked = isPrivacyMasked(), openKind = "session" }
+  function renderReminderRowHtml(item, opts) {
+    const options = opts || {};
+    const level = Math.min(3, Math.max(1, Number(item.level) || 1));
+    const masked = options.masked !== undefined ? Boolean(options.masked) : isPrivacyMasked();
+    const disp = maskReminderForDisplay(item, masked);
+    const agentName = String(item.agent_name || item.agent || "智能体");
+    const eventLabel = String(item.event_label || "提醒");
+    const titleText = String(item.title || "未命名对话");
+    const dupHtml = item.duplicates > 1 ? '<span class="rem-dup">×' + esc(item.duplicates) + "</span>" : "";
+    const atIso = String(item.occurred_at || "");
+    const timeText = atIso ? relativeTime(atIso) : "";
+    const timeTitle = formatClockTime(atIso) || atIso;
+    const msgHtml = options.showMessage !== false && disp.messageText
+      ? '<div class="rem-msg" title="' + esc(disp.messageText) + '">' + esc(disp.messageText) + "</div>"
+      : "";
+    const openKind = options.openKind === "history" ? "history" : "session";
+    const canOpen = Boolean(item.can_open);
+    let actionsHtml = "";
+    if (options.showOpen !== false || options.showAck !== false) {
+      const btns = [];
+      if (options.showOpen !== false) {
+        btns.push(
+          '<button type="button" class="ghost mini btn-ico" data-rem-action="' +
+          (openKind === "history" ? "open-history" : "open") +
+          '" data-rem-id="' + esc(item.id || "") + '"' +
+          (canOpen ? ' title="跳回这条提醒所在的对话"' : ' disabled title="这条提醒没有可跳回的窗口或目录"') +
+          '><svg class="icon" aria-hidden="true"><use href="#i-handoff"/></svg><span>跳回对话</span></button>'
+        );
+      }
+      if (options.showAck !== false) {
+        btns.push(
+          '<button type="button" class="ghost mini btn-ico" data-rem-action="ack" data-rem-id="' +
+          esc(item.id || "") +
+          '" title="确认这一条（不影响角落小卡片）"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>确认</span></button>'
+        );
+      }
+      actionsHtml = '<div class="rem-actions">' + btns.join("") + "</div>";
+    }
+    return (
+      '<div class="rem-row level-' + level + '" data-rem-id="' + esc(item.id || "") + '">' +
+        '<div class="rem-main">' +
+          '<div class="rem-meta">' +
+            '<span class="rem-agent" title="' + esc(agentName) + '">' + esc(agentName) + "</span>" +
+            '<span class="rem-badge">' + esc(eventLabel) + "</span>" +
+            dupHtml +
+            '<span class="rem-project' + (disp.masked ? " masked" : "") + '" title="' + esc(disp.projectTitle) + '">' + esc(disp.projectText) + "</span>" +
+            '<span class="rem-time" data-at="' + esc(atIso) + '" title="' + esc(timeTitle) + '">' + esc(timeText) + "</span>" +
+          "</div>" +
+          '<div class="rem-title" title="' + esc(titleText) + '">' + esc(titleText) + "</div>" +
+          msgHtml +
+        "</div>" +
+        actionsHtml +
+      "</div>"
+    );
+  }
+
+  // 主界面专用确认 / 跳回调用（绝不触碰右下角角落小卡片；跳回失败走底栏大白话回执）。
+  function callMainAck(id) {
+    return invoke("main_ack", { id })
+      .then((res) => {
+        flashStatus("已确认");
+        refreshStatus();
+        return res;
+      })
+      .catch((err) => {
+        flashStatus("确认失败：" + err, true);
+        return { ok: false, error: String(err) };
+      });
+  }
+  function callMainOpenSession(id) {
+    return invoke("main_open_session", { id })
+      .then((res) => {
+        if (res && res.ok) {
+          flashStatus("已切回对话");
+          refreshStatus();
+        } else {
+          flashStatus((res && res.error) || "没能跳回这个对话，可能窗口已关闭或目录打不开", true);
+        }
+        return res || { ok: false };
+      })
+      .catch((err) => {
+        flashStatus("跳回对话失败：" + err, true);
+        return { ok: false, error: String(err) };
+      });
+  }
+  function callMainOpenHistory(id) {
+    return invoke("main_open_history_entry", { id })
+      .then((res) => {
+        if (res && res.ok) {
+          flashStatus("已切回对话");
+        } else {
+          flashStatus((res && res.error) || "历史里没找到这条记录，或它的落点打不开", true);
+        }
+        return res || { ok: false };
+      })
+      .catch((err) => {
+        flashStatus("跳回对话失败：" + err, true);
+        return { ok: false, error: String(err) };
+      });
+  }
+
+  // 动态提醒列表外层统一事件委托（避免动态行逐个挂监听或固定编号）。
+  function bindReminderListActions(container, handlers) {
+    const cb = handlers || {};
+    container.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-rem-action]");
+      if (!btn || btn.disabled) return;
+      const action = btn.dataset.remAction;
+      const id = btn.dataset.remId || "";
+      btn.disabled = true;
+      const finish = () => {
+        if (btn.isConnected) btn.disabled = false;
+      };
+      if (action === "ack") {
+        callMainAck(id)
+          .then((res) => { if (cb.onAfterAck) cb.onAfterAck(id, res); })
+          .then(finish, finish);
+      } else if (action === "open") {
+        callMainOpenSession(id)
+          .then((res) => { if (cb.onAfterOpen) cb.onAfterOpen(id, res); })
+          .then(finish, finish);
+      } else if (action === "open-history") {
+        callMainOpenHistory(id)
+          .then((res) => { if (cb.onAfterOpenHistory) cb.onAfterOpenHistory(id, res); })
+          .then(finish, finish);
+      } else {
+        finish();
+      }
+    });
+  }
+
+  // 跨视图定位约定：从概览点击某个助手或项目项时写入此目标并切到「列表 → 按助手与项目」，
+  // 第 4 波渲染完后读取、滚到对应分组高亮并清空。
+  window.agentbellListFocus = null;
+
+  // ---- 概览视图逻辑 ----
+
+  const OV_PENDING_LIMIT = 5;
+  const OV_PROJECT_LIMIT = 8;
+  let pendingReqSeq = 0;
+  let quotaReqSeq = 0;
+  let apReqSeq = 0;
+  // 窗口不可见期间攒下的刷新原因，恢复可见时按需补刷。
+  const dirtyReasons = new Set();
+
+  // A. 顶部控制条渲染（复用 settings_status 的同一份数据，没生效的状态不显示）。
+  function paintOverviewControl(status) {
+    const box = document.getElementById("ovControl");
+    const mainEl = document.getElementById("ovStatusMain");
+    const pillsEl = document.getElementById("ovStatusPills");
+    const pauseBtn = document.getElementById("ovPauseBtn");
+    const pauseIcon = document.getElementById("ovPauseIcon");
+    const pauseLabel = document.getElementById("ovPauseLabel");
+    const muteBtn = document.getElementById("ovMuteBtn");
+    const muteCancel = document.getElementById("ovMuteCancel");
+    const meetingBtn = document.getElementById("ovMeetingBtn");
+    const meetingCancel = document.getElementById("ovMeetingCancel");
+
+    const st = status || {
+      paused: false,
+      muted: false,
+      mute_remaining_secs: null,
+      meeting: false,
+      meeting_remaining_secs: null,
+      dnd: false,
+      dnd_remaining_secs: null,
+      quiet: false,
+      quiet_remaining_secs: null,
+      pending: 0
+    };
+    const paused = Boolean(st.paused);
+    const muted = Boolean(st.muted);
+    const meeting = Boolean(st.meeting);
+    const dnd = Boolean(st.dnd);
+    const quiet = Boolean(st.quiet);
+
+    box.dataset.tone = paused ? "paused" : meeting ? "meeting" : "ok";
+    mainEl.textContent = paused ? "已暂停" : "运行中";
+
+    const pills = [];
+    if (muted) {
+      const rem = st.mute_remaining_secs ? " · 还剩 " + remainingText(st.mute_remaining_secs) : "";
+      pills.push({ cls: "warn", icon: "#i-mute", text: "静音" + rem });
+    }
+    if (meeting) {
+      const rem = st.meeting_remaining_secs ? " · 还剩 " + remainingText(st.meeting_remaining_secs) : "";
+      pills.push({ cls: "warn", icon: "#i-meeting", text: "会议模式" + rem });
+    }
+    if (dnd) {
+      const rem = st.dnd_remaining_secs ? " · 还剩 " + remainingText(st.dnd_remaining_secs) : "";
+      pills.push({ cls: "info", icon: "#i-dnd", text: "定时免打扰生效中" + rem });
+    }
+    if (quiet) {
+      const rem = st.quiet_remaining_secs ? " · 还剩 " + remainingText(st.quiet_remaining_secs) : "";
+      pills.push({ cls: "info", icon: "#i-voice", text: "夜间轻声生效中" + rem });
+    }
+    pillsEl.innerHTML = pills
+      .map((p) =>
+        '<span class="ov-pill ' + p.cls + '" title="' + esc(p.text) + '">' +
+        '<svg class="icon" aria-hidden="true"><use href="' + p.icon + '"/></svg>' +
+        "<span>" + esc(p.text) + "</span></span>"
+      )
+      .join("");
+
+    pauseLabel.textContent = paused ? "恢复" : "暂停";
+    pauseIcon.setAttribute("href", paused ? "#i-play" : "#i-pause");
+    pauseBtn.classList.toggle("is-active", paused);
+    pauseBtn.title = paused ? "恢复提醒出声" : "暂停提醒（不限时，卡片照常弹出）";
+
+    muteBtn.classList.toggle("is-active", muted);
+    muteBtn.title = muted ? "静音中，点开可调整时长或取消静音" : "临时静音一段时长";
+    muteCancel.disabled = !muted;
+
+    meetingBtn.classList.toggle("is-active", meeting);
+    meetingBtn.title = meeting ? "会议模式中，点开可调整时长或关闭" : "开启会议模式（只记不响）";
+    meetingCancel.disabled = !meeting;
+  }
+
+  // 轻巧浮层控制（静音 / 会议模式）：防右溢出、点外面关、Esc 关并还焦点。
+  const POPOVER_PAIRS = [
+    { btnId: "ovMuteBtn", menuId: "ovMuteMenu" },
+    { btnId: "ovMeetingBtn", menuId: "ovMeetingMenu" }
+  ];
+  let activePopoverBtn = null;
+
+  function closeOverviewPopovers(restoreFocus) {
+    const prevBtn = activePopoverBtn;
+    activePopoverBtn = null;
+    for (const pair of POPOVER_PAIRS) {
+      const menu = document.getElementById(pair.menuId);
+      const btn = document.getElementById(pair.btnId);
+      if (menu) {
+        menu.hidden = true;
+        menu.classList.remove("align-right");
+      }
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    }
+    if (restoreFocus && prevBtn && prevBtn.isConnected) {
+      prevBtn.focus();
+    }
+  }
+
+  function toggleOverviewPopover(btnId, menuId) {
+    const btn = document.getElementById(btnId);
+    const menu = document.getElementById(menuId);
+    if (!btn || !menu) return;
+    const willOpen = menu.hidden;
+    closeOverviewPopovers(false);
+    if (!willOpen) return;
+    menu.hidden = false;
+    menu.classList.remove("align-right");
+    const rect = menu.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 12) {
+      menu.classList.add("align-right");
+    }
+    btn.setAttribute("aria-expanded", "true");
+    activePopoverBtn = btn;
+  }
+
+  document.getElementById("ovMuteBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleOverviewPopover("ovMuteBtn", "ovMuteMenu");
+  });
+  document.getElementById("ovMeetingBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleOverviewPopover("ovMeetingBtn", "ovMeetingMenu");
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!activePopoverBtn) return;
+    if (e.target.closest(".ov-pop-wrap")) return;
+    closeOverviewPopovers(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing && activePopoverBtn) {
+      e.preventDefault();
+      closeOverviewPopovers(true);
+    }
+  });
+
+  document.getElementById("ovPauseBtn").addEventListener("click", () => {
+    invoke("settings_toggle_pause")
+      .then((status) => {
+        paintStatus(status);
+        flashStatus(status && status.paused ? "已暂停提醒" : "已恢复提醒");
+      })
+      .catch((err) => flashStatus("切换暂停失败：" + err, true));
+  });
+  document.getElementById("ovMuteMenu").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-mute-mins]");
+    if (!btn || btn.disabled) return;
+    const mins = Number(btn.dataset.muteMins);
+    closeOverviewPopovers(false);
+    invoke("main_mute", { minutes: mins })
+      .then((res) => {
+        refreshStatus();
+        if (mins === 0) {
+          flashStatus("已取消静音");
+        } else {
+          const rem = res && res.mute_remaining_secs ? remainingText(res.mute_remaining_secs) : (mins + " 分钟");
+          flashStatus("已开启静音（" + rem + "）");
+        }
+      })
+      .catch((err) => flashStatus("设置静音失败：" + err, true));
+  });
+  document.getElementById("ovMeetingMenu").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-meeting-mins]");
+    if (!btn || btn.disabled) return;
+    const mins = Number(btn.dataset.meetingMins);
+    closeOverviewPopovers(false);
+    invoke("main_set_meeting", { minutes: mins })
+      .then((res) => {
+        refreshStatus();
+        if (mins === 0) {
+          flashStatus("已关闭会议模式");
+        } else {
+          const rem = res && res.meeting_remaining_secs ? remainingText(res.meeting_remaining_secs) : (mins + " 分钟");
+          flashStatus("已开启会议模式（" + rem + "）");
+        }
+      })
+      .catch((err) => flashStatus("设置会议模式失败：" + err, true));
+  });
+  document.getElementById("ovTestBtn").addEventListener("click", () => {
+    invoke("send_test")
+      .then(() => flashStatus("已发送一条测试提醒"))
+      .catch((err) => flashStatus("发送测试提醒失败：" + err, true));
+  });
+  document.getElementById("ovLastBtn").addEventListener("click", () => {
+    invoke("main_show_last")
+      .then((res) => {
+        if (res && res.shown === false) {
+          flashStatus("还没有收到过提醒，暂无最后一条可看");
+        } else {
+          flashStatus("已在屏幕角落显示最后一条提醒");
+        }
+      })
+      .catch((err) => flashStatus("显示最后一条失败：" + err, true));
+  });
+
+  // B. 紧急待处理速览：取最新 5 条待确认或出错的提醒（pending_items 旧→新，需倒序取最新）。
+  function paintOverviewPending(data) {
+    lastPendingData = data || { items: [], privacy: privacyEnabled };
+    if (data && typeof data.privacy === "boolean") {
+      privacyEnabled = data.privacy;
+    }
+    const rawItems = Array.isArray(lastPendingData.items) ? lastPendingData.items : [];
+    const urgent = rawItems
+      .filter((item) => Number(item.level) >= 2)
+      .slice()
+      .reverse();
+    const shown = urgent.slice(0, OV_PENDING_LIMIT);
+    const masked = isPrivacyMasked();
+
+    const countEl = document.getElementById("ovPendingCount");
+    countEl.hidden = urgent.length === 0;
+    countEl.textContent = urgent.length > OV_PENDING_LIMIT
+      ? "共 " + urgent.length + " 条 · 最新 " + OV_PENDING_LIMIT + " 条"
+      : urgent.length + " 条";
+
+    document.getElementById("ovPrivacyBadge").hidden = !masked;
+
+    const listEl = document.getElementById("ovPendingList");
+    if (shown.length === 0) {
+      listEl.innerHTML = '<div class="ov-empty">目前没有待确认或出错的提醒</div>';
+      return;
+    }
+    listEl.innerHTML = shown
+      .map((item) => renderReminderRowHtml(item, { showAck: true, showOpen: true, showMessage: true, masked }))
+      .join("");
+  }
+
+  function refreshOverviewPending() {
+    if (!inTauri) {
+      paintOverviewPending({ items: [], privacy: false });
+      return;
+    }
+    const seq = ++pendingReqSeq;
+    invoke("main_pending")
+      .then((data) => {
+        if (seq !== pendingReqSeq) return;
+        paintOverviewPending(data);
+      })
+      .catch(() => {});
+  }
+
+  bindReminderListActions(document.getElementById("ovPendingList"), {
+    onAfterAck: () => {
+      refreshOverviewPending();
+      refreshOverviewAgentsProjects();
+    },
+    onAfterOpen: (_id, res) => {
+      if (res && res.ok) {
+        refreshOverviewPending();
+        refreshOverviewAgentsProjects();
+      }
+    }
+  });
+
+  document.getElementById("ovViewAllPending").addEventListener("click", () => {
+    showView("list", "pending");
+  });
+
+  // C. Codex 剩余额度卡：5 小时窗与每周窗百分比进度条、重置倒计时、告警状态；
+  // 不支持、无快照或窗口已过重置时刻时如实说明，绝不显示假的 0%。
+  function quotaWindowAlertTag(win, expired) {
+    if (expired) return { cls: "", text: "等待新数据" };
+    if (win.alerted_tier2) return { cls: "danger", text: "已触发严重告警" };
+    if (win.alerted_tier1) return { cls: "warn", text: "已触发低额告警" };
+    if (settings && !settings.usage_alert) return { cls: "", text: "未开启告警" };
+    if (settings && settings.usage_scope === "weekly" && win.label === "5h") {
+      return { cls: "", text: "未盯此窗" };
+    }
+    if (settings && settings.usage_scope === "five_hour" && win.label === "7d") {
+      return { cls: "", text: "未盯此窗" };
+    }
+    return { cls: "accent", text: "正常" };
+  }
+
+  function paintOverviewQuota(data) {
+    lastQuotaData = data;
+    const body = document.getElementById("ovQuotaBody");
+    const windows = data && data.available && Array.isArray(data.windows) ? data.windows : [];
+    if (!data || !data.available || windows.length === 0) {
+      const note = (data && data.note) || "目前只支持 Codex，暂未读取到本机额度快照";
+      const extra = data && data.supported
+        ? "目前只支持 Codex；额度窗口重置后等新数据。"
+        : "目前只支持 Codex；安装并使用 Codex 后会自动展示剩余额度。";
+      body.innerHTML =
+        '<div class="ov-quota-empty">' +
+          "<div>" + esc(note) + "</div>" +
+          '<div class="ov-quota-note"><span>' + esc(extra) + "</span></div>" +
+        "</div>";
+      return;
+    }
+
+    const tier1 = settings && settings.usage_tier1 ? Number(settings.usage_tier1) : 20;
+    const tier2 = settings && settings.usage_tier2 ? Number(settings.usage_tier2) : 10;
+    const nowMs = Date.now();
+    const cards = windows.map((w) => {
+      const cd = formatQuotaCountdown(w.resets_at, nowMs);
+      const rem = Math.max(0, Math.min(100, Math.round(Number(w.remaining_percent) || 0)));
+      const clock = formatClockTime(Number(w.resets_at));
+      const tag = quotaWindowAlertTag(w, cd.expired);
+      let tone = "";
+      if (cd.expired) {
+        tone = " tone-reset";
+      } else if (w.alerted_tier2 || rem < tier2) {
+        tone = " tone-danger";
+      } else if (w.alerted_tier1 || rem < tier1) {
+        tone = " tone-warn";
+      }
+      const pctText = cd.expired ? "待更新" : "剩 " + rem + "%";
+      const fillWidth = cd.expired ? 100 : rem;
+      const cdText = cd.expired
+        ? cd.text
+        : (clock ? cd.text + "（" + clock + "）" : cd.text);
+      return (
+        '<div class="ov-quota-win' + tone + '">' +
+          '<div class="ov-quota-top">' +
+            '<span class="ov-quota-name">' + esc(w.display || w.label || "额度窗口") + "</span>" +
+            '<span class="ov-pill ' + tag.cls + '">' + esc(tag.text) + "</span>" +
+            '<span class="ov-quota-pct">' + esc(pctText) + "</span>" +
+          "</div>" +
+          '<div class="ov-bar-track"><div class="ov-bar-fill" style="width:' + fillWidth + '%"></div></div>' +
+          '<div class="ov-quota-bottom">' +
+            '<span class="ov-quota-cd" data-resets-at="' + esc(w.resets_at || 0) + '" data-resets-clock="' + esc(clock) + '" data-was-expired="' + (cd.expired ? "1" : "0") + '" title="' + esc(cdText) + '">' + esc(cdText) + "</span>" +
+          "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    const observedIso = String(data.observed_at || "");
+    const observedHtml = observedIso
+      ? '<div class="ov-quota-note"><span>快照更新于 <span data-at="' + esc(observedIso) + '" title="' + esc(formatClockTime(observedIso) || observedIso) + '">' + esc(relativeTime(observedIso)) + "</span></span></div>"
+      : "";
+    body.innerHTML = '<div class="ov-quota-grid">' + cards + "</div>" + observedHtml;
+  }
+
+  function refreshOverviewQuota() {
+    if (!inTauri) {
+      paintOverviewQuota({
+        supported: false,
+        available: false,
+        note: "当前为预览模式，桌面程序运行后自动读取本机 Codex 额度",
+        windows: []
+      });
+      return;
+    }
+    const seq = ++quotaReqSeq;
+    invoke("main_quota")
+      .then((data) => {
+        if (seq !== quotaReqSeq) return;
+        paintOverviewQuota(data);
+      })
+      .catch(() => {});
+  }
+
+  function openQuotaSettings() {
+    showView("settings", null, { keepScroll: false });
+    showPage("scope");
+  }
+  document.getElementById("ovQuotaSettingsBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    openQuotaSettings();
+  });
+  document.getElementById("ovQuotaBody").addEventListener("click", openQuotaSettings);
+
+  // D. 活跃助手与项目：展示最近发过提醒的助手与项目、待处理条数、屏蔽状态、最近时间；
+  // 点击任意项切到「列表 → 按助手与项目」并传定位目标。
+  function sortByActivity(list) {
+    return list.slice().sort((a, b) => {
+      const pa = Number(a.pending) || 0;
+      const pb = Number(b.pending) || 0;
+      if (pb !== pa) return pb - pa;
+      const ta = a.last_at ? new Date(a.last_at).getTime() : 0;
+      const tb = b.last_at ? new Date(b.last_at).getTime() : 0;
+      return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+    });
+  }
+
+  function renderApItemHtml(kind, entry, masked) {
+    const isProject = kind === "project";
+    const key = isProject ? String(entry.cwd || "") : String(entry.id || "");
+    const disp = isProject
+      ? maskProjectNameForDisplay(entry.name, entry.cwd, masked)
+      : { text: String(entry.name || entry.id || "未知助手"), title: String(entry.name || entry.id || "") };
+    const pending = Number(entry.pending) || 0;
+    const muted = Boolean(entry.muted);
+    const lastAt = String(entry.last_at || "");
+    const lastText = lastAt ? "最近 " + relativeTime(lastAt) : "暂无提醒记录";
+    const lastTitle = lastAt ? (formatClockTime(lastAt) || lastAt) : "";
+    const badges = [];
+    if (pending > 0) {
+      badges.push('<span class="ov-pill warn">待处理 ' + esc(pending) + "</span>");
+    }
+    if (muted) {
+      badges.push('<span class="ov-pill">已屏蔽</span>');
+    }
+    const timeSpan = lastAt
+      ? '<span data-at="' + esc(lastAt) + '" data-at-prefix="最近 " title="' + esc(lastTitle) + '">' + esc(lastText) + "</span>"
+      : "<span>暂无提醒记录</span>";
+    return (
+      '<button type="button" class="ov-ap-item' + (muted ? " is-muted" : "") + '" data-ap-kind="' + esc(kind) + '" data-ap-key="' + esc(key) + '" title="' + esc(disp.title) + '">' +
+        '<span class="ov-ap-row1">' +
+          '<span class="ov-ap-name">' + esc(disp.text) + "</span>" +
+          '<span class="ov-ap-badges">' + badges.join("") + "</span>" +
+        "</span>" +
+        '<span class="ov-ap-row2">' +
+          timeSpan +
+          '<svg class="icon" style="width:13px;height:13px;opacity:0.55" aria-hidden="true"><use href="#i-arrow-right"/></svg>' +
+        "</span>" +
+      "</button>"
+    );
+  }
+
+  function paintOverviewAgentsProjects(data) {
+    lastAgentsProjectsData = data || { agents: [], projects: [] };
+    const body = document.getElementById("ovAgentsProjectsBody");
+    const agents = sortByActivity(Array.isArray(lastAgentsProjectsData.agents) ? lastAgentsProjectsData.agents : []);
+    const projects = sortByActivity(Array.isArray(lastAgentsProjectsData.projects) ? lastAgentsProjectsData.projects : []);
+    if (agents.length === 0 && projects.length === 0) {
+      body.innerHTML = '<div class="ov-empty">还没有收到过提醒，助手发来提醒后会自动出现在这里</div>';
+      return;
+    }
+    const masked = isPrivacyMasked();
+    const agentsHtml = agents.length > 0
+      ? '<div class="ov-ap-list">' + agents.map((a) => renderApItemHtml("agent", a, masked)).join("") + "</div>"
+      : '<div class="ov-ap-col-empty">暂无助手记录</div>';
+    const shownProjects = projects.slice(0, OV_PROJECT_LIMIT);
+    const moreProjectsHtml = projects.length > OV_PROJECT_LIMIT
+      ? '<button type="button" class="ghost mini btn-ico" data-ap-more="1"><span>查看全部 ' + esc(projects.length) + ' 个项目</span><svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>'
+      : "";
+    const projectsHtml = shownProjects.length > 0
+      ? '<div class="ov-ap-list">' + shownProjects.map((p) => renderApItemHtml("project", p, masked)).join("") + "</div>" + moreProjectsHtml
+      : '<div class="ov-ap-col-empty">暂无项目记录</div>';
+    body.innerHTML =
+      '<div class="ov-ap-grid">' +
+        '<div class="ov-ap-col"><div class="ov-ap-col-head"><span>助手</span><span>' + esc(agents.length) + " 个</span></div>" + agentsHtml + "</div>" +
+        '<div class="ov-ap-col"><div class="ov-ap-col-head"><span>项目</span><span>' + esc(projects.length) + " 个</span></div>" + projectsHtml + "</div>" +
+      "</div>";
+  }
+
+  function refreshOverviewAgentsProjects() {
+    if (!inTauri) {
+      paintOverviewAgentsProjects({ agents: [], projects: [] });
+      return;
+    }
+    const seq = ++apReqSeq;
+    invoke("main_agents_projects")
+      .then((data) => {
+        if (seq !== apReqSeq) return;
+        paintOverviewAgentsProjects(data);
+      })
+      .catch(() => {});
+  }
+
+  document.getElementById("ovAgentsProjectsBody").addEventListener("click", (e) => {
+    const moreBtn = e.target.closest("button[data-ap-more]");
+    if (moreBtn) {
+      window.agentbellListFocus = null;
+      showView("list", "agents");
+      return;
+    }
+    const itemBtn = e.target.closest("button[data-ap-kind]");
+    if (!itemBtn) return;
+    window.agentbellListFocus = {
+      tab: "agents",
+      kind: itemBtn.dataset.apKind,
+      key: itemBtn.dataset.apKey || ""
+    };
+    showView("list", "agents", { reason: "focus" });
+  });
+
+  document.getElementById("ovAgentsSettingsBtn").addEventListener("click", () => {
+    showView("settings", null, { keepScroll: false });
+    showPage("agents");
+  });
+
+  // E. 概览刷新钩子：按 reason 刷新对应卡片；窗口不可见时只记脏，恢复可见再补刷。
+  function refreshOverviewForReason(reason) {
+    const why = reason || "view";
+    if (why === "mute") {
+      if (lastStatus) paintOverviewControl(lastStatus);
+      return;
+    }
+    if (why === "reminder" || why === "ack") {
+      refreshOverviewPending();
+      refreshOverviewAgentsProjects();
+      return;
+    }
+    if (why === "history") {
+      refreshOverviewAgentsProjects();
+      return;
+    }
+    if (why === "privacy") {
+      refreshOverviewPending();
+      refreshOverviewAgentsProjects();
+      if (lastQuotaData) paintOverviewQuota(lastQuotaData);
+      return;
+    }
+    // init / view / goto / refresh 等全量刷新
+    if (lastStatus) paintOverviewControl(lastStatus);
+    refreshOverviewPending();
+    refreshOverviewQuota();
+    refreshOverviewAgentsProjects();
+  }
+
+  window.agentbellViewHooks.onOverview = function (reason) {
+    if (document.visibilityState !== "visible" && reason !== "init") {
+      dirtyReasons.add(reason || "refresh");
+      return;
+    }
+    refreshOverviewForReason(reason);
+  };
+
+  // ---- 运行状态（左下角，与概览顶部控制条共用 settings_status 数据） ----
+
   function paintStatus(status) {
     if (!status) return;
+    lastStatus = status;
     const parts = [];
     let tone = "ok";
     let main = "运行中";
@@ -3328,8 +4560,14 @@
     const muteBtn = document.getElementById("statusMute");
     muteBtn.textContent = status.muted ? "取消" : "静音";
     muteBtn.title = status.muted ? "取消静音" : "按「快捷静音默认时长」静音";
+
+    paintOverviewControl(status);
   }
   function refreshStatus() {
+    if (!inTauri) {
+      paintOverviewControl(lastStatus);
+      return;
+    }
     invoke("settings_status").then(paintStatus).catch(() => {});
   }
   // 暂停与静音由后台返回切换后的状态，当场重画；「待处理」直接切到「列表 → 待处理」页签。
@@ -3342,29 +4580,77 @@
   document.getElementById("statusList").addEventListener("click", () => {
     showView("list", "pending");
   });
-  // 静音与会议模式会到点、托盘与快捷键也会改状态：窗口看得见时每 3 秒对一次表。
-  setInterval(() => {
-    if (document.visibilityState === "visible") refreshStatus();
-  }, 3000);
+
+  // 唯一统一的 30 秒倒计时对表器：更新所有相对时间与额度重置倒计时、
+  // 同步运行状态里的定时免打扰 / 夜间轻声 / 静音 / 会议剩余分钟。窗口不可见时不运行。
+  function tickLiveTimes() {
+    if (document.visibilityState !== "visible") return;
+    for (const el of document.querySelectorAll("[data-at]")) {
+      const iso = el.dataset.at;
+      if (!iso) continue;
+      const prefix = el.dataset.atPrefix || "";
+      el.textContent = prefix + relativeTime(iso);
+    }
+    let crossedReset = false;
+    const nowMs = Date.now();
+    for (const el of document.querySelectorAll("[data-resets-at]")) {
+      const ts = Number(el.dataset.resetsAt);
+      if (!ts) continue;
+      const cd = formatQuotaCountdown(ts, nowMs);
+      if (cd.expired && el.dataset.wasExpired !== "1") {
+        crossedReset = true;
+      }
+      const clock = el.dataset.resetsClock || "";
+      const text = cd.expired ? cd.text : (clock ? cd.text + "（" + clock + "）" : cd.text);
+      el.textContent = text;
+      el.title = text;
+    }
+    if (crossedReset && currentView === "overview") {
+      refreshOverviewQuota();
+    }
+    refreshStatus();
+  }
+  setInterval(tickLiveTimes, 30000);
+
+  // 窗口从隐藏/最小化恢复可见时补刷攒下的脏状态，并对一次倒计时表。
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    tickLiveTimes();
+    if (dirtyReasons.size === 0) return;
+    const reasons = Array.from(dirtyReasons);
+    dirtyReasons.clear();
+    if (reasons.some((r) => r === "init" || r === "view" || r === "goto" || r === "refresh")) {
+      refreshCurrentView("refresh");
+    } else {
+      for (const r of reasons) refreshCurrentView(r);
+    }
+  });
 
   // ---- 后台推送刷新钩子 ----
 
   // 后台通过 window.eval 推送 window.agentbellMainRefresh(reason)：
   // reason 为 goto / view / tab 时按 get_settings_ui 切到目标视图与页签；
-  // 其余原因（reminder / ack / mute / history / privacy）刷新运行状态与当前可见视图。
+  // 其余原因（reminder / ack / mute / history / privacy）窗口可见时立即刷新，
+  // 不可见时记脏、恢复可见时再补刷。
   window.agentbellMainRefresh = function (reason) {
-    refreshStatus();
-    if (reason === "goto" || reason === "view" || reason === "tab") {
+    const why = reason || "refresh";
+    if (why === "goto" || why === "view" || why === "tab") {
+      refreshStatus();
       invoke("get_settings_ui")
         .then((ui) => {
           if (!ui) return;
           if (ui.page) showPage(ui.page, true, false);
-          showView(ui.view, ui.tab, { remember: false, reason: reason || "goto" });
+          showView(ui.view, ui.tab, { remember: false, reason: why });
         })
         .catch(() => {});
       return;
     }
-    refreshCurrentView(reason || "refresh");
+    if (document.visibilityState !== "visible") {
+      dirtyReasons.add(why);
+      return;
+    }
+    refreshStatus();
+    refreshCurrentView(why);
   };
 
   // ---- 启动 ----
@@ -3403,9 +4689,12 @@
 
   const hashTarget = parseHashTarget();
   showPage((hashTarget && hashTarget.page) || PAGES[0][0], true, false);
+  // 桌面端无 hash 时先落占位视图不提前拉盘，等 get_settings_ui 返回真实落点后统一初始化拉一次。
   showView((hashTarget && hashTarget.view) || VIEWS[0], hashTarget && hashTarget.tab, {
     remember: false,
-    keepScroll: true
+    keepScroll: true,
+    refresh: !inTauri || Boolean(hashTarget),
+    reason: "init"
   });
   window.addEventListener("hashchange", () => {
     const next = parseHashTarget();
@@ -3414,7 +4703,11 @@
   if (inTauri) {
     invoke("get_settings_ui")
       .then((ui) => {
-        if (!ui || hashTarget) return;
+        if (hashTarget) return;
+        if (!ui) {
+          refreshCurrentView("init");
+          return;
+        }
         if (ui.page) showPage(ui.page, true, false);
         showView(ui.view || VIEWS[0], ui.tab || LIST_TABS[0], {
           remember: false,
@@ -3422,9 +4715,14 @@
           reason: "init"
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!hashTarget) refreshCurrentView("init");
+      });
     refreshStatus();
     load();
+  } else {
+    paintOverviewControl(null);
   }
 </script>
 </body>
+</html>

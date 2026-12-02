@@ -2401,6 +2401,97 @@ mod tests {
         }
     }
 
+    #[test]
+    fn settings_page_overview_popovers_match_product_tiers() {
+        let (markup, _) = settings_markup_and_script();
+        assert_eq!(
+            quoted_after(markup, "data-mute-mins=\""),
+            vec!["30", "60", "180", "0"],
+            "静音浮层档位应为 30 分钟 / 1 小时 / 3 小时 / 取消静音"
+        );
+        assert_eq!(
+            quoted_after(markup, "data-meeting-mins=\""),
+            vec!["30", "60", "120", "0"],
+            "会议模式浮层档位应为 30 分钟 / 1 小时 / 2 小时 / 关闭（产品决定 9）"
+        );
+    }
+
+    #[test]
+    fn settings_page_overview_uses_main_commands_and_shared_helpers() {
+        let (_, script) = settings_markup_and_script();
+        for expected in [
+            "window.agentbellViewHooks.onOverview =",
+            "window.agentbellListFocus",
+            "invoke(\"main_pending\")",
+            "invoke(\"main_quota\")",
+            "invoke(\"main_agents_projects\")",
+            "invoke(\"main_ack\"",
+            "invoke(\"main_open_session\"",
+            "invoke(\"main_show_last\")",
+            "invoke(\"main_mute\"",
+            "invoke(\"main_set_meeting\"",
+            "function renderReminderRowHtml(",
+            "function bindReminderListActions(",
+            "function maskReminderForDisplay(",
+            "function formatQuotaCountdown(",
+            "function tickLiveTimes(",
+            "visibilitychange",
+        ] {
+            assert!(
+                script.contains(expected),
+                "概览视图脚本缺少必要接口或共用函数：{expected}"
+            );
+        }
+        // 主界面绝不能去调角落小卡片专用命令（产品决定 3 / 拆联动）。
+        for forbidden in [
+            "invoke(\"ack\"",
+            "invoke(\"ack_one\"",
+            "invoke(\"open_session\"",
+            "invoke(\"dismiss\"",
+        ] {
+            assert!(
+                !script.contains(forbidden),
+                "主界面不应调用角落卡片命令：{forbidden}"
+            );
+        }
+        assert_eq!(
+            script.matches("setInterval(").count(),
+            1,
+            "页面应只保留唯一一个统一对表定时器，禁止各卡片各自轮询"
+        );
+        assert!(
+            script.contains("setInterval(tickLiveTimes, 30000)"),
+            "倒计时统一对表周期应为 30 秒"
+        );
+    }
+
+    #[test]
+    fn settings_page_overview_sections_and_honest_quota_copy() {
+        let (markup, script) = settings_markup_and_script();
+        for id in [
+            "ovControl",
+            "ovPendingList",
+            "ovQuotaBody",
+            "ovAgentsProjectsBody",
+            "mainNotice",
+        ] {
+            let marker = format!("id=\"{id}\"");
+            assert_eq!(
+                markup.matches(&marker).count(),
+                1,
+                "概览必备区块 #{id} 应恰好出现一次"
+            );
+        }
+        assert!(
+            markup.contains("目前只支持 Codex") && script.contains("目前只支持 Codex"),
+            "Codex 额度卡应如实写明目前只支持 Codex"
+        );
+        assert!(
+            script.contains("额度窗口重置后等新数据"),
+            "Codex 额度卡在窗口过期或无新数据时应如实写明等待新数据"
+        );
+    }
+
     // ---------------- 主界面落点记忆（三区工作台） ----------------
 
     /// 主界面落点记忆：无效的视图/页签/分类页保存时各自回落到默认

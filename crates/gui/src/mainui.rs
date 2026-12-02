@@ -532,10 +532,12 @@ pub fn main_open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: Strin
 }
 
 /// main_show_last 的实质逻辑：保留角落行为——与托盘「显示最后一条」完全
-/// 一致，在右下角弹完整卡片（产品决定 3：这条不收进主界面）。
+/// 一致，在右下角弹完整卡片（产品决定 3：这条不收进主界面）。额外返回
+/// `shown` 表示当前是否确实有最后一条提醒可展示，便于主界面给出诚实回执。
 pub fn main_show_last_inner(state: &AppState) -> Value {
+    let shown = state.last.lock().unwrap().is_some();
     state.show_last();
-    json!({ "ok": true })
+    json!({ "ok": true, "shown": shown })
 }
 
 /// 主界面「看最后一条」。
@@ -1236,5 +1238,26 @@ mod tests {
         // 防窥档在清单接口里给，历史接口照常全量数据。
         let all = main_history_inner(&st, None, None, None, None, Some(0), Some(10)).await;
         assert_eq!(all["total"], 2);
+    }
+
+    /// 主界面「看最后一条」：还没有收到过任何提醒时如实返回 shown=false，
+    /// 收到提醒后再点返回 shown=true，方便前端给用户大白话回执。
+    #[test]
+    fn main_show_last_reports_whether_last_exists() {
+        let st = state();
+        let empty = main_show_last_inner(&st);
+        assert_eq!(empty["ok"], true);
+        assert_eq!(empty["shown"], false, "还没收到过提醒时 shown 应为 false");
+
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-last", "title_hint": "最后一条验收"
+            }),
+            EventOrigin::Live,
+        );
+        let after = main_show_last_inner(&st);
+        assert_eq!(after["ok"], true);
+        assert_eq!(after["shown"], true, "有最后一条提醒时 shown 应为 true");
     }
 }

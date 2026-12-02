@@ -209,6 +209,10 @@
   .dim { opacity: 0.45; }
   #posLabel { color: var(--text-dim); }
   #saveHint.error, .hk-bad { color: var(--danger); font-weight: 600; }
+  /* 底栏的「已保存并生效」这类一闪而过的回执：主题色，随后回到默认提示。 */
+  #saveHint.saved { color: var(--accent); font-weight: 600; }
+  /* 整页没有任何内容时的说明（如还没有记录的「助手与项目」）。 */
+  .page-empty { padding: 36px 0; text-align: center; font-size: 13px; line-height: 1.6; color: var(--text-faint); }
 
   /* 搜索跳转时短暂高亮目标行。 */
   .item.flash { animation: flash 1.6s ease-out; }
@@ -1041,6 +1045,7 @@
       <section class="page" data-page="agents">
         <div class="page-inner">
           <h1>助手与项目</h1>
+          <p class="page-empty" id="agentsEmpty" hidden>这里会按助手、按项目分别设置提醒和提示音。<br />接入过的助手发过一次提醒后，它和对应的项目就会自动出现在这里。</p>
           <div class="group" id="agentGroup">
             <p class="group-title">按助手接收提醒</p>
             <p class="hint" id="agentScopeHint" hidden style="padding:0 18px 10px">关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
@@ -1502,15 +1507,26 @@
     paintAgentSounds();
     paintAgentScope();
     buildSearchIndex();
+    paintAgentsEmpty();
   }
 
   function loadAgents() {
     invoke("connected_agents")
       .then((list) => {
         agents = list || [];
+        agentsLoaded = true;
         buildAgentRows();
       })
       .catch(() => {});
+  }
+
+  // 「助手与项目」页一个条目都没有时（全新安装、还没有历史记录）显示一句说明。
+  // 两份清单都读过再判断，免得先读到的那份还是空的时说明闪一下。
+  let agentsLoaded = false;
+  let projectsLoaded = false;
+  function paintAgentsEmpty() {
+    const empty = agentsLoaded && projectsLoaded && agents.length === 0 && projects.length === 0;
+    document.getElementById("agentsEmpty").hidden = !empty;
   }
 
   // ---- 接入过的项目（第 1 波按项目目录屏蔽） ----
@@ -1568,6 +1584,7 @@
     }
     paintProjectScope();
     buildSearchIndex();
+    paintAgentsEmpty();
   }
 
   function paintProjectScope() {
@@ -1581,6 +1598,7 @@
     invoke("connected_projects")
       .then((list) => {
         projects = list || [];
+        projectsLoaded = true;
         buildProjectRows();
       })
       .catch(() => {});
@@ -1880,6 +1898,22 @@
     el.textContent = text || "更改会自动保存并立即生效";
     el.title = text || "";    // 导出路径这类长提示被截断时，鼠标悬停能看全
     el.classList.toggle("error", Boolean(text && isError));
+    el.classList.remove("saved");
+  }
+
+  // 底栏的一句回执（「已保存并生效」「已发送一条测试提醒」）：主题色显示一小会儿，
+  // 随后回到默认提示；期间若被别的提示（导出路径、报错）顶掉，就不再动它。
+  let flashTimer = null;
+  function flashStatus(text) {
+    const el = document.getElementById("saveHint");
+    el.textContent = text;
+    el.title = "";
+    el.classList.remove("error");
+    el.classList.add("saved");
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      if (el.textContent === text) setSaveHint("");
+    }, 1500);
   }
 
   // 设置里开了「减弱弹窗与光晕动态效果」时，设置窗口自己的过渡动画也关掉
@@ -1900,7 +1934,7 @@
     saving = true;
     const snapshot = JSON.parse(JSON.stringify(settings));
     invoke("save_settings", { settings: snapshot })
-      .then(() => setSaveHint(""))
+      .then(() => flashStatus("已保存并生效"))
       .catch((err) => setSaveHint("保存失败：" + err, true))
       .then(() => {
         saving = false;
@@ -2688,7 +2722,11 @@
     invoke("preview_sound", { path }).catch((err) => setSaveHint("试听失败：" + err, true));
   });
 
-  document.getElementById("test").addEventListener("click", () => invoke("send_test").catch(() => {}));
+  document.getElementById("test").addEventListener("click", () => {
+    invoke("send_test")
+      .then(() => flashStatus("已发送一条测试提醒"))
+      .catch((err) => setSaveHint("发送测试提醒失败：" + err, true));
+  });
 
   // ---- 自绘标题栏（无边框窗口） ----
 

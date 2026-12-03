@@ -546,6 +546,40 @@
         hist_empty: "No history yet; reminders from now on will be kept here",
         hist_count: "{} entries · newest first · click a row to open",
         card_session_title: "Session {}"
+      },
+      ja: {
+        badge_default: "通知", time_just_now: "たった今",
+        time_min_ago: "{} 分前", time_hour_ago: "{} 時間前", time_day_ago: "{} 日前",
+        title_waiting: "通知を待機中", project_local: "この PC",
+        btn_open_project: "プロジェクトを開く", btn_ack: "確認", btn_ack_again: "もう一度クリックして確認",
+        list_title: "未対応の通知", list_close_title: "閉じる", list_ack_all: "すべて確認",
+        hist_title: "通知履歴", bar_close_title: "クリックして閉じる",
+        handoff_session: "チャットを開く", handoff_workspace: "プロジェクトを開く",
+        handoff_app: "ウィンドウを開く", handoff_directory: "フォルダーを開く",
+        handoff_trae: "Trae に戻る", handoff_dsh: "DSH を開く",
+        fallback_agent: "アシスタント", fallback_event: "通知", fallback_title: "無題の会話",
+        row_ack_title: "これを確認済みにする",
+        list_count: "未対応 {} 件 · 行をクリックして表示 · × で 1 件確認",
+        hist_empty: "まだ履歴がありません。今後の通知はここに残ります",
+        hist_count: "履歴 {} 件 · 新しい順 · 行をクリックして会話に戻る",
+        card_session_title: "会話 {}"
+      },
+      es: {
+        badge_default: "Aviso", time_just_now: "ahora mismo",
+        time_min_ago: "hace {} min", time_hour_ago: "hace {} h", time_day_ago: "hace {} d",
+        title_waiting: "Esperando recordatorios", project_local: "Este equipo",
+        btn_open_project: "Abrir proyecto", btn_ack: "Entendido", btn_ack_again: "Haz clic de nuevo para confirmar",
+        list_title: "Recordatorios pendientes", list_close_title: "Contraer", list_ack_all: "Confirmar todo",
+        hist_title: "Historial de recordatorios", bar_close_title: "Clic para contraer",
+        handoff_session: "Abrir chat", handoff_workspace: "Abrir proyecto",
+        handoff_app: "Abrir ventana", handoff_directory: "Abrir carpeta",
+        handoff_trae: "Volver a Trae", handoff_dsh: "Abrir DSH",
+        fallback_agent: "Asistente", fallback_event: "Aviso", fallback_title: "Conversación sin título",
+        row_ack_title: "Confirmar este recordatorio",
+        list_count: "{} pendientes · clic en una fila para ver · × confirma uno",
+        hist_empty: "Aún no hay historial; los próximos recordatorios se guardarán aquí",
+        hist_count: "{} registros · más reciente primero · clic en una fila para abrir",
+        card_session_title: "Sesión {}"
       }
     };
     let uiLang = "zh_cn";
@@ -564,7 +598,8 @@
       document.getElementById("hclose").title = tr("list_close_title");
       document.getElementById("lackall").textContent = tr("list_ack_all");
       barEl.title = tr("bar_close_title");
-      document.documentElement.lang = uiLang === "en" ? "en" : uiLang === "zh_tw" ? "zh-TW" : "zh-CN";
+      const HTML_LANG = { zh_cn: "zh-CN", zh_tw: "zh-TW", en: "en", ja: "ja", es: "es" };
+      document.documentElement.lang = HTML_LANG[uiLang] || "zh-CN";
     }
     // 最近一次展示的数据缓存（第 3 波）：换语言时按同一份数据原地重画整屏，
     // 落点按钮、相对时间、计数行与空态都按新语言取词（数据字段本身已由宿主

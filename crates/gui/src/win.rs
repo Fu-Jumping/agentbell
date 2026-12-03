@@ -2452,6 +2452,8 @@ mod tests {
                 Lang::ZhCn => ("通用", "待处理", "未命名对话 · a1b2c3", "本机"),
                 Lang::ZhTw => ("一般", "待處理", "未命名對話 · a1b2c3", "本機"),
                 Lang::En => ("Generic", "Needs input", "Unnamed conversation · a1b2c3", "This device"),
+                Lang::Ja => ("汎用", "確認待ち", "無題の会話 · a1b2c3", "この PC"),
+                Lang::Es => ("General", "Requiere confirmación", "Conversación sin título · a1b2c3", "Este equipo"),
             };
             assert_eq!(shown.agent_name, agent, "{lang:?}");
             assert_eq!(shown.event_label, label, "{lang:?}");

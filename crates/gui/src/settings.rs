@@ -651,14 +651,18 @@ pub enum UiLanguage {
     ZhTw,
     /// 固定英文。
     En,
+    /// 固定日语。
+    Ja,
+    /// 固定西班牙语。
+    Es,
 }
 
 impl UiLanguage {
     /// 解析成实际生效语言：固定档直接返回；「跟随系统」按系统显示语言
     /// （进程内缓存）解析。这是唯一把档位变成语言的出口，托盘、通知、
     /// 报错、导出与窗口推送都用它。settings.json 里的存盘写法由 serde 的
-    /// snake_case 直接落盘（auto / zh_cn / zh_tw / en），窗口推送的代号用
-    /// Lang::code，二者一一对应。
+    /// snake_case 直接落盘（auto / zh_cn / zh_tw / en / ja / es），窗口推送的
+    /// 代号用 Lang::code，二者一一对应。
     pub fn resolve(self, system: agentbell_core::i18n::Lang) -> agentbell_core::i18n::Lang {
         use agentbell_core::i18n::Lang;
         match self {
@@ -666,6 +670,8 @@ impl UiLanguage {
             Self::ZhCn => Lang::ZhCn,
             Self::ZhTw => Lang::ZhTw,
             Self::En => Lang::En,
+            Self::Ja => Lang::Ja,
+            Self::Es => Lang::Es,
         }
     }
 }
@@ -2903,25 +2909,24 @@ mod tests {
         keys
     }
 
-    /// 三语词典键集合（zh_cn / zh_tw / en）完全一致无漏键：三个语言包键数
-    /// 一致、无重复键，且互差为空——繁中或英文少一个键，界面上就会有一句
+    /// 多语词典键集合（zh_cn / zh_tw / en / ja / es）完全一致无漏键：五个语言包
+    /// 键数一致、无重复键，且互差为空——某种语言少一个键，界面上就会有一句
     /// 漏翻的文字回落简中，这项检查把它挡在编译测试阶段。
     #[test]
-    fn settings_page_i18n_dict_keys_match_across_three_languages() {
+    fn settings_page_i18n_dict_keys_match_across_all_languages() {
         let (markup, script) = settings_markup_and_script();
         assert!(
             script.contains("const I18N") && !markup.contains("const I18N"),
-            "三语词典必须放在页面唯一的脚本块内，不得另开脚本标签"
+            "多语词典必须放在页面唯一的脚本块内，不得另开脚本标签"
         );
         let zh = i18n_pack_keys(script, "zh_cn");
-        let tw = i18n_pack_keys(script, "zh_tw");
-        let en = i18n_pack_keys(script, "en");
         assert!(zh.len() >= 100, "简中词包键数量异常：{}", zh.len());
         let mut zh_sorted = zh.clone();
         zh_sorted.sort();
         zh_sorted.dedup();
         assert_eq!(zh_sorted.len(), zh.len(), "简中词包存在重复键");
-        for (name, pack) in [("zh_tw", &tw), ("en", &en)] {
+        for name in ["zh_tw", "en", "ja", "es"] {
+            let pack = i18n_pack_keys(script, name);
             let mut pack_sorted = pack.clone();
             pack_sorted.sort();
             pack_sorted.dedup();
@@ -2933,11 +2938,6 @@ mod tests {
                 "{name} 词包与简中键集合不一致：缺失 {missing:?}，多出 {extra:?}"
             );
         }
-        // 语言行三个选项的名字保持各自母语写法（不进词典），切错语言也认得出来。
-        assert!(
-            markup.contains(">简体中文<") && markup.contains(">繁體中文<") && markup.contains(">English<"),
-            "语言行的三个选项应保持母语写法：简体中文 / 繁體中文 / English"
-        );
     }
 
     /// 每个绑定翻译标记（data-i18n 及其 -html / -title / -aria / -ph 变体）的
@@ -2971,20 +2971,37 @@ mod tests {
             missing.is_empty(),
             "这些翻译标记在词典里没有对应键：{missing:?}"
         );
-        // 语言行在常规页（不新增设置分类）：uiLangSeg 分段恰为 4 档。
-        let seg_start = markup
-            .find("id=\"uiLangSeg\"")
-            .expect("界面语言分段控件 uiLangSeg 应在页面里");
-        let seg_end = markup[seg_start..]
-            .find("</div>")
-            .expect("uiLangSeg 应有闭合标签")
-            + seg_start;
-        let seg_block = &markup[seg_start..seg_end];
+        // 语言行在常规页（不新增设置分类）：uiLangSel 下拉框恰为 6 个选项
+        // （跟随系统 / 简中 / 繁中 / 英文 / 日语 / 西班牙语）。
+        let sel_start = markup
+            .find("id=\"uiLangSel\"")
+            .expect("界面语言下拉框 uiLangSel 应在页面里");
+        let sel_end = markup[sel_start..]
+            .find("</select>")
+            .expect("uiLangSel 应有闭合标签")
+            + sel_start;
+        let sel_block = &markup[sel_start..sel_end];
         assert_eq!(
-            quoted_after(seg_block, "data-v=\""),
-            vec!["auto", "zh_cn", "zh_tw", "en"],
-            "界面语言行应为 4 档：跟随系统 / 简中 / 繁中 / 英文"
+            quoted_after(sel_block, "value=\""),
+            vec!["auto", "zh_cn", "zh_tw", "en", "ja", "es"],
+            "界面语言行应为 6 个选项：跟随系统 / 简中 / 繁中 / 英文 / 日语 / 西班牙语"
         );
+        // 五个语言选项的名字保持各自母语写法（不进词典），切错语言也认得出来；
+        // 「跟随系统」一项随界面语言翻译。
+        for native in [">简体中文<", ">繁體中文<", ">English<", ">日本語<", ">Español<"] {
+            assert!(
+                sel_block.contains(native),
+                "语言选项应保持母语写法：{native}"
+            );
+        }
+        assert!(
+            sel_block.contains("data-i18n=\"lang_auto\""),
+            "「跟随系统」选项应带翻译标记"
+        );
+        // 语言清单与下拉选项一致：词典包名恰为五种语言。
+        for expected in ["zh_cn: {", "zh_tw: {", "en: {", "ja: {", "es: {"] {
+            assert!(script.contains(expected), "词典缺少语言包：{expected}");
+        }
         // 切换入口与立即生效（页面本地先切，不等保存往返）与搜索清单重建。
         for expected in [
             "window.agentbellLang =",
@@ -3435,10 +3452,14 @@ mod tests {
         assert_eq!(UiLanguage::Auto.resolve(Lang::ZhTw), Lang::ZhTw);
         assert_eq!(UiLanguage::Auto.resolve(Lang::En), Lang::En);
         assert_eq!(UiLanguage::Auto.resolve(Lang::ZhCn), Lang::ZhCn);
+        assert_eq!(UiLanguage::Auto.resolve(Lang::Ja), Lang::Ja);
+        assert_eq!(UiLanguage::Auto.resolve(Lang::Es), Lang::Es);
         // 固定档无视系统语言。
         assert_eq!(UiLanguage::ZhCn.resolve(Lang::En), Lang::ZhCn);
         assert_eq!(UiLanguage::ZhTw.resolve(Lang::ZhCn), Lang::ZhTw);
         assert_eq!(UiLanguage::En.resolve(Lang::ZhTw), Lang::En);
+        assert_eq!(UiLanguage::Ja.resolve(Lang::En), Lang::Ja);
+        assert_eq!(UiLanguage::Es.resolve(Lang::ZhTw), Lang::Es);
         // Default 只落档位、不探测。
         assert_eq!(Settings::default().ui_language, UiLanguage::Auto);
     }
@@ -3455,13 +3476,15 @@ mod tests {
         // 整份空 JSON（其余字段全默认）同样落 Auto。
         let empty: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.ui_language, UiLanguage::Auto);
-        // 固定档往返 + 存盘代号（serde snake_case：auto / zh_cn / zh_tw / en，
+        // 固定档往返 + 存盘代号（serde snake_case：auto / zh_cn / zh_tw / en / ja / es，
         // 与窗口推送用的 Lang::code 一一对应）。
         for (code, lang) in [
             ("auto", UiLanguage::Auto),
             ("zh_cn", UiLanguage::ZhCn),
             ("zh_tw", UiLanguage::ZhTw),
             ("en", UiLanguage::En),
+            ("ja", UiLanguage::Ja),
+            ("es", UiLanguage::Es),
         ] {
             let settings = Settings {
                 ui_language: lang,
@@ -3494,6 +3517,14 @@ mod tests {
                 Lang::En => {
                     assert_eq!(missing, "The background executable was not found");
                     assert!(unsupported.to_lowercase().contains("startup"), "{unsupported}");
+                }
+                Lang::Ja => {
+                    assert_eq!(missing, "バックグラウンド実行ファイルが見つかりません");
+                    assert!(unsupported.contains("自動起動"), "{unsupported}");
+                }
+                Lang::Es => {
+                    assert_eq!(missing, "No se encontró el ejecutable en segundo plano");
+                    assert!(unsupported.to_lowercase().contains("inicio automático"), "{unsupported}");
                 }
             }
             let system = autostart_error_text(AutostartFailure::System("reg failed".into()), lang);

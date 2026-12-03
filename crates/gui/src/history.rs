@@ -740,6 +740,8 @@ mod tests {
                 Lang::ZhCn => "发生时间,助手,类型,标题,项目,说明,重复次数,工作目录",
                 Lang::ZhTw => "發生時間,助理,類型,標題,專案,說明,重複次數,工作資料夾",
                 Lang::En => "Occurred at,Agent,Type,Title,Project,Message,Duplicates,Working directory",
+                Lang::Ja => "発生時刻,エージェント,種類,タイトル,プロジェクト,詳細,重複回数,作業フォルダー",
+                Lang::Es => "Fecha y hora,Asistente,Tipo,Título,Proyecto,Mensaje,Repeticiones,Carpeta de trabajo",
             };
             assert_eq!(lines[0], header, "{lang:?} 表头");
             // 行内翻译：标签/占位名换新，真实目录名原样。
@@ -756,6 +758,14 @@ mod tests {
                 Lang::En => {
                     assert!(row.contains(",Generic,Needs input,"), "{row}");
                     assert!(row.contains(",This device,"), "{row}");
+                }
+                Lang::Ja => {
+                    assert!(row.contains(",汎用,確認待ち,"), "{row}");
+                    assert!(row.contains(",この PC,"), "{row}");
+                }
+                Lang::Es => {
+                    assert!(row.contains(",General,Requiere confirmación,"), "{row}");
+                    assert!(row.contains(",Este equipo,"), "{row}");
                 }
             }
             assert!(row.contains(r"E:\real\project-dir"), "真实目录名三语都原样保留：{row}");

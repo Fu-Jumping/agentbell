@@ -285,6 +285,14 @@ pub fn quota_alert_text_lang(
                 let piece = format!(", {countdown} ");
                 message.push_str(&piece);
             }
+            crate::i18n::Lang::Es => {
+                let piece = format!(", {countdown} ");
+                message.push_str(&piece);
+            }
+            crate::i18n::Lang::Ja => {
+                let piece = format!("、{countdown}");
+                message.push_str(&piece);
+            }
             _ => {
                 let piece = format!("，{countdown}");
                 message.push_str(&piece);
@@ -295,12 +303,12 @@ pub fn quota_alert_text_lang(
             message.push_str(&format!(
                 "{}{}{}",
                 match lang {
-                    crate::i18n::Lang::En => " (",
+                    crate::i18n::Lang::En | crate::i18n::Lang::Es => " (",
                     _ => "（",
                 },
                 t.format("%m-%d %H:%M"),
                 match lang {
-                    crate::i18n::Lang::En => ")",
+                    crate::i18n::Lang::En | crate::i18n::Lang::Es => ")",
                     _ => "）",
                 }
             ));
@@ -989,6 +997,18 @@ mod tests {
                     assert!(message.contains("until reset"), "{message}");
                     assert!(message.contains("Codex session logs"), "{message}");
                 }
+                Lang::Ja => {
+                    assert!(title.contains("週間クォータが 20% 未満"), "{title}");
+                    assert!(message.contains("残り約 7%"), "{message}");
+                    assert!(message.contains("後にリセット"), "{message}");
+                    assert!(message.contains("Codex セッションログ"), "{message}");
+                }
+                Lang::Es => {
+                    assert!(title.contains("Cuota semanal por debajo del 20%"), "{title}");
+                    assert!(message.contains("queda aprox. 7%"), "{message}");
+                    assert!(message.contains("para el reinicio"), "{message}");
+                    assert!(message.contains("registros locales de Codex"), "{message}");
+                }
             }
             // 三语重置时刻括注共用同一数字格式（本地时间 %m-%d %H:%M）：
             // 取各语言句尾括注里的数字串（含连字符与冒号）比对。
@@ -1034,6 +1054,14 @@ mod tests {
                     assert_eq!(title, "Codex Weekly quota has been reset");
                     assert!(message.contains("has been refilled"), "{message}");
                 }
+                Lang::Ja => {
+                    assert_eq!(title, "Codex 週間クォータがリセットされました");
+                    assert!(message.contains("が回復し、再び利用できます"), "{message}");
+                }
+                Lang::Es => {
+                    assert_eq!(title, "Codex Cuota semanal se ha reiniciado");
+                    assert!(message.contains("se ha restablecido y ya está disponible"), "{message}");
+                }
             }
             let payload = quota_reset_event_payload_lang("codex", 10080, "7d", lang);
             assert_eq!(payload["project"], "本机");
@@ -1052,6 +1080,12 @@ mod tests {
         assert_eq!(reset_countdown_label_lang(10080, 48 * 3600, Lang::ZhTw), "約 48 小時");
         assert_eq!(reset_countdown_label_lang(10080, 90 * 60, Lang::En), "about 30 minutes");
         assert_eq!(reset_countdown_label_lang(10080, -1, Lang::En), "past reset time");
+        assert_eq!(window_display_name_lang(10080, Lang::Ja), "週間クォータ");
+        assert_eq!(window_display_name_lang(300, Lang::Ja), "5 時間クォータ");
+        assert_eq!(window_display_name_lang(1440, Lang::Es), "Cuota diaria");
+        assert_eq!(window_display_name_lang(300, Lang::Es), "Cuota de 5 horas");
+        assert_eq!(reset_countdown_label_lang(10080, 48 * 3600, Lang::Ja), "約 48 時間");
+        assert_eq!(reset_countdown_label_lang(10080, 90 * 60, Lang::Es), "aprox. 30 minutos");
         // 简中档与旧函数逐字一致。
         for mins in [300, 1440, 10080] {
             for remaining in [48 * 3600, 90 * 60, -1] {

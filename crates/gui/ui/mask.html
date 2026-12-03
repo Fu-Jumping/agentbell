@@ -256,6 +256,30 @@
         handoff_trae: "Back to Trae", handoff_dsh: "Open DSH",
         fallback_agent: "Assistant", fallback_event: "Notice", fallback_title: "Unnamed conversation",
         back_hint: "Click the empty area to go back; this reminder stays in the tray pending list"
+      },
+      ja: {
+        veil_title: "空いている場所をクリックして戻る",
+        badge_default: "通知", time_just_now: "たった今",
+        time_min_ago: "{} 分前", time_hour_ago: "{} 時間前",
+        title_waiting: "通知を待機中", project_local: "この PC",
+        btn_open_session: "チャットを開く", btn_ack: "確認",
+        handoff_session: "チャットを開く", handoff_workspace: "プロジェクトを開く",
+        handoff_app: "ウィンドウを開く", handoff_directory: "フォルダーを開く",
+        handoff_trae: "Trae に戻る", handoff_dsh: "DSH を開く",
+        fallback_agent: "アシスタント", fallback_event: "通知", fallback_title: "無題の会話",
+        back_hint: "空いている場所をクリックして戻ります。この通知はトレイの未対応リストに残ります"
+      },
+      es: {
+        veil_title: "Haz clic en un espacio vacío para volver",
+        badge_default: "Aviso", time_just_now: "ahora mismo",
+        time_min_ago: "hace {} min", time_hour_ago: "hace {} h",
+        title_waiting: "Esperando recordatorios", project_local: "Este equipo",
+        btn_open_session: "Abrir chat", btn_ack: "Entendido",
+        handoff_session: "Abrir chat", handoff_workspace: "Abrir proyecto",
+        handoff_app: "Abrir ventana", handoff_directory: "Abrir carpeta",
+        handoff_trae: "Volver a Trae", handoff_dsh: "Abrir DSH",
+        fallback_agent: "Asistente", fallback_event: "Aviso", fallback_title: "Conversación sin título",
+        back_hint: "Haz clic en un espacio vacío para volver; este recordatorio sigue en la lista de pendientes de la bandeja"
       }
     };
     let uiLang = "zh_cn";
@@ -272,7 +296,8 @@
       document.getElementById("open").textContent = tr("btn_open_session");
       document.getElementById("ack").textContent = tr("btn_ack");
       document.querySelector(".back-hint").textContent = tr("back_hint");
-      document.documentElement.lang = uiLang === "en" ? "en" : uiLang === "zh_tw" ? "zh-TW" : "zh-CN";
+      const HTML_LANG = { zh_cn: "zh-CN", zh_tw: "zh-TW", en: "en", ja: "ja", es: "es" };
+      document.documentElement.lang = HTML_LANG[uiLang] || "zh-CN";
     }
     window.agentbellLang = function (code) {
       const next = I18N[code] ? code : "zh_cn";

@@ -762,6 +762,14 @@ mod tests {
                 "Error",
                 "Unnamed project",
             ),
+            (UiLanguage::Ja, "汎用", "確認待ち", "エラー", "無題プロジェクト"),
+            (
+                UiLanguage::Es,
+                "General",
+                "Requiere confirmación",
+                "Error",
+                "Proyecto sin nombre",
+            ),
         ] {
             st.settings.lock().unwrap().ui_language = lang;
             // 待处理页签。
@@ -1297,6 +1305,13 @@ mod tests {
         let en_note = quota_unavailable(true, Lang::En);
         let en = en_note["note"].as_str().unwrap();
         assert!(en.contains("snapshot"), "{en}");
+        // 日语与西班牙语说明各成句。
+        let ja_note = quota_unavailable(false, Lang::Ja);
+        let ja = ja_note["note"].as_str().unwrap();
+        assert!(ja.contains("クォータ"), "{ja}");
+        let es_note = quota_unavailable(false, Lang::Es);
+        let es = es_note["note"].as_str().unwrap();
+        assert!(es.contains("cuota"), "{es}");
     }
 
     /// 窗口行：窗口名、显示名、已用与剩余百分比、重置时刻（原始秒数与本地

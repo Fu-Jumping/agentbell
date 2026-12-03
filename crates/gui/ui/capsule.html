@@ -97,21 +97,24 @@
     <span id="title" class="title"></span>
   </div>
   <script>
-    // 三语悬停提示（第 3 波多语言界面）：后台换语言经 window.agentbellLang
+    // 多语悬停提示（第 3 波多语言界面）：后台换语言经 window.agentbellLang
     // 推送，就地换胶囊的悬停说明；胶囊计数与闪现标题是数据（数字与外部原文），
     // 不随界面语言变。
     const I18N = {
       zh_cn: { pill_title: "点击查看待处理提醒" },
       zh_tw: { pill_title: "點擊查看待處理清單" },
-      en: { pill_title: "Click to view pending reminders" }
+      en: { pill_title: "Click to view pending reminders" },
+      ja: { pill_title: "クリックして未対応リストを表示" },
+      es: { pill_title: "Haz clic para ver los recordatorios pendientes" }
     };
+    const HTML_LANG = { zh_cn: "zh-CN", zh_tw: "zh-TW", en: "en", ja: "ja", es: "es" };
     let uiLang = "zh_cn";
     window.agentbellLang = function (code) {
       const next = I18N[code] ? code : "zh_cn";
       if (next === uiLang) return;
       uiLang = next;
       pill.title = I18N[uiLang].pill_title;
-      document.documentElement.lang = uiLang === "en" ? "en" : uiLang === "zh_tw" ? "zh-TW" : "zh-CN";
+      document.documentElement.lang = HTML_LANG[uiLang] || "zh-CN";
     };
 
     document.getElementById("bell").innerHTML =

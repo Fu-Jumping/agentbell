@@ -1066,11 +1066,11 @@ impl AppState {
         };
         let status = event_speech_for(&reminder.event, lang);
         let agent = translate_agent_name(lang, &reminder.agent_name);
-        // 对话标题截断（第 4 波）：中文按现状 20 字；英文放宽到约 50 字符并按
-        // 词边界截断——英文单词被拦腰截断念出来是乱码，而 20 字符对英文句子
-        // 又太短，信息量不够。
+        // 对话标题截断（第 4 波）：中文与日文按现状 20 字；英文与西班牙语放宽到
+        // 约 50 字符并按词边界截断——单词被拦腰截断念出来是乱码，而 20 字符对
+        // 欧洲语言句子又太短，信息量不够。
         let title = match lang {
-            Lang::En => speech_word_excerpt(&reminder.title, 50),
+            Lang::En | Lang::Es => speech_word_excerpt(&reminder.title, 50),
             _ => util::truncate(&reminder.title, 20),
         };
         // 模板词条：{0}=助手名、{1}=事件话术、{2}=对话标题、{3}=项目名。
@@ -1096,14 +1096,14 @@ impl AppState {
                 } else {
                     t(Key::SpeechDetailsReason, lang)
                 };
-                // 详情截断（第 4 波）：中文按现状 30 字；英文放宽到约 90 字符
-                // 并按词边界截断，同一套理由——整词念出来才像人话。
+                // 详情截断（第 4 波）：中文与日文按现状 30 字；英文与西班牙语放宽到
+                // 约 90 字符并按词边界截断，同一套理由——整词念出来才像人话。
                 let excerpt = match lang {
-                    Lang::En => speech_word_excerpt(&reminder.message, 90),
+                    Lang::En | Lang::Es => speech_word_excerpt(&reminder.message, 90),
                     _ => speech_excerpt(&reminder.message, 30),
                 };
                 speech.push_str(&match lang {
-                    Lang::En => format!(", {}: {}", prefix, excerpt),
+                    Lang::En | Lang::Es => format!(", {}: {}", prefix, excerpt),
                     _ => format!("，{prefix}{}", excerpt),
                 });
             }
@@ -2628,20 +2628,27 @@ fn speech_word_excerpt(text: &str, max_chars: usize) -> String {
 /// 避免念出多余的废话；任务书点名的英文变体 Local / Untitled Project 按
 /// 大小写不敏感一并识别。正常项目名原样返回。
 fn speech_project_name(project: &str) -> Option<&str> {
-    const PLACEHOLDERS: [&str; 9] = [
+    const PLACEHOLDERS: [&str; 13] = [
         "本机",
         "未命名项目", // 简中留底占位词（现状）
         "本機",
         "未命名專案", // 繁中留底写法
         "This device",
         "Unnamed project", // 程序自报的英文占位
+        "この PC",
+        "無題プロジェクト", // 日语占位
+        "Este equipo",
+        "Proyecto sin nombre", // 西班牙语占位
         "已隐藏",
         "已隱藏",
-        "Hidden", // 防窥占位（第 3 波起可能以三语形态出现）
+        "Hidden", // 防窥占位（第 3 波起可能以多语形态出现）
     ];
     let trimmed = project.trim();
     let meaningless = trimmed.is_empty()
         || PLACEHOLDERS.contains(&trimmed)
+        || PLACEHOLDERS
+            .iter()
+            .any(|p| p.is_char_boundary(0) && trimmed.eq_ignore_ascii_case(p))
         || trimmed.eq_ignore_ascii_case("Local")
         || trimmed.eq_ignore_ascii_case("Untitled Project");
     if meaningless {
@@ -4223,6 +4230,12 @@ mod tests {
         // 程序自报的英文占位（测试提醒在英文档自报 This device）。
         assert_eq!(speech_project_name("This device"), None);
         assert_eq!(speech_project_name("Unnamed project"), None);
+        // 日语与西班牙语占位。
+        assert_eq!(speech_project_name("この PC"), None);
+        assert_eq!(speech_project_name("無題プロジェクト"), None);
+        assert_eq!(speech_project_name("Este equipo"), None);
+        assert_eq!(speech_project_name("Proyecto sin nombre"), None);
+        assert_eq!(speech_project_name("proyecto sin nombre"), None, "ASCII 占位大小写不敏感");
         // 任务书点名的英文变体：大小写不敏感。
         assert_eq!(speech_project_name("Local"), None);
         assert_eq!(speech_project_name("local"), None);

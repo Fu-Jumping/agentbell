@@ -2736,7 +2736,6 @@ mod tests {
 
     #[test]
     fn workspace_open_plan_matches_tiers() {
-        const UUID: &str = "9c43fb5b-ae4c-4f92-8836-c2d9a4fd2089";
         // 会话档助手（WorkBuddy/Codex/Qoder）选「打开项目」：清掉会话标识后
         // 落到目录档，走既有落点链（程序直达/目录兜底/终端窗口识别）。
         // 计划函数不收会话标识——「打开项目」刻意不参与会话级深链。

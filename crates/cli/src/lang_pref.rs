@@ -1,0 +1,117 @@
+//! 命令行工具「这次该用哪种语言」的判断：与桌面程序的「界面语言」是同一份设置。
+//!
+//! 读数据目录 settings.json 里的 ui_language（存盘写法与桌面程序的 UiLanguage 一致：
+//! auto / zh_cn / zh_tw / en / ja / es）。选「跟随系统」、文件不存在或内容读不出来时，
+//! 按系统显示语言——与桌面程序读不出设置时退回默认档（跟随系统）的结果一致，
+//! 所以命令行与托盘程序说同一种语言，且桌面程序没在运行时命令行照样能判断。
+//! 一次命令行进程只需要判一次，结果进程内复用。
+
+use agentbell_core::i18n::Lang;
+// 两个平台各用只在自己那边用到的转换函数，按平台引入，避免另一边报「引入未使用」。
+#[cfg(windows)]
+use agentbell_core::i18n::lang_from_langid;
+#[cfg(not(windows))]
+use agentbell_core::i18n::lang_from_env_value;
+use std::sync::OnceLock;
+
+static RESOLVED: OnceLock<Lang> = OnceLock::new();
+
+/// 本次运行使用的语言（进程内第一次用到时判定，之后复用）。
+pub fn lang() -> Lang {
+    *RESOLVED.get_or_init(resolve)
+}
+
+fn resolve() -> Lang {
+    let system = system_lang();
+    match std::fs::read_to_string(agentbell_core::paths::data_dir().join("settings.json")) {
+        Ok(raw) => resolve_from_settings_json(&raw, system),
+        Err(_) => system,
+    }
+}
+
+/// 纯函数：settings.json 全文 + 系统语言 → 本次该用的语言。
+/// 认不出的取值按「跟随系统」处理：桌面程序遇到整份设置读不出来的情况也是退回
+/// 默认档，两边结果一致。
+pub fn resolve_from_settings_json(raw: &str, system: Lang) -> Lang {
+    let value: serde_json::Value = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+    match value.get("ui_language").and_then(|v| v.as_str()) {
+        Some("zh_cn") => Lang::ZhCn,
+        Some("zh_tw") => Lang::ZhTw,
+        Some("en") => Lang::En,
+        Some("ja") => Lang::Ja,
+        Some("es") => Lang::Es,
+        _ => system,
+    }
+}
+
+/// 系统显示语言：Windows 读当前用户的界面语言 ID（与桌面程序用的同一个系统接口，
+/// 这里直接声明接口、不额外引依赖）；其余平台按 LC_ALL → LC_MESSAGES → LANG 读环境变量。
+pub fn system_lang() -> Lang {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        // SAFETY：GetUserDefaultUILanguage 无参数、不分配内存；失败时返回 0。
+        let raw = unsafe { GetUserDefaultUILanguage() };
+        if raw == 0 {
+            Lang::En
+        } else {
+            lang_from_langid(raw)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key) {
+                if !value.trim().is_empty() {
+                    return lang_from_env_value(&value);
+                }
+            }
+        }
+        Lang::En
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 设置里固定了语言：按设置走，不看系统语言。
+    #[test]
+    fn fixed_language_in_settings_wins() {
+        for (code, lang) in [
+            ("zh_cn", Lang::ZhCn),
+            ("zh_tw", Lang::ZhTw),
+            ("en", Lang::En),
+            ("ja", Lang::Ja),
+            ("es", Lang::Es),
+        ] {
+            let raw = format!(r#"{{"autostart": true, "ui_language": "{code}"}}"#);
+            assert_eq!(resolve_from_settings_json(&raw, Lang::ZhCn), lang, "设置写了 {code}");
+        }
+    }
+
+    /// 「跟随系统」、没有这个字段、文件损坏、认不出的取值：都按系统语言。
+    #[test]
+    fn auto_missing_broken_or_unknown_falls_back_to_system() {
+        for raw in [
+            r#"{"ui_language": "auto"}"#,
+            "{}",
+            "not json at all",
+            r#"{"ui_language": "klingon"}"#,
+            r#"{"ui_language": 42}"#,
+        ] {
+            assert_eq!(resolve_from_settings_json(raw, Lang::Ja), Lang::Ja, "输入：{raw}");
+            assert_eq!(resolve_from_settings_json(raw, Lang::En), Lang::En, "输入：{raw}");
+        }
+    }
+
+    /// 探测函数在测试机上必须能跑通并返回合法档位（各台机器的系统语言不同，
+    /// 不做具体值断言）。
+    #[test]
+    fn system_lang_returns_a_supported_language() {
+        assert!(Lang::all().contains(&system_lang()), "{:?}", system_lang());
+    }
+}

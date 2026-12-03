@@ -2,18 +2,24 @@ use agentbell_core::event::{agent_display_name, Event};
 use agentbell_core::{ipc, mapping, paths, session, usage, util};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
+use i18n_cli::{tr, trf, CliKey};
+use lang_pref::lang;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 mod codex_health;
+mod i18n_cli;
 mod integrations;
+mod lang_pref;
 
 /// 技能包内嵌进程序：安装时不依赖源码目录是否存在。
 const SKILL_MD: &str = include_str!("../../../skills/agentbell-notify/SKILL.md");
 
+/// 帮助与说明文字按本次运行的语言取词（语言怎么定见 lang_pref）。
+/// 命令行解析库自带的样架字样（Usage / Commands / Options / Print help）是英文，不在词典里。
 #[derive(Parser)]
-#[command(name = "agentbell-cli", version, about = "AgentBell 命令行接入与运维工具")]
+#[command(name = "agentbell-cli", version, about = tr(CliKey::HelpAbout))]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -21,21 +27,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 作为智能体 hook 客户端运行：从 stdin 读取 payload，转成标准事件
+    #[command(about = tr(CliKey::HelpCmdHook))]
     Hook {
         #[arg(long)]
         agent: String,
         /// prompt | stop | permission | error | notify
         #[arg(long)]
         event: String,
-        /// 把原始 stdin 落盘，便于采样真实 payload
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpHookDumpStdin))]
         dump_stdin: bool,
         /// 安装器写入的托管标记，执行时忽略
         #[arg(long, hide = true)]
         managed_by: Option<String>,
     },
-    /// 从命令行主动发出一条提醒
+    #[command(about = tr(CliKey::HelpCmdNotify))]
     Notify {
         #[arg(long, default_value = "generic")]
         agent: String,
@@ -50,68 +55,63 @@ enum Cmd {
         #[arg(long)]
         cwd: Option<String>,
     },
-    /// 接入某个智能体
+    #[command(about = tr(CliKey::HelpCmdInstall))]
     Install {
         #[arg(long)]
         agent: String,
         #[arg(long)]
         dry_run: bool,
-        ///（仅 ZCode）hook 增加 --dump-stdin，用于采集真实 payload 验证字段
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpInstallDumpStdin))]
         dump_stdin: bool,
     },
-    /// 卸载某个智能体的接入
+    #[command(about = tr(CliKey::HelpCmdUninstall))]
     Uninstall {
         #[arg(long)]
         agent: String,
-        /// 只输出将改动的内容，不落盘
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpDryRun))]
         dry_run: bool,
     },
-    /// 安装到当前用户目录并注册开机自启
+    #[command(about = tr(CliKey::HelpCmdSetup))]
     Setup {
-        /// 不写入开机自启
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpSetupNoAutostart))]
         no_autostart: bool,
     },
-    /// 自检
+    #[command(about = tr(CliKey::HelpCmdDoctor))]
     Doctor {
         #[arg(long)]
         json: bool,
     },
-    /// 查询后台状态
+    #[command(about = tr(CliKey::HelpCmdStatus))]
     Status,
-    /// 查询本机 Codex 额度快照（配额用量告警的数据源，只读不联网）
+    #[command(about = tr(CliKey::HelpCmdUsage))]
     Usage {
-        /// 以 JSON 输出完整快照
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpUsageJson))]
         json: bool,
     },
-    /// 确认全部提醒并收起卡片
+    #[command(about = tr(CliKey::HelpCmdAck))]
     Ack,
-    /// 打开主界面的待处理列表（三区工作台；与 open list pending 等价）
+    #[command(about = tr(CliKey::HelpCmdList))]
     List,
-    /// 打开主界面：open [overview|list|settings] [pending|history|agents]。
-    /// 不带参数＝按上次停留的落点打开；页签只在 list 视图下生效。
+    #[command(about = tr(CliKey::HelpCmdOpen))]
     Open {
-        /// 一级视图：overview（概览）/ list（列表）/ settings（设置）
+        #[arg(help = tr(CliKey::HelpOpenView))]
         view: Option<String>,
-        /// 列表页签：pending（待处理）/ history（历史记录）/ agents（按助手与项目）
+        #[arg(help = tr(CliKey::HelpOpenTab))]
         tab: Option<String>,
     },
-    /// 确认单条提醒
+    #[command(about = tr(CliKey::HelpCmdAckOne))]
     AckOne {
         #[arg(long)]
         id: String,
     },
-    /// 静音提示音与语音；不带参数为 30 分钟，0 取消
+    #[command(about = tr(CliKey::HelpCmdMute))]
     Mute {
         #[arg(long)]
         minutes: Option<u64>,
     },
-    /// 取消静音
+    #[command(about = tr(CliKey::HelpCmdUnmute))]
     Unmute,
-    /// 让后台正常退出（释放托盘图标）
+    #[command(about = tr(CliKey::HelpCmdQuit))]
     Quit,
 }
 
@@ -151,21 +151,21 @@ fn main() {
         } => match install(&agent, dry_run, dump_stdin) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("接入失败：{e}");
+                eprintln!("{}", trf(CliKey::ErrInstallFailed, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
         Cmd::Uninstall { agent, dry_run } => match uninstall(&agent, dry_run) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("卸载失败：{e}");
+                eprintln!("{}", trf(CliKey::ErrUninstallFailed, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
         Cmd::Setup { no_autostart } => match setup(no_autostart) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("安装失败：{e}");
+                eprintln!("{}", trf(CliKey::ErrSetupFailed, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
@@ -180,14 +180,14 @@ fn main() {
         Cmd::Ack => match runtime().block_on(ipc::send_command("ack", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("后台未运行或不可达：{e}");
+                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
         Cmd::List => match runtime().block_on(ipc::send_command("list", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("后台未运行或不可达：{e}");
+                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
@@ -204,7 +204,7 @@ fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("后台未运行或不可达：{e}");
+                    eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                     std::process::exit(1);
                 }
             }
@@ -213,7 +213,7 @@ fn main() {
             match runtime().block_on(ipc::send_command("ack_one", json!({ "target_id": id }))) {
                 Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
                 Err(e) => {
-                    eprintln!("后台未运行或不可达：{e}");
+                    eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                     std::process::exit(1);
                 }
             }
@@ -223,7 +223,7 @@ fn main() {
             match runtime().block_on(ipc::send_command("mute", payload)) {
                 Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
                 Err(e) => {
-                    eprintln!("后台未运行或不可达：{e}");
+                    eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                     std::process::exit(1);
                 }
             }
@@ -231,24 +231,24 @@ fn main() {
         Cmd::Unmute => match runtime().block_on(ipc::send_command("unmute", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("后台未运行或不可达：{e}");
+                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
         Cmd::Quit => match runtime().block_on(ipc::send_command("quit", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-            Err(e) => eprintln!("后台未运行：{e}"),
+            Err(e) => eprintln!("{}", trf(CliKey::ErrDaemonNotRunning, &[&e.to_string()])),
         },
         Cmd::Status => match runtime().block_on(ipc::send_command("status", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
-                eprintln!("后台未运行或不可达：{e}");
+                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
         Cmd::Usage { json: as_json } => {
             let Some(dir) = agentbell_core::usage::codex_sessions_dir() else {
-                eprintln!("未找到 Codex 会话目录（未安装 Codex 或目录被移走）");
+                eprintln!("{}", tr(CliKey::ErrUsageNoSessionsDir));
                 std::process::exit(1);
             };
             let now = chrono::Utc::now().timestamp();
@@ -277,7 +277,7 @@ fn main() {
                     );
                 }
                 None => {
-                    eprintln!("最近的 Codex 会话文件里没有可用的额度快照（可能久未使用或由 API Key 登录）");
+                    eprintln!("{}", tr(CliKey::ErrUsageNoSnapshot));
                     std::process::exit(1);
                 }
             }
@@ -299,11 +299,11 @@ fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
         .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
         .unwrap_or_else(|_| snapshot.observed_at.clone());
     let observed = if observed.is_empty() {
-        "快照时间未知".to_string()
+        tr(CliKey::UsageSnapshotTimeUnknown).to_string()
     } else {
-        format!("快照时间 {observed}")
+        trf(CliKey::UsageSnapshotTime, &[&observed])
     };
-    println!("Codex 额度快照（取自本机会话记录，{observed}）");
+    println!("{}", trf(CliKey::UsageTitle, &[&observed]));
     for window in &snapshot.windows {
         let remaining = usage::remaining_percent(window, now_unix);
         let exact = chrono::Local
@@ -313,18 +313,26 @@ fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
             .unwrap_or_default();
         // 窗口已过重置时刻的快照只反映上一轮窗口，如实标注已重置。
         let reset_text = if window.resets_at > now_unix {
-            let countdown =
-                usage::reset_countdown_label(window.window_minutes, window.resets_at - now_unix);
-            format!("{countdown}后重置（{exact}）")
+            let countdown = usage::reset_countdown_label_lang(
+                window.window_minutes,
+                window.resets_at - now_unix,
+                lang(),
+            );
+            trf(CliKey::UsageResetsIn, &[&countdown, &exact])
         } else {
-            format!("窗口已重置（{exact}），等待新数据")
+            trf(CliKey::UsageWindowReset, &[&exact])
         };
         println!(
-            "  {}：已用 {:.0}%（剩 {}%）· {}",
-            usage::window_display_name(window.window_minutes),
-            window.used_percent,
-            remaining,
-            reset_text
+            "{}",
+            trf(
+                CliKey::UsageLine,
+                &[
+                    &usage::window_display_name_lang(window.window_minutes, lang()),
+                    &format!("{:.0}", window.used_percent),
+                    &remaining.to_string(),
+                    &reset_text,
+                ],
+            )
         );
     }
 }
@@ -399,7 +407,7 @@ fn zcode_config_path() -> Result<PathBuf, String> {
     paths::zcode_cli_dir()
         .map(|dir| dir.join("config.json"))
         .filter(|p| p.exists())
-        .ok_or_else(|| "未检测到 ZCode（~/.zcode/cli/config.json）".to_string())
+        .ok_or_else(|| tr(CliKey::ErrZcodeNotFound).to_string())
 }
 
 fn managed_hook(exe: &str, agent: &str, event: &str, dump_stdin: bool) -> Value {
@@ -458,7 +466,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
         .parent()
         .map(|p| p.to_path_buf())
-        .ok_or_else(|| "无法定位当前程序目录".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrLocateExeDir).to_string())?;
 
     // 先算出哪些文件有变化：全部未变化时不打扰运行中的后台。
     let changed: Vec<&str> = paths::exe_names()
@@ -506,14 +514,14 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
             // 先把旧文件改名让位再放新文件；改名也失败才报错。
             let old = target.join(format!("{name}.old"));
             let _ = std::fs::remove_file(&old);
-            std::fs::rename(&to, &old).map_err(|e| format!("复制 {name} 失败：{e}"))?;
+            std::fs::rename(&to, &old).map_err(|e| trf(CliKey::ErrCopyFailed, &[name, &e.to_string()]))?;
             std::fs::copy(&from, &to)
-                .map_err(|e| format!("替换 {name} 失败（旧文件已留作 .old）：{e}"))?;
+                .map_err(|e| trf(CliKey::ErrReplaceFailedOldKept, &[name, &e.to_string()]))?;
         }
         copied.push(name);
     }
     if copied.is_empty() && skipped.is_empty() {
-        return Err("同目录下没有找到可安装的 AgentBell 程序".into());
+        return Err(tr(CliKey::ErrNoInstallableExe).into());
     }
 
     let mut autostart = false;
@@ -538,9 +546,9 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             autostart = output.status.success();
             if !autostart {
-                return Err(format!(
-                    "写入开机自启失败：{}",
-                    String::from_utf8_lossy(&output.stderr)
+                return Err(trf(
+                    CliKey::ErrAutostartWriteFailed,
+                    &[&String::from_utf8_lossy(&output.stderr)],
                 ));
             }
         }
@@ -559,9 +567,9 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
         "skipped_unchanged": skipped,
         "autostart": autostart,
         "hint": if cfg!(windows) {
-            "请从安装目录启动 agentbell.exe；若已有旧实例在运行，先退出旧实例。"
+            tr(CliKey::HintStartWindows)
         } else {
-            "请从安装目录启动 agentbell；建议把它加入系统的登录自启动项。"
+            tr(CliKey::HintStartUnix)
         }
     }))
 }
@@ -575,7 +583,7 @@ fn install(agent: &str, dry_run: bool, dump_stdin: bool) -> Result<Value, String
         "codex" => integrations::install_codex(dry_run),
         "trae" | "trae-cn" => integrations::install_trae(dry_run),
         "dsh" => integrations::install_dsh(dry_run, None),
-        other => Err(format!("暂不支持的智能体：{other}")),
+        other => Err(trf(CliKey::ErrAgentUnsupported, &[other])),
     }
 }
 
@@ -590,18 +598,18 @@ fn mcp_source() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?
         .parent()
         .map(|p| p.join(exe_name))
-        .ok_or_else(|| format!("无法定位 {exe_name}"))?;
+        .ok_or_else(|| trf(CliKey::ErrLocateExe, &[exe_name]))?;
     if sibling.exists() {
         Ok(sibling)
     } else {
-        Err(format!("未找到 {exe_name}（尝试过 {}）", sibling.display()))
+        Err(trf(CliKey::ErrExeNotFoundTried, &[exe_name, &sibling.display().to_string()]))
     }
 }
 
 fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
     let config_path = zcode_config_path()?;
     let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
-    let mut cfg: Value = serde_json::from_str(&raw).map_err(|e| format!("配置不是合法 JSON：{e}"))?;
+    let mut cfg: Value = serde_json::from_str(&raw).map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
     let exe = paths::cli_source()
         .map_err(|e| e.to_string())?
         .to_string_lossy()
@@ -609,21 +617,21 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
 
     let root = cfg
         .as_object_mut()
-        .ok_or_else(|| "配置顶层不是对象".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrConfigTopNotObject).to_string())?;
 
     let mut changes: Vec<String> = Vec::new();
 
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let hooks_obj = hooks
         .as_object_mut()
-        .ok_or_else(|| "hooks 不是对象".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrHooksNotObject).to_string())?;
     if !hooks_obj
         .get("enabled")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
         hooks_obj.insert("enabled".into(), json!(true));
-        changes.push("hooks.enabled = true（注意：总开关打开后，配置里其他闲置 hooks 也会启用）".into());
+        changes.push(tr(CliKey::ChangeHooksEnabled).into());
     }
     hooks_obj
         .entry("timeoutMs")
@@ -642,15 +650,16 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         })
         .unwrap_or(0);
     if user_hooks > 0 {
-        changes.push(format!(
-            "检测到 {user_hooks} 条用户已有的通知 hook：原样保留，AgentBell 条目追加在其后（链式转发，两边都会触发）"
+        changes.push(trf(
+            CliKey::ChangeUserHooksKept,
+            &[&user_hooks.to_string()],
         ));
     }
 
     let events = hooks_obj.entry("events").or_insert_with(|| json!({}));
     let events_obj = events
         .as_object_mut()
-        .ok_or_else(|| "hooks.events 不是对象".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrHooksEventsNotObject).to_string())?;
 
     for (native, mapped) in [
         ("UserPromptSubmit", "prompt"),
@@ -662,12 +671,12 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
             .entry(native)
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .ok_or_else(|| format!("hooks.events.{native} 不是数组"))?;
+            .ok_or_else(|| trf(CliKey::ErrHooksEventNotArray, &[native]))?;
         let before = arr.len();
         arr.retain(|entry| !is_managed_entry(entry));
         arr.push(json!({ "hooks": [managed_hook(&exe, "zcode", mapped, dump_stdin)] }));
         if arr.len() != before {
-            changes.push(format!("events.{native} 已更新 AgentBell 条目"));
+            changes.push(trf(CliKey::ChangeEventUpdated, &[native]));
         }
     }
 
@@ -679,12 +688,12 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
             .or_insert_with(|| json!({ "servers": {} }));
         let servers = mcp
             .as_object_mut()
-            .ok_or_else(|| "mcp 不是对象".to_string())?
+            .ok_or_else(|| tr(CliKey::ErrMcpNotObject).to_string())?
             .entry("servers".to_string())
             .or_insert_with(|| json!({}));
         let servers_obj = servers
             .as_object_mut()
-            .ok_or_else(|| "mcp.servers 不是对象".to_string())?;
+            .ok_or_else(|| tr(CliKey::ErrMcpServersNotObject).to_string())?;
         let existing = servers_obj.get("agentbell");
         let target = json!({
             "type": "stdio",
@@ -694,7 +703,7 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         });
         if existing != Some(&target) {
             servers_obj.insert("agentbell".into(), target);
-            changes.push("mcp.servers.agentbell = stdio 接口服务".into());
+            changes.push(tr(CliKey::ChangeMcpRegistered).into());
         }
     }
 
@@ -718,18 +727,18 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         backed_up = integrations::backup_to_data_dir("zcode", &config_path)?;
 
         let tmp = config_path.with_extension("json.agentbell-tmp");
-        std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
-        std::fs::rename(&tmp, &config_path).map_err(|e| format!("替换失败：{e}"))?;
+        std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| trf(CliKey::ErrWriteFailed, &[&e.to_string()]))?;
+        std::fs::rename(&tmp, &config_path).map_err(|e| trf(CliKey::ErrReplaceFailed, &[&e.to_string()]))?;
     }
 
     // 技能包：~/.zcode/skills 自动发现，无需登记。
     if let Some(skill_dir) = paths::zcode_skill_dir() {
         let target = skill_dir.join("agentbell-notify").join("SKILL.md");
         std::fs::create_dir_all(target.parent().unwrap_or(&skill_dir))
-            .map_err(|e| format!("创建技能目录失败：{e}"))?;
-        std::fs::write(&target, SKILL_MD).map_err(|e| format!("写入技能失败：{e}"))?;
+            .map_err(|e| trf(CliKey::ErrCreateSkillDirFailed, &[&e.to_string()]))?;
+        std::fs::write(&target, SKILL_MD).map_err(|e| trf(CliKey::ErrWriteSkillFailed, &[&e.to_string()]))?;
         skill_installed = true;
-        changes.push("技能包 agentbell-notify 已写入 ~/.zcode/skills".into());
+        changes.push(tr(CliKey::ChangeSkillWrittenZcode).into());
     }
 
     let mut out = json!({
@@ -737,14 +746,14 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         "agent": "zcode",
         "path": config_path.to_string_lossy(),
         "changes": changes,
-        "action": "请新建一个 ZCode 会话，hooks 才会生效"
+        "action": tr(CliKey::ActionNewZcodeSessionHooks)
     });
     if let Some(backup) = backed_up {
         out["backups"] = json!([backup.to_string_lossy()]);
     }
     if dump_stdin {
         out["dump_stdin"] = json!(true);
-        out["dump_hint"] = json!("真实 payload 落盘在 %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json，采集完请重跑 install 去掉该开关");
+        out["dump_hint"] = json!(tr(CliKey::DumpHintZcode));
     }
     if let Some(mcp_exe) = has_mcp {
         out["mcp"] = json!(mcp_exe.to_string_lossy());
@@ -759,7 +768,7 @@ fn uninstall(agent: &str, dry_run: bool) -> Result<Value, String> {
     match agent {
         "zcode" => {
             if dry_run {
-                return Err("ZCode 卸载暂不支持 --dry-run".into());
+                return Err(tr(CliKey::ErrZcodeUninstallNoDryRun).into());
             }
             uninstall_zcode(agent)
         }
@@ -769,13 +778,13 @@ fn uninstall(agent: &str, dry_run: bool) -> Result<Value, String> {
         "codex" => integrations::uninstall_codex(dry_run),
         "trae" | "trae-cn" => integrations::uninstall_trae(dry_run),
         "dsh" => integrations::uninstall_dsh(dry_run, None),
-        other => Err(format!("暂不支持的智能体：{other}")),
+        other => Err(trf(CliKey::ErrAgentUnsupported, &[other])),
     }
 }
 
 fn uninstall_zcode(agent: &str) -> Result<Value, String> {
     if agent != "zcode" {
-        return Err(format!("暂不支持的智能体：{agent}"));
+        return Err(trf(CliKey::ErrAgentUnsupported, &[agent]));
     }
     let config_path = zcode_config_path()?;
 
@@ -789,11 +798,11 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
             restored = report.restored.into_iter().map(|(p, _)| p).collect();
             for original in &report.skipped {
                 restore_note
-                    .push_str(&format!("备份已过期（原文件不存在）：{}；", original.display()));
+                    .push_str(&trf(CliKey::NoteBackupExpired, &[&original.display().to_string()]));
             }
         }
         Err(e) => {
-            restore_note = format!("备份还原中断（备份已保留，可修复后重跑卸载）：{e}；");
+            restore_note = trf(CliKey::NoteRestoreInterrupted, &[&e]);
         }
     }
     let config_reverted = !restored.is_empty();
@@ -804,7 +813,7 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
         // 无备份可还原：精确移除 hooks 与 MCP 里 AgentBell 自己登记的条目。
         let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
         let mut cfg: Value =
-            serde_json::from_str(&raw).map_err(|e| format!("配置不是合法 JSON：{e}"))?;
+            serde_json::from_str(&raw).map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
 
         if let Some(events) = cfg
             .get_mut("hooks")
@@ -840,8 +849,8 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
         if removed > 0 || mcp_removed {
             let rendered = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
             let tmp = config_path.with_extension("json.agentbell-tmp");
-            std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
-            std::fs::rename(&tmp, &config_path).map_err(|e| format!("替换失败：{e}"))?;
+            std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| trf(CliKey::ErrWriteFailed, &[&e.to_string()]))?;
+            std::fs::rename(&tmp, &config_path).map_err(|e| trf(CliKey::ErrReplaceFailed, &[&e.to_string()]))?;
         }
     }
 
@@ -856,7 +865,7 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
 
     if !config_reverted && removed == 0 && !mcp_removed && !skill_removed && restore_note.is_empty()
     {
-        return Ok(json!({"ok": true, "agent": "zcode", "removed": 0, "note": "没有找到 AgentBell 托管条目"}));
+        return Ok(json!({"ok": true, "agent": "zcode", "removed": 0, "note": tr(CliKey::NoteNoManagedEntries)}));
     }
 
     let mut out = json!({
@@ -866,7 +875,7 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
         "removed": removed,
         "mcp_removed": mcp_removed,
         "skill_removed": skill_removed,
-        "action": "请新建一个 ZCode 会话使变更生效"
+        "action": tr(CliKey::ActionNewZcodeSessionApply)
     });
     if config_reverted {
         out["restored"] = json!(
@@ -875,7 +884,7 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
                 .map(|p| p.to_string_lossy().to_string())
                 .collect::<Vec<_>>()
         );
-        out["note"] = json!("已用安装前备份整体还原配置文件（安装后手工改动也回到安装前状态）");
+        out["note"] = json!(tr(CliKey::NoteRestoredFromBackup));
     }
     if !restore_note.is_empty() {
         out["restore_note"] = json!(restore_note);
@@ -905,7 +914,7 @@ fn workbuddy_health(home: &Path) -> Value {
                 .is_some()
         })
         .unwrap_or(false);
-    checks.push(("插件注册", registered, registry.to_string_lossy().to_string()));
+    checks.push((tr(CliKey::WbItemPluginRegistered), registered, registry.to_string_lossy().to_string()));
 
     let settings = base.join("settings.json");
     let enabled = std::fs::read_to_string(&settings)
@@ -918,7 +927,7 @@ fn workbuddy_health(home: &Path) -> Value {
                 == Some(true)
         })
         .unwrap_or(false);
-    checks.push(("插件启用", enabled, "enabledPlugins".into()));
+    checks.push((tr(CliKey::WbItemPluginEnabled), enabled, "enabledPlugins".into()));
 
     let known = plugins.join("known_marketplaces.json");
     let market_ok = std::fs::read_to_string(&known)
@@ -926,7 +935,7 @@ fn workbuddy_health(home: &Path) -> Value {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .map(|v| v.get("agentbell-local").is_some())
         .unwrap_or(false);
-    checks.push(("本地市场", market_ok, "agentbell-local".into()));
+    checks.push((tr(CliKey::WbItemLocalMarket), market_ok, "agentbell-local".into()));
 
     let hooks_path = plugin_root.join("hooks").join("hooks.json");
     let hook_count = std::fs::read_to_string(&hooks_path)
@@ -934,7 +943,7 @@ fn workbuddy_health(home: &Path) -> Value {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.get("hooks").and_then(|h| h.as_object()).map(|o| o.len()))
         .unwrap_or(0);
-    checks.push(("Hook 事件", hook_count >= 6, format!("{hook_count} 个事件")));
+    checks.push((tr(CliKey::WbItemHookEvents), hook_count >= 6, trf(CliKey::WbHookEventsDetail, &[&hook_count.to_string()])));
 
     let cli = plugin_root.join(paths::cli_exe_name());
     let cli_ok = cli.exists();
@@ -952,36 +961,42 @@ fn workbuddy_health(home: &Path) -> Value {
                 .map(|c| Path::new(c).exists())
         })
         .unwrap_or(false);
-    checks.push(("MCP 服务", mcp_ok, mcp_config.to_string_lossy().to_string()));
+    checks.push((tr(CliKey::WbItemMcpService), mcp_ok, mcp_config.to_string_lossy().to_string()));
 
     let skill = base
         .join("skills")
         .join("agentbell-notify")
         .join("SKILL.md");
     let skill_ok = skill.exists();
-    checks.push(("技能包", skill_ok, skill.to_string_lossy().to_string()));
+    checks.push((tr(CliKey::WbItemSkill), skill_ok, skill.to_string_lossy().to_string()));
 
     let total = checks.len();
     let passed = checks.iter().filter(|(_, ok, _)| *ok).count();
     let missing: Vec<String> = checks
         .iter()
         .filter(|(_, ok, _)| !*ok)
-        .map(|(name, _, detail)| format!("{name}（{detail}）"))
+        .map(|(name, _, detail)| trf(CliKey::WbCheckWithDetail, &[name, detail]))
         .collect();
     let detail = if missing.is_empty() {
-        format!("{passed}/{total} 项通过：插件已启用、{hook_count} 个 hook、MCP、Skill")
+        trf(
+            CliKey::WbAllPassed,
+            &[&passed.to_string(), &total.to_string(), &hook_count.to_string()],
+        )
     } else {
-        format!("{passed}/{total} 项通过；未通过：{}", missing.join("；"))
+        trf(
+            CliKey::WbSomeFailed,
+            &[&passed.to_string(), &total.to_string(), &missing.join(tr(CliKey::SepItems))],
+        )
     };
     json!({
-        "item": "WorkBuddy 接入",
+        "item": trf(CliKey::ItemAgentIntegration, &["WorkBuddy"]),
         "status": if missing.is_empty() { "pass" } else { "warn" },
         "detail": detail,
         "checks": checks
             .iter()
             .map(|(name, ok, d)| json!({"item": name, "ok": ok, "detail": d}))
             .collect::<Vec<_>>(),
-        "fix": if missing.is_empty() { "" } else { "运行 agentbell-cli install --agent workbuddy" },
+        "fix": if missing.is_empty() { String::new() } else { trf(CliKey::FixRunInstall, &["workbuddy"]) },
     })
 }
 
@@ -990,8 +1005,8 @@ fn doctor() -> Value {
 
     let status = runtime().block_on(ipc::send_command("status", json!({})));
     items.push(match &status {
-        Ok(v) => json!({"item": "后台进程", "status": "pass", "detail": v}),
-        Err(e) => json!({"item": "后台进程", "status": "fail", "detail": e, "fix": format!("启动 {}", paths::daemon_exe_name())}),
+        Ok(v) => json!({"item": tr(CliKey::ItemDaemonProcess), "status": "pass", "detail": v}),
+        Err(e) => json!({"item": tr(CliKey::ItemDaemonProcess), "status": "fail", "detail": e, "fix": trf(CliKey::FixStartDaemon, &[paths::daemon_exe_name()])}),
     });
 
     let config = zcode_config_path();
@@ -1046,24 +1061,29 @@ fn doctor() -> Value {
 
             if count > 0 && enabled && missing_exe.is_empty() {
                 json!({
-                    "item": "ZCode 接入",
+                    "item": trf(CliKey::ItemAgentIntegration, &["ZCode"]),
                     "status": "pass",
-                    "detail": format!("{count} 个托管条目，hooks.enabled=true；MCP {}；技能包 {}",
-                        if mcp_ok {"已登记"} else {"未登记"},
-                        if skill_ok {"已安装"} else {"未安装"}),
+                    "detail": trf(
+                        CliKey::ZcodeDetailPass,
+                        &[
+                            &count.to_string(),
+                            if mcp_ok { tr(CliKey::WordRegistered) } else { tr(CliKey::WordNotRegistered) },
+                            if skill_ok { tr(CliKey::WordInstalled) } else { tr(CliKey::WordNotInstalled) },
+                        ],
+                    ),
                 })
             } else if !missing_exe.is_empty() {
                 json!({
-                    "item": "ZCode 接入",
+                    "item": trf(CliKey::ItemAgentIntegration, &["ZCode"]),
                     "status": "fail",
-                    "detail": format!("托管条目指向不存在的程序：{}", missing_exe.join("；")),
-                    "fix": "运行 agentbell-cli setup 后再 install --agent zcode",
+                    "detail": trf(CliKey::ZcodeDetailMissingExe, &[&missing_exe.join(tr(CliKey::SepItems))]),
+                    "fix": trf(CliKey::FixSetupThenInstall, &["zcode"]),
                 })
             } else {
-                json!({"item": "ZCode 接入", "status": "warn", "detail": "未接入或 hooks 未启用", "fix": "运行 agentbell-cli install --agent zcode"})
+                json!({"item": trf(CliKey::ItemAgentIntegration, &["ZCode"]), "status": "warn", "detail": tr(CliKey::ZcodeDetailNotConnected), "fix": trf(CliKey::FixRunInstall, &["zcode"])})
             }
         }
-        Err(e) => json!({"item": "ZCode 接入", "status": "warn", "detail": e}),
+        Err(e) => json!({"item": trf(CliKey::ItemAgentIntegration, &["ZCode"]), "status": "warn", "detail": e}),
     });
 
     if let Some(home) = paths::home_dir() {
@@ -1089,10 +1109,10 @@ fn doctor() -> Value {
             })
             .unwrap_or(false);
         items.push(json!({
-            "item": "Claude Code 接入",
+            "item": trf(CliKey::ItemAgentIntegration, &["Claude Code"]),
             "status": if cc_ok {"pass"} else {"warn"},
             "detail": cc_settings.to_string_lossy(),
-            "fix": "运行 agentbell-cli install --agent claudecode",
+            "fix": trf(CliKey::FixRunInstall, &["claudecode"]),
         }));
 
         let qoder_registry = home
@@ -1109,10 +1129,10 @@ fn doctor() -> Value {
             })
             .is_some();
         items.push(json!({
-            "item": "Qoder CN 接入",
+            "item": trf(CliKey::ItemAgentIntegration, &["Qoder CN"]),
             "status": if qoder_ok {"pass"} else {"warn"},
             "detail": qoder_registry.to_string_lossy(),
-            "fix": "运行 agentbell-cli install --agent qodercn",
+            "fix": trf(CliKey::FixRunInstall, &["qodercn"]),
         }));
 
         items.push(workbuddy_health(&home));
@@ -1151,20 +1171,23 @@ fn doctor() -> Value {
             .join("SKILL.md")
             .exists();
         items.push(json!({
-            "item": "Trae 接入",
+            "item": trf(CliKey::ItemAgentIntegration, &["Trae"]),
             "status": if trae_hook_count >= 3 && trae_skill {"pass"} else {"warn"},
-            "detail": format!(
-                "{}（{trae_hook_count} 个托管 hook；技能包 {}；需在 Trae 设置 > Hooks 开启全局 Hook 并选「本地自动运行」）",
-                trae_hooks.to_string_lossy(),
-                if trae_skill {"已安装"} else {"未安装"}
+            "detail": trf(
+                CliKey::TraeDetail,
+                &[
+                    &trae_hooks.to_string_lossy(),
+                    &trae_hook_count.to_string(),
+                    if trae_skill { tr(CliKey::WordInstalled) } else { tr(CliKey::WordNotInstalled) },
+                ],
             ),
-            "fix": "运行 agentbell-cli install --agent trae",
+            "fix": trf(CliKey::FixRunInstall, &["trae"]),
         }));
     }
 
     items.push(match codex_health::config_path() {
         Ok(config) => codex_health::check(&config),
-        Err(error) => json!({"item": "Codex 接入", "status": "warn", "detail": error}),
+        Err(error) => json!({"item": trf(CliKey::ItemAgentIntegration, &["Codex"]), "status": "warn", "detail": error}),
     });
 
     items.push(integrations::dsh_health());
@@ -1176,7 +1199,7 @@ fn doctor() -> Value {
         .and_then(|_| std::fs::write(paths::data_dir().join("doctor.tmp"), b"ok"))
         .is_ok();
     items.push(json!({
-        "item": "数据目录",
+        "item": tr(CliKey::ItemDataDir),
         "status": if writable {"pass"} else {"fail"},
         "detail": paths::data_dir().to_string_lossy(),
     }));
@@ -1195,14 +1218,14 @@ fn doctor() -> Value {
 }
 
 fn print_doctor(report: &Value) {
-    println!("AgentBell 自检 {}", agentbell_core::VERSION);
+    println!("{}", trf(CliKey::DoctorTitle, &[agentbell_core::VERSION]));
     if let Some(items) = report.get("items").and_then(|i| i.as_array()) {
         for item in items {
             let state = item.get("status").and_then(|s| s.as_str()).unwrap_or("?");
             let mark = match state {
-                "pass" => "通过",
-                "warn" => "警告",
-                _ => "失败",
+                "pass" => tr(CliKey::DoctorPass),
+                "warn" => tr(CliKey::DoctorWarn),
+                _ => tr(CliKey::DoctorFail),
             };
             let name = item.get("item").and_then(|s| s.as_str()).unwrap_or("");
             let detail = item
@@ -1215,7 +1238,7 @@ fn print_doctor(report: &Value) {
                 .and_then(|f| f.as_str())
                 .filter(|f| !f.is_empty())
             {
-                println!("       修复：{fix}");
+                println!("{}", trf(CliKey::DoctorFixLine, &[fix]));
             }
         }
     }

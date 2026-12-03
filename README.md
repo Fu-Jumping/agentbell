@@ -6,20 +6,20 @@ AI 编程助手干完活，屏幕右下角弹一张卡片告诉你——不用�
 
 ## English Summary
 
-AgentBell is an open-source desktop reminder tool that bridges AI coding assistants and their human users. When an assistant finishes a task, waits for your confirmation, or hits an error, AgentBell pops up an always-on-top notification card in the bottom-right corner of the screen — without stealing focus — and backs it with a sound and a Chinese voice announcement. Assistants forward these events through hooks or MCP, so you can walk away from the terminal and get told the moment your attention is needed. It ships as four pieces (a tray app, a CLI, an MCP service and a skill package), currently fully working on Windows, with macOS and Linux support ready and pending on-device verification, licensed under MIT.
+AgentBell is an open-source desktop reminder tool that bridges AI coding assistants and their human users. When an assistant finishes a task, waits for your confirmation, or hits an error, AgentBell pops up an always-on-top notification card in the bottom-right corner of the screen — without stealing focus — and backs it with a sound and a voice announcement (the voice follows the interface language). Assistants forward these events through hooks or MCP, so you can walk away from the terminal and get told the moment your attention is needed. It ships as four pieces (a tray app, a CLI, an MCP service and a skill package), currently fully working on Windows, with macOS and Linux support ready and pending on-device verification, licensed under MIT.
 
 ## 它解决什么问题
 
 现在很多人用 AI 编程助手（就是在终端或编辑器里替你写代码、改代码的 AI，比如 ZCode、Claude Code、Codex）。让它干活之后，你通常会切到别的窗口去忙别的——但助手干完活、停下来等你确认某个操作、或者出了错的时候，界面上往往没有任何醒目的提示。等你几分钟后切回来，才发现它早就停在那儿干等，时间就这么浪费掉了。
 
-AgentBell 补上的就是"喊人"这个环节：助手一有动静，屏幕右下角弹出一张置顶小卡片（一直浮在所有窗口最上面，但不会抢走你正在打字的窗口的焦点，你手上的活完全不受影响），同时播放提示音，并用中文把提醒内容念出来。人不在电脑前也能听见，切回来一眼就能看到卡片。
+AgentBell 补上的就是"喊人"这个环节：助手一有动静，屏幕右下角弹出一张置顶小卡片（一直浮在所有窗口最上面，但不会抢走你正在打字的窗口的焦点，你手上的活完全不受影响），同时播放提示音，并用语音把提醒内容念出来。人不在电脑前也能听见，切回来一眼就能看到卡片。
 
 ## 功能特性
 
 - **置顶卡片，按级别着色**：任务完成（绿色对勾）、需要你确认（琥珀色旗标）、运行出错（红色叉），一眼分清轻重缓急。
 - **不抢焦点**：卡片弹出时你正在输入、看视频、开会都不受影响。
 - **提示音分级**：完成、待确认、异常使用不同的音效，听声音就知道事情大小；也可以换用自己的音频（设置页选一次 WAV / MP3，会自动复制到本机，原文件删了也不影响）。
-- **中文语音播报**：把提醒内容读出来，离开屏幕也能收到消息。
+- **语音播报**：把提醒内容读出来，离开屏幕也能收到消息；朗读人声随界面语言挑选（简中 / 繁中 / 英文 / 日文 / 西文）。
 - **重复提醒合并**：同一件事 5 秒内反复触发只弹一次卡片并显示累计次数；对「已完成」再做内容指纹去重，宿主 60 秒后补发的同一份最终结果也不会再响一次（新一轮任务不受影响）。
 - **出错提醒默认静默**：写代码时命令失败、工具重试属于工作常态，这类"运行出错"提醒默认不弹卡片、不出声，也不会把过程性报错刷成一片；需要时在设置里打开"运行出错时弹卡片"即可恢复。
 - **自动收起有倒计时**：会自动消失的卡片底部有一条细进度条，走到头就收起；需要你确认的卡片没有进度条，会一直留着。
@@ -35,7 +35,7 @@ AgentBell 补上的就是"喊人"这个环节：助手一有动静，屏幕右�
   - 所有设置更改自动保存并立即生效（换位置时已挂着的卡片会立刻挪过去）；任意视图按 Ctrl+F 自动切到设置并聚焦搜索框（↑↓ 选结果、回车直达）；选项组里可用方向键换档；本次运行期间记住上次的大小、位置、视图、页签与设置分类，程序重启后回到默认首页「概览」。
 - **单实例运行**：不小心重复启动也不会开出多个程序。
 - **主题联动与多屏定位**：在设置里切换「提醒界面主题」（跟随系统 / 深色 / 浅色）时，主界面与右下角小卡片、细横条、遮罩、悬浮胶囊一起即时换色；多显示器不同缩放比例下自动正确定位。
-- **多语言支持**：简体中文 / 繁體中文 / English 三语，默认「跟随系统语言」（auto）——按 Windows 显示语言自动判断（繁体中文地区如台湾 / 香港 / 澳门认成繁體中文，其余中文认成简体中文，非中文认成英文），老用户升级后同样自动跟随；在「设置 → 常规 → 界面语言」可随时手动锁定，改完不用重启立即生效。桌面全部五扇窗口（主界面、角落卡片与细横条、全屏遮罩、悬浮胶囊、边缘光晕标题）、托盘菜单、Windows 系统通知、设置搜索、导出表格列名与文件选择框、语音播报话术与朗读人声挑选一起随语言联动；繁体中文采用台湾常用界面用语（設定／通知／確認／儲存／資料夾），不是简体字逐字转换。外部助手发来的原文（对话标题、摘要、报错、真实项目目录名、品牌专名）一律原样保留不做翻译；命令行查额度 / 安装 / 自检与 DSH 审批文案的三语支持留待后续版本。真机点验步骤见 [docs/精简说明与多语言点验清单.md](docs/精简说明与多语言点验清单.md)。
+- **多语言支持**：简体中文 / 繁體中文 / English / 日本語 / Español 五语，默认「跟随系统语言」（auto）——按 Windows 显示语言自动判断（繁体中文地区如台湾 / 香港 / 澳门认成繁體中文，其余中文认成简体中文，日语系统认成日本語，西班牙语系统认成 Español，其他语言认成英文），老用户升级后同样自动跟随；在「设置 → 常规 → 界面语言」的下拉框里可随时手动锁定（跟随系统 / 简体中文 / 繁體中文 / English / 日本語 / Español，语言名始终保持各自的母语写法），改完不用重启立即生效。桌面全部五扇窗口（主界面、角落卡片与细横条、全屏遮罩、悬浮胶囊、边缘光晕标题）、托盘菜单、Windows 系统通知、设置搜索、导出表格列名与文件选择框、语音播报话术与朗读人声挑选一起随语言联动；繁体中文采用台湾常用界面用语（設定／通知／確認／儲存／資料夾），不是简体字逐字转换；日语、西班牙语两套译文由机器初翻，尚未经母语者逐条校对。外部助手发来的原文（对话标题、摘要、报错、真实项目目录名、品牌专名）一律原样保留不做翻译；命令行查额度 / 安装 / 自检与 DSH 审批文案的多语言支持留待后续版本。真机点验步骤见 [docs/精简说明与多语言点验清单.md](docs/精简说明与多语言点验清单.md)。
 - **托盘菜单**（托盘：屏幕右下角时钟旁边那一排常驻小图标）：发送测试提醒 / 显示最后一条 / 待处理列表 / 历史提醒 / 静音（30 分钟 / 1 小时 / 3 小时 / 暂停恢复 / 取消静音）/ 会议模式（30 分钟 / 1 小时 / 2 小时 / 关闭）/ 主界面 / 退出 AgentBell；左键点图标默认保持「智能切换」（待处理达到 2 条及以上时打开主界面「列表 → 待处理」，否则在角落显示最后一条）。
 
 ## 工作原理

@@ -451,7 +451,7 @@
 
   <div id="list" class="listcard surface level-2">
     <div class="lhead">
-      <div class="ltitle"><span class="ldot"></span>待处理提醒</div>
+      <div class="ltitle"><span class="ldot"></span><span id="listTitleText">待处理提醒</span></div>
       <button id="lclose" class="minibtn" type="button" title="收起">×</button>
     </div>
     <div id="litems" class="litems"></div>
@@ -463,7 +463,7 @@
 
   <div id="history" class="listcard surface level-1">
     <div class="lhead">
-      <div class="ltitle"><span class="ldot"></span>历史提醒</div>
+      <div class="ltitle"><span class="ldot"></span><span id="histTitleText">历史提醒</span></div>
       <button id="hclose" class="minibtn" type="button" title="收起">×</button>
     </div>
     <div id="hitems" class="litems"></div>
@@ -490,24 +490,119 @@
     // 跳转必须带上这个 id，否则会把用户送到上一条提醒的会话去。
     let shownId = "";
 
+    // ---------------- 三语界面（第 3 波多语言界面） ----------------
+    // 简中 / 地道繁中 / 自然英文。HTML 初值保持简中；后台换语言时经
+    // window.agentbellLang 推送（apply_language），页面就地换静态文字——
+    // 挂在屏上的卡片/列表/历史数据由宿主按新语言重推（带翻译后的字段），
+    // 动态文案（落点按钮、相对时间、计数行）经 tr() 按当前语言取词。
+    const I18N = {
+      zh_cn: {
+        badge_default: "提醒", time_just_now: "刚刚",
+        time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前", time_day_ago: "{} 天前",
+        title_waiting: "等待提醒", project_local: "本机",
+        btn_open_project: "打开项目", btn_ack: "知道了", btn_ack_again: "再点一次确认",
+        list_title: "待处理提醒", list_close_title: "收起", list_ack_all: "全部确认",
+        hist_title: "历史提醒", bar_close_title: "点击收起",
+        handoff_session: "打开对话", handoff_workspace: "打开项目",
+        handoff_app: "打开窗口", handoff_directory: "打开目录",
+        handoff_trae: "回到 Trae", handoff_dsh: "打开 DSH",
+        fallback_agent: "智能体", fallback_event: "提醒", fallback_title: "未命名对话",
+        row_ack_title: "确认这一条",
+        list_count: "{} 条待处理 · 点击行查看 · × 确认单条",
+        hist_empty: "还没有历史记录，之后弹出的提醒都会留在这里",
+        hist_count: "{} 条历史 · 最新在前 · 点击行回到对话",
+        card_session_title: "会话 {}"
+      },
+      zh_tw: {
+        badge_default: "提醒", time_just_now: "剛剛",
+        time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前", time_day_ago: "{} 天前",
+        title_waiting: "等待提醒", project_local: "本機",
+        btn_open_project: "開啟專案", btn_ack: "知道了", btn_ack_again: "再點一次確認",
+        list_title: "待處理提醒", list_close_title: "收起", list_ack_all: "全部確認",
+        hist_title: "歷史提醒", bar_close_title: "點擊收起",
+        handoff_session: "開啟對話", handoff_workspace: "開啟專案",
+        handoff_app: "開啟視窗", handoff_directory: "開啟資料夾",
+        handoff_trae: "回到 Trae", handoff_dsh: "開啟 DSH",
+        fallback_agent: "智慧型助理", fallback_event: "提醒", fallback_title: "未命名對話",
+        row_ack_title: "確認這一筆",
+        list_count: "{} 筆待處理 · 點行查看 · × 確認單筆",
+        hist_empty: "還沒有歷史紀錄，之後彈出的提醒都會留在這裡",
+        hist_count: "{} 筆歷史 · 最新在前 · 點行回到對話",
+        card_session_title: "對話 {}"
+      },
+      en: {
+        badge_default: "Notice", time_just_now: "just now",
+        time_min_ago: "{} min ago", time_hour_ago: "{} hr ago", time_day_ago: "{} d ago",
+        title_waiting: "Waiting for reminders", project_local: "This device",
+        btn_open_project: "Open project", btn_ack: "Got it", btn_ack_again: "Click again to confirm",
+        list_title: "Pending reminders", list_close_title: "Collapse", list_ack_all: "Acknowledge all",
+        hist_title: "Reminder history", bar_close_title: "Click to collapse",
+        handoff_session: "Open chat", handoff_workspace: "Open project",
+        handoff_app: "Open window", handoff_directory: "Open folder",
+        handoff_trae: "Back to Trae", handoff_dsh: "Open DSH",
+        fallback_agent: "Assistant", fallback_event: "Notice", fallback_title: "Unnamed conversation",
+        row_ack_title: "Acknowledge this one",
+        list_count: "{} pending · click a row to view · × acknowledges one",
+        hist_empty: "No history yet; reminders from now on will be kept here",
+        hist_count: "{} entries · newest first · click a row to open",
+        card_session_title: "Session {}"
+      }
+    };
+    let uiLang = "zh_cn";
+    function tr(key) {
+      const pack = I18N[uiLang] || I18N.zh_cn;
+      return pack[key] !== undefined ? pack[key] : I18N.zh_cn[key];
+    }
+    function trf(key, value) {
+      return tr(key).replace("{}", String(value));
+    }
+    // 静态文字就地换语言（标题、按钮、提示）。
+    function applyI18nDom() {
+      document.getElementById("listTitleText").textContent = tr("list_title");
+      document.getElementById("histTitleText").textContent = tr("hist_title");
+      document.getElementById("lclose").title = tr("list_close_title");
+      document.getElementById("hclose").title = tr("list_close_title");
+      document.getElementById("lackall").textContent = tr("list_ack_all");
+      barEl.title = tr("bar_close_title");
+      document.documentElement.lang = uiLang === "en" ? "en" : uiLang === "zh_tw" ? "zh-TW" : "zh-CN";
+    }
+    // 最近一次展示的数据缓存（第 3 波）：换语言时按同一份数据原地重画整屏，
+    // 落点按钮、相对时间、计数行与空态都按新语言取词（数据字段本身已由宿主
+    // 按语言翻译过，这里重画不再改写数据）。
+    let lastShowData = null;
+    let lastShowOpts = null;
+    let lastListData = null;
+    let lastHistData = null;
+    window.agentbellLang = function (code) {
+      const next = I18N[code] ? code : "zh_cn";
+      if (next === uiLang) return;
+      uiLang = next;
+      applyI18nDom();
+      if (mode === "card" && lastShowData) {
+        window.agentbellShow(lastShowData, lastShowOpts);
+      } else if (mode === "bar" && lastShowData) {
+        window.agentbellShowBar(lastShowData);
+      } else if (mode === "list" && lastListData) {
+        window.agentbellShowList(lastListData);
+      } else if (mode === "history" && lastHistData) {
+        window.agentbellShowHistory(lastHistData);
+      }
+    };
+
     const ICONS = {
       1: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.6l3.1 3.1L13 4.8"/></svg>',
       2: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 13.6V2.8m0 .4h7L9.2 6.2l2 3h-7"/></svg>',
       3: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
     };
 
-    // 落点档位 → 按钮文案。后端保证 handoff 有值就意味着 cwd 或深链至少有一个可用。
-    const HANDOFF_LABEL = {
-      session: "打开对话",
-      workspace: "打开项目",
-      app: "打开窗口",
-      directory: "打开目录"
-    };
-    // Trae 没有会话级路由：点击只会把已在运行的 Trae 窗口带到前台（未运行才打开项目），
-    // 文案直接说明行为，避免用户以为会另开一个项目窗口。
-    // DSH 的深链只认 dsh://open（只把窗口带到前台），文案直说「打开 DSH」，
-    // 免得用户以为会直接跳到那条对话。
-    const AGENT_HANDOFF_LABEL = { trae: "回到 Trae", dsh: "打开 DSH" };
+    // 落点档位 → 按钮文案（按当前语言取词）。后端保证 handoff 有值就意味着
+    // cwd 或深链至少有一个可用。
+    function handoffLabel(kind) {
+      return tr("handoff_" + kind);
+    }
+    function agentHandoffLabel(kind) {
+      return tr("handoff_" + kind);
+    }
 
     function invoke(command, args) {
       if (window.__TAURI__ && window.__TAURI__.core) {
@@ -578,7 +673,7 @@
     document.getElementById("ack").addEventListener("click", () => invoke("ack_click"));
     window.agentbellAckArm = function (armed) {
       const btn = document.getElementById("ack");
-      btn.textContent = armed ? "再点一次确认" : "知道了";
+      btn.textContent = armed ? tr("btn_ack_again") : tr("btn_ack");
       btn.classList.toggle("confirming", Boolean(armed));
     };
     document.getElementById("open").addEventListener("click", () =>
@@ -607,13 +702,13 @@
 
     function relativeTime(iso) {
       const then = new Date(iso).getTime();
-      if (Number.isNaN(then)) return "刚刚";
+      if (Number.isNaN(then)) return tr("time_just_now");
       const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
-      if (seconds < 60) return "刚刚";
-      if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
-      if (seconds < 86400) return Math.floor(seconds / 3600) + " 小时前";
+      if (seconds < 60) return tr("time_just_now");
+      if (seconds < 3600) return trf("time_min_ago", Math.floor(seconds / 60));
+      if (seconds < 86400) return trf("time_hour_ago", Math.floor(seconds / 3600));
       // 历史条目可能是几天前的：超过一天按天计。
-      return Math.floor(seconds / 86400) + " 天前";
+      return trf("time_day_ago", Math.floor(seconds / 86400));
     }
 
     let lastShownAt = null;
@@ -652,14 +747,16 @@
     window.agentbellShow = function (reminder, opts) {
       if (!reminder) return;
       showCardMode();
+      lastShowData = reminder;
+      lastShowOpts = opts || null;
       shownId = reminder.id || "";
       const level = Math.min(3, Math.max(1, reminder.level || 1));
       document.getElementById("icon").innerHTML = ICONS[level] || ICONS[1];
-      document.getElementById("agent").textContent = reminder.agent_name || "智能体";
-      document.getElementById("badge").textContent = reminder.event_label || "提醒";
-      document.getElementById("title").textContent = reminder.title || "未命名对话";
+      document.getElementById("agent").textContent = reminder.agent_name || tr("fallback_agent");
+      document.getElementById("badge").textContent = reminder.event_label || tr("badge_default");
+      document.getElementById("title").textContent = reminder.title || tr("fallback_title");
       document.getElementById("message").textContent = (reminder.message || "").trim();
-      document.getElementById("project").textContent = reminder.project || "本机";
+      document.getElementById("project").textContent = reminder.project || tr("project_local");
       document.getElementById("dup").textContent =
         reminder.duplicates > 1 ? "×" + reminder.duplicates : "";
       lastShownAt = reminder.occurred_at || null;
@@ -668,16 +765,16 @@
       // 「知道了」按钮复位（本次任务 2）：新卡片上屏一律回到「知道了」，
       // 宿主侧的确认态随 show 命令一并清掉，确认窗口不串到新卡片上。
       const ackBtn = document.getElementById("ack");
-      ackBtn.textContent = "知道了";
+      ackBtn.textContent = tr("btn_ack");
       ackBtn.classList.remove("confirming");
 
-      const label = AGENT_HANDOFF_LABEL[reminder.agent] || HANDOFF_LABEL[reminder.handoff] || "";
+      const label = agentHandoffLabel(reminder.agent) || handoffLabel(reminder.handoff) || "";
       const openBtn = document.getElementById("open");
-      openBtn.textContent = label || "打开项目";
+      openBtn.textContent = label || tr("btn_open_project");
       openBtn.style.display = label || reminder.cwd ? "" : "none";
       openBtn.title = label || "";
 
-      cardEl.title = "会话 " + (reminder.session_id || "-");
+      cardEl.title = trf("card_session_title", reminder.session_id || "-");
 
       // 内容就位后按实际需要调窗口高度（说明区多行时卡片要多占几行）。
       fitCard();
@@ -702,6 +799,7 @@
     window.agentbellShowBar = function (reminder) {
       if (!reminder) return;
       mode = "bar";
+      lastShowData = reminder;
       cardEl.style.display = "none";
       listEl.classList.add("hidden");
       listEl.style.display = "none";
@@ -709,8 +807,8 @@
       barEl.style.display = "flex";
       shownId = reminder.id || "";
       document.getElementById("bar-icon").innerHTML = ICONS[1];
-      document.getElementById("bar-agent").textContent = reminder.agent_name || "智能体";
-      document.getElementById("bar-event").textContent = reminder.event_label || "提醒";
+      document.getElementById("bar-agent").textContent = reminder.agent_name || tr("fallback_agent");
+      document.getElementById("bar-event").textContent = reminder.event_label || tr("badge_default");
       const barTitle = document.getElementById("bar-title");
       barTitle.textContent = reminder.title || "";
       barTitle.title = reminder.title || "";
@@ -742,6 +840,7 @@
         return;
       }
       mode = "list";
+      lastListData = items;
       cardEl.style.display = "none";
       barEl.style.display = "none";
       barEl.classList.remove("enter", "leave");
@@ -769,14 +868,14 @@
             '<div class="rtitle"></div>' +
             '<div class="rmsg"></div>' +
           "</div>" +
-          '<button class="rx" type="button" title="确认这一条">×</button>';
-        row.querySelector(".ragent").textContent = item.agent_name || "智能体";
-        row.querySelector(".rbadge").textContent = item.event_label || "提醒";
+          '<button class="rx" type="button" title="' + tr("row_ack_title") + '">×</button>';
+        row.querySelector(".ragent").textContent = item.agent_name || tr("fallback_agent");
+        row.querySelector(".rbadge").textContent = item.event_label || tr("badge_default");
         row.querySelector(".rdup").textContent = item.duplicates > 1 ? "×" + item.duplicates : "";
         const t = row.querySelector(".rtime");
         t.textContent = relativeTime(item.occurred_at);
         t.dataset.at = item.occurred_at || "";
-        row.querySelector(".rtitle").textContent = item.title || "未命名对话";
+        row.querySelector(".rtitle").textContent = item.title || tr("fallback_title");
         row.querySelector(".rmsg").textContent = (item.message || "").trim();
         row.addEventListener("click", (e) => {
           if (e.target.closest(".rx")) return;
@@ -786,8 +885,7 @@
         box.appendChild(row);
       }
 
-      document.getElementById("lcount").textContent =
-        items.length + " 条待处理 · 点击行查看 · × 确认单条";
+      document.getElementById("lcount").textContent = trf("list_count", items.length);
 
       // 量好内容高度后让宿主调整窗口（上限由宿主按密度档钳制）。
       listCount = items.length;
@@ -801,6 +899,7 @@
     window.agentbellShowHistory = function (items) {
       if (!Array.isArray(items)) items = [];
       mode = "history";
+      lastHistData = items;
       cardEl.style.display = "none";
       barEl.style.display = "none";
       barEl.classList.remove("enter", "leave");
@@ -812,7 +911,7 @@
       if (items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "hempty";
-        empty.textContent = "还没有历史记录，之后弹出的提醒都会留在这里";
+        empty.textContent = tr("hist_empty");
         box.appendChild(empty);
       }
       for (const item of items) {
@@ -830,12 +929,12 @@
             '<div class="rtitle"></div>' +
             '<div class="rmsg"></div>' +
           "</div>";
-        row.querySelector(".ragent").textContent = item.agent_name || "智能体";
-        row.querySelector(".rbadge").textContent = item.event_label || "提醒";
+        row.querySelector(".ragent").textContent = item.agent_name || tr("fallback_agent");
+        row.querySelector(".rbadge").textContent = item.event_label || tr("badge_default");
         const t = row.querySelector(".rtime");
         t.textContent = relativeTime(item.occurred_at);
         t.dataset.at = item.occurred_at || "";
-        row.querySelector(".rtitle").textContent = item.title || "未命名对话";
+        row.querySelector(".rtitle").textContent = item.title || tr("fallback_title");
         row.querySelector(".rmsg").textContent = (item.message || "").trim();
         // 点击条目回到对应对话：有落点目标（深链或项目目录）才可点，
         // 与卡片按钮的显隐规则一致，点了没反应比不能点更难排查。
@@ -851,7 +950,7 @@
       }
 
       document.getElementById("hcount").textContent = items.length
-        ? items.length + " 条历史 · 最新在前 · 点击行回到对话"
+        ? trf("hist_count", items.length)
         : "";
 
       // 量好内容高度后让宿主调整窗口（钳制同待处理列表）。

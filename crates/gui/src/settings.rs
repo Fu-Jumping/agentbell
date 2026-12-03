@@ -2869,6 +2869,135 @@ mod tests {
         }
     }
 
+    // ---------------- 界面三语（第 3 波）：词典与翻译标记的源码检查 ----------------
+
+    /// 从页面脚本里提取三语词典某个语言包的键清单（第 3 波多语言界面）。
+    /// 书写约定：块头 `zh_cn: {`、块尾独立一行的 `    },`、键值全部为
+    /// `"键": "值"` 形态且值里不含半角引号——页面按这个格式写，这里按同一
+    /// 约定解析，两处任一侧偏离都会被检查当场抓住。
+    fn i18n_pack_keys(script: &str, lang: &str) -> Vec<String> {
+        let head = format!("{lang}: {{");
+        let start = script
+            .find(&head)
+            .unwrap_or_else(|| panic!("三语词典缺少 {lang} 语言包"));
+        let body = &script[start + head.len()..];
+        let end = body
+            .find("\n    },")
+            .unwrap_or_else(|| panic!("{lang} 语言包的块尾不符合书写约定"));
+        let body = &body[..end];
+        let mut keys = Vec::new();
+        let mut cursor = 0;
+        while let Some(step) = body[cursor..].find('"') {
+            let at = cursor + step;
+            let Some(rel) = body[at..].find("\": \"") else {
+                break;
+            };
+            keys.push(body[at + 1..at + rel].to_string());
+            let after_value_head = at + rel + "\": \"".len();
+            let Some(value_len) = body[after_value_head..].find('"') else {
+                break;
+            };
+            cursor = after_value_head + value_len + 1;
+        }
+        keys
+    }
+
+    /// 三语词典键集合（zh_cn / zh_tw / en）完全一致无漏键：三个语言包键数
+    /// 一致、无重复键，且互差为空——繁中或英文少一个键，界面上就会有一句
+    /// 漏翻的文字回落简中，这项检查把它挡在编译测试阶段。
+    #[test]
+    fn settings_page_i18n_dict_keys_match_across_three_languages() {
+        let (markup, script) = settings_markup_and_script();
+        assert!(
+            script.contains("const I18N") && !markup.contains("const I18N"),
+            "三语词典必须放在页面唯一的脚本块内，不得另开脚本标签"
+        );
+        let zh = i18n_pack_keys(script, "zh_cn");
+        let tw = i18n_pack_keys(script, "zh_tw");
+        let en = i18n_pack_keys(script, "en");
+        assert!(zh.len() >= 100, "简中词包键数量异常：{}", zh.len());
+        let mut zh_sorted = zh.clone();
+        zh_sorted.sort();
+        zh_sorted.dedup();
+        assert_eq!(zh_sorted.len(), zh.len(), "简中词包存在重复键");
+        for (name, pack) in [("zh_tw", &tw), ("en", &en)] {
+            let mut pack_sorted = pack.clone();
+            pack_sorted.sort();
+            pack_sorted.dedup();
+            assert_eq!(pack_sorted.len(), pack.len(), "{name} 词包存在重复键");
+            let missing: Vec<&String> = zh.iter().filter(|k| !pack.contains(*k)).collect();
+            let extra: Vec<&String> = pack.iter().filter(|k| !zh.contains(*k)).collect();
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{name} 词包与简中键集合不一致：缺失 {missing:?}，多出 {extra:?}"
+            );
+        }
+        // 语言行三个选项的名字保持各自母语写法（不进词典），切错语言也认得出来。
+        assert!(
+            markup.contains(">简体中文<") && markup.contains(">繁體中文<") && markup.contains(">English<"),
+            "语言行的三个选项应保持母语写法：简体中文 / 繁體中文 / English"
+        );
+    }
+
+    /// 每个绑定翻译标记（data-i18n 及其 -html / -title / -aria / -ph 变体）的
+    /// 元素都要能在词典里找到对应键，语言行放在「常规」页且恰为 4 档，
+    /// 切语言立即生效并重建搜索清单（任务 D 的页面侧约定）。
+    #[test]
+    fn settings_page_every_i18n_marker_has_dict_key() {
+        let (markup, script) = settings_markup_and_script();
+        let zh = i18n_pack_keys(script, "zh_cn");
+        let mut markers = Vec::new();
+        for prefix in [
+            "data-i18n=\"",
+            "data-i18n-html=\"",
+            "data-i18n-title=\"",
+            "data-i18n-aria=\"",
+            "data-i18n-ph=\"",
+        ] {
+            markers.extend(quoted_after(markup, prefix));
+        }
+        assert!(
+            markers.len() >= 100,
+            "界面语言标记数量异常：{}",
+            markers.len()
+        );
+        let missing: Vec<&str> = markers
+            .iter()
+            .filter(|k| !zh.iter().any(|z| z.as_str() == **k))
+            .copied()
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "这些翻译标记在词典里没有对应键：{missing:?}"
+        );
+        // 语言行在常规页（不新增设置分类）：uiLangSeg 分段恰为 4 档。
+        let seg_start = markup
+            .find("id=\"uiLangSeg\"")
+            .expect("界面语言分段控件 uiLangSeg 应在页面里");
+        let seg_end = markup[seg_start..]
+            .find("</div>")
+            .expect("uiLangSeg 应有闭合标签")
+            + seg_start;
+        let seg_block = &markup[seg_start..seg_end];
+        assert_eq!(
+            quoted_after(seg_block, "data-v=\""),
+            vec!["auto", "zh_cn", "zh_tw", "en"],
+            "界面语言行应为 4 档：跟随系统 / 简中 / 繁中 / 英文"
+        );
+        // 切换入口与立即生效（页面本地先切，不等保存往返）与搜索清单重建。
+        for expected in [
+            "window.agentbellLang =",
+            "applyLanguageNow(",
+            "buildSearchIndex();",
+            "runSearch();",
+        ] {
+            assert!(
+                script.contains(expected),
+                "页面脚本缺少语言切换约定接口：{expected}"
+            );
+        }
+    }
+
     // ---------------- 主界面落点记忆（三区工作台） ----------------
 
     /// 主界面落点记忆：无效的视图/页签/分类页保存时各自回落到默认

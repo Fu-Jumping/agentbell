@@ -108,8 +108,11 @@ pub enum Key {
     TrayMeetingOff,
     TrayMainUi,
     TrayQuit,
-    // ---- 全屏遮罩窗口标题 ----
+    // ---- 常驻小窗标题（全屏遮罩 / 悬浮胶囊 / 边缘光晕；无边框窗不显示标题栏，
+    //      但窗口管理器、辅助工具与调试器读得到，按语言换着写更整洁） ----
     MaskWindowTitle,
+    CapsuleWindowTitle,
+    GlowWindowTitle,
     // ---- 配额用量告警与重置 ----
     QuotaWindowWeekly,
     QuotaWindowDaily,
@@ -258,11 +261,21 @@ const fn entry(key: Key) -> (&'static str, &'static str, &'static str) {
         Key::TrayMeetingOff => ("关闭会议模式", "關閉會議模式", "Turn off meeting mode"),
         Key::TrayMainUi => ("主界面", "主畫面", "Main window"),
         Key::TrayQuit => ("退出 AgentBell", "結束 AgentBell", "Quit AgentBell"),
-        // ---- 全屏遮罩窗口标题 ----
+        // ---- 常驻小窗标题 ----
         Key::MaskWindowTitle => (
             "AgentBell 全屏提醒",
             "AgentBell 全螢幕提醒",
             "AgentBell fullscreen reminder",
+        ),
+        Key::CapsuleWindowTitle => (
+            "AgentBell 悬浮胶囊",
+            "AgentBell 懸浮膠囊",
+            "AgentBell floating capsule",
+        ),
+        Key::GlowWindowTitle => (
+            "AgentBell 边缘光晕",
+            "AgentBell 邊緣光暈",
+            "AgentBell edge glow",
         ),
         // ---- 配额用量告警与重置 ----
         Key::QuotaWindowWeekly => ("每周额度", "每週額度", "Weekly quota"),
@@ -715,7 +728,8 @@ mod tests {
             Key::TrayMute, Key::TrayMute30, Key::TrayMute60, Key::TrayMute180,
             Key::TrayPauseResume, Key::TrayUnmute, Key::TrayMeeting, Key::TrayMeeting30,
             Key::TrayMeeting60, Key::TrayMeeting120, Key::TrayMeetingOff, Key::TrayMainUi,
-            Key::TrayQuit, Key::MaskWindowTitle, Key::QuotaWindowWeekly, Key::QuotaWindowDaily,
+            Key::TrayQuit, Key::MaskWindowTitle, Key::CapsuleWindowTitle, Key::GlowWindowTitle,
+            Key::QuotaWindowWeekly, Key::QuotaWindowDaily,
             Key::QuotaWindowHours,
             Key::QuotaTierBelow, Key::QuotaRemaining, Key::QuotaResetSuffix,
             Key::QuotaWindowResetNoData, Key::QuotaDataSource, Key::QuotaResetDoneTitle,

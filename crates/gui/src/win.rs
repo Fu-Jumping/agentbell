@@ -271,10 +271,23 @@ pub fn apply_language(state: &AppState) {
             }
         }
         // 2. 刷新常驻窗口标题：主界面与卡片窗口保持纯品牌 AgentBell 不加
-        //    后缀；遮罩窗口标题按语言换（AgentBell 全屏提醒 等）。
+        //    后缀；遮罩、悬浮胶囊与边缘光晕的窗口标题按语言换（第 3 波把
+        //    胶囊与光晕两扇也补齐）。
         if let Some(window) = run_app.get_webview_window("mask") {
             let _ = window.set_title(agentbell_core::i18n::t(
                 agentbell_core::i18n::Key::MaskWindowTitle,
+                lang,
+            ));
+        }
+        if let Some(window) = run_app.get_webview_window("capsule") {
+            let _ = window.set_title(agentbell_core::i18n::t(
+                agentbell_core::i18n::Key::CapsuleWindowTitle,
+                lang,
+            ));
+        }
+        if let Some(window) = run_app.get_webview_window("glow") {
+            let _ = window.set_title(agentbell_core::i18n::t(
+                agentbell_core::i18n::Key::GlowWindowTitle,
                 lang,
             ));
         }

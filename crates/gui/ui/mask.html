@@ -216,23 +216,89 @@
   <div class="back-hint">点遮罩空白处退回，这条提醒仍留在托盘待处理里</div>
 
   <script>
+    // ---------------- 三语界面（第 3 波多语言界面） ----------------
+    // 简中 / 地道繁中 / 自然英文。HTML 初值保持简中；后台换语言经
+    // window.agentbellLang 推送，页面就地换静态文字；正挂着的遮罩由宿主
+    // 按新语言重推重画（apply_language → agentbellMask）。
+    const I18N = {
+      zh_cn: {
+        veil_title: "点空白处退回",
+        badge_default: "提醒", time_just_now: "刚刚",
+        time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前",
+        title_waiting: "等待提醒", project_local: "本机",
+        btn_open_session: "打开对话", btn_ack: "知道了",
+        handoff_session: "打开对话", handoff_workspace: "打开项目",
+        handoff_app: "打开窗口", handoff_directory: "打开目录",
+        handoff_trae: "回到 Trae", handoff_dsh: "打开 DSH",
+        fallback_agent: "智能体", fallback_event: "提醒", fallback_title: "未命名对话",
+        back_hint: "点遮罩空白处退回，这条提醒仍留在托盘待处理里"
+      },
+      zh_tw: {
+        veil_title: "點空白處退回",
+        badge_default: "提醒", time_just_now: "剛剛",
+        time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前",
+        title_waiting: "等待提醒", project_local: "本機",
+        btn_open_session: "開啟對話", btn_ack: "知道了",
+        handoff_session: "開啟對話", handoff_workspace: "開啟專案",
+        handoff_app: "開啟視窗", handoff_directory: "開啟資料夾",
+        handoff_trae: "回到 Trae", handoff_dsh: "開啟 DSH",
+        fallback_agent: "智慧型助理", fallback_event: "提醒", fallback_title: "未命名對話",
+        back_hint: "點遮罩空白處退回，這筆提醒仍留在系統列待處理裡"
+      },
+      en: {
+        veil_title: "Click empty space to go back",
+        badge_default: "Notice", time_just_now: "just now",
+        time_min_ago: "{} min ago", time_hour_ago: "{} hr ago",
+        title_waiting: "Waiting for reminders", project_local: "This device",
+        btn_open_session: "Open chat", btn_ack: "Got it",
+        handoff_session: "Open chat", handoff_workspace: "Open project",
+        handoff_app: "Open window", handoff_directory: "Open folder",
+        handoff_trae: "Back to Trae", handoff_dsh: "Open DSH",
+        fallback_agent: "Assistant", fallback_event: "Notice", fallback_title: "Unnamed conversation",
+        back_hint: "Click the empty area to go back; this reminder stays in the tray pending list"
+      }
+    };
+    let uiLang = "zh_cn";
+    function tr(key) {
+      const pack = I18N[uiLang] || I18N.zh_cn;
+      return pack[key] !== undefined ? pack[key] : I18N.zh_cn[key];
+    }
+    function trf(key, value) {
+      return tr(key).replace("{}", String(value));
+    }
+    // 静态文字就地换语言；正挂着的遮罩数据由宿主按新语言重推重画。
+    function applyI18nDom() {
+      document.getElementById("veil").title = tr("veil_title");
+      document.getElementById("open").textContent = tr("btn_open_session");
+      document.getElementById("ack").textContent = tr("btn_ack");
+      document.querySelector(".back-hint").textContent = tr("back_hint");
+      document.documentElement.lang = uiLang === "en" ? "en" : uiLang === "zh_tw" ? "zh-TW" : "zh-CN";
+    }
+    window.agentbellLang = function (code) {
+      const next = I18N[code] ? code : "zh_cn";
+      if (next === uiLang) return;
+      uiLang = next;
+      applyI18nDom();
+      if (lastMaskData) window.agentbellMask(lastMaskData);
+    };
+
     const ICONS = {
       1: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.6l3.1 3.1L13 4.8"/></svg>',
       2: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 13.6V2.8m0 .4h7L9.2 6.2l2 3h-7"/></svg>',
       3: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
     };
 
-    // 落点档位 → 按钮文案：与卡片（index.html）同一套口径。
-    const HANDOFF_LABEL = {
-      session: "打开对话",
-      workspace: "打开项目",
-      app: "打开窗口",
-      directory: "打开目录"
-    };
-    const AGENT_HANDOFF_LABEL = { trae: "回到 Trae", dsh: "打开 DSH" };
+    // 落点档位 → 按钮文案（按当前语言取词）：与卡片（index.html）同一套口径。
+    function handoffLabel(kind) {
+      return tr("handoff_" + kind);
+    }
+    function agentHandoffLabel(kind) {
+      return tr("handoff_" + kind);
+    }
 
     // 当前遮着的是哪一条：按钮命令都要带上 id，跳转与确认才不会张冠李戴。
     let shownId = "";
+    let lastMaskData = null;
 
     function invoke(command, args) {
       if (window.__TAURI__ && window.__TAURI__.core) {
@@ -262,33 +328,35 @@
 
     function relativeTime(iso) {
       const then = new Date(iso).getTime();
-      if (Number.isNaN(then)) return "刚刚";
+      if (Number.isNaN(then)) return tr("time_just_now");
       const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
-      if (seconds < 60) return "刚刚";
-      if (seconds < 3600) return Math.floor(seconds / 60) + " 分钟前";
-      return Math.floor(seconds / 3600) + " 小时前";
+      if (seconds < 60) return tr("time_just_now");
+      if (seconds < 3600) return trf("time_min_ago", Math.floor(seconds / 60));
+      return trf("time_hour_ago", Math.floor(seconds / 3600));
     }
 
     // 宿主在升级展示与收起时调用：reminder = 提醒数据，null = 收起复位。
     window.agentbellMask = function (reminder) {
       if (!reminder) {
+        lastMaskData = null;
         document.body.classList.remove("on");
         shownId = "";
         return;
       }
+      lastMaskData = reminder;
       shownId = reminder.id || "";
       const level = Math.min(3, Math.max(2, reminder.level || 2));
       document.getElementById("icon").innerHTML = ICONS[level] || ICONS[2];
-      document.getElementById("agent").textContent = reminder.agent_name || "智能体";
-      document.getElementById("badge").textContent = reminder.event_label || "提醒";
-      document.getElementById("title").textContent = reminder.title || "未命名对话";
+      document.getElementById("agent").textContent = reminder.agent_name || tr("fallback_agent");
+      document.getElementById("badge").textContent = reminder.event_label || tr("badge_default");
+      document.getElementById("title").textContent = reminder.title || tr("fallback_title");
       document.getElementById("message").textContent = (reminder.message || "").trim();
-      document.getElementById("project").textContent = reminder.project || "本机";
+      document.getElementById("project").textContent = reminder.project || tr("project_local");
       document.getElementById("time").textContent = relativeTime(reminder.occurred_at);
 
-      const label = AGENT_HANDOFF_LABEL[reminder.agent] || HANDOFF_LABEL[reminder.handoff] || "";
+      const label = agentHandoffLabel(reminder.agent) || handoffLabel(reminder.handoff) || "";
       const openBtn = document.getElementById("open");
-      openBtn.textContent = label || "打开对话";
+      openBtn.textContent = label || tr("btn_open_session");
       openBtn.style.display = label || reminder.cwd ? "" : "none";
       openBtn.title = label || "";
 

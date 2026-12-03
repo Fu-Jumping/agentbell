@@ -2878,20 +2878,25 @@ mod tests {
 
     // ---------------- 界面三语（第 3 波）：词典与翻译标记的源码检查 ----------------
 
-    /// 从页面脚本里提取三语词典某个语言包的键清单（第 3 波多语言界面）。
-    /// 书写约定：块头 `zh_cn: {`、块尾独立一行的 `    },`、键值全部为
+    /// 多语词典的键清单与单个键的值共用这个取块函数：返回块头 `zh_cn: {`
+    /// 之后、块尾独立一行 `    },` 之前的正文。书写约定：键值全部为
     /// `"键": "值"` 形态且值里不含半角引号——页面按这个格式写，这里按同一
     /// 约定解析，两处任一侧偏离都会被检查当场抓住。
-    fn i18n_pack_keys(script: &str, lang: &str) -> Vec<String> {
+    fn i18n_pack_body<'a>(script: &'a str, lang: &str) -> &'a str {
         let head = format!("{lang}: {{");
         let start = script
             .find(&head)
-            .unwrap_or_else(|| panic!("三语词典缺少 {lang} 语言包"));
+            .unwrap_or_else(|| panic!("多语词典缺少 {lang} 语言包"));
         let body = &script[start + head.len()..];
         let end = body
             .find("\n    },")
             .unwrap_or_else(|| panic!("{lang} 语言包的块尾不符合书写约定"));
-        let body = &body[..end];
+        &body[..end]
+    }
+
+    /// 从页面脚本里提取多语词典某个语言包的键清单（第 3 波多语言界面）。
+    fn i18n_pack_keys(script: &str, lang: &str) -> Vec<String> {
+        let body = i18n_pack_body(script, lang);
         let mut keys = Vec::new();
         let mut cursor = 0;
         while let Some(step) = body[cursor..].find('"') {
@@ -2936,6 +2941,39 @@ mod tests {
             assert!(
                 missing.is_empty() && extra.is_empty(),
                 "{name} 词包与简中键集合不一致：缺失 {missing:?}，多出 {extra:?}"
+            );
+        }
+    }
+
+    /// 取某个语言包里一个键的值（书写约定同上）。
+    fn i18n_pack_value<'a>(script: &'a str, lang: &str, key: &str) -> &'a str {
+        let body = i18n_pack_body(script, lang);
+        let marker = format!("\"{key}\": \"");
+        let at = body
+            .find(&marker)
+            .unwrap_or_else(|| panic!("{lang} 语言包缺少键 {key}"));
+        let rest = &body[at + marker.len()..];
+        let end = rest
+            .find('"')
+            .unwrap_or_else(|| panic!("{lang} 语言包的 {key} 值没有收尾引号"));
+        &rest[..end]
+    }
+
+    /// 底栏常驻提示（`save_hint_default`）在窗口缩到最小（800×560）时也不能被
+    /// 省略号截掉句尾。别的底栏提示一闪而过、截断了还有悬停全文可看，这一句
+    /// 却是一直挂着的。2026-12-03 实测最小窗口下底栏留给它的宽度约为
+    /// en 212px / ja 261px / es 154px（中文的按钮短，更宽裕），按各语言每字
+    /// 实宽折算并留约一成余量，上限取：中文 16 字、日文 18 字、英文 34 个
+    /// 字符、西文 21 个字符。改这句译文时别再写长。
+    #[test]
+    fn settings_page_footer_default_hint_fits_smallest_window() {
+        let (_, script) = settings_markup_and_script();
+        for (lang, max_chars) in [("zh_cn", 16), ("zh_tw", 16), ("en", 34), ("ja", 18), ("es", 21)] {
+            let value = i18n_pack_value(script, lang, "save_hint_default");
+            let len = value.chars().count();
+            assert!(
+                len <= max_chars,
+                "{lang} 底栏常驻提示 {len} 个字符，超过最小窗口下能完整显示的上限 {max_chars}：{value}"
             );
         }
     }

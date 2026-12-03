@@ -1,11 +1,14 @@
+use agentbell_core::i18n::Lang;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-/// 本机朗读人声的信息：`id` 是写入设置的标识，`name` 是下拉框展示的人名。
+/// 本机朗读人声的信息：`id` 是写入设置的标识，`name` 是下拉框展示的人名，
+/// `lang` 是这个人声所属的语种（第 4 波：前端下拉框据此区分简中/繁中/英文）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct VoiceInfo {
     pub id: String,
     pub name: String,
+    pub lang: Lang,
 }
 
 #[derive(Debug, Clone)]
@@ -20,8 +23,11 @@ pub enum AudioJob {
     },
     /// 急促的双响（连响报警用）：两声系统提示音，间隔约 0.15 秒。
     Alarm { level: u8 },
-    /// volume 为 0–100 的语音音量；`voice` 为本机嗓音标识（None = 系统默认人声），
-    /// `rate` 为 Windows 朗读接口的语速（-10 最慢到 10 最快）。非 Windows 平台暂不使用。
+    /// volume 为 0–100 的语音音量；`voice` 为本机嗓音标识（None = 「系统默认
+    /// （跟随语言）」，第 4 波起播放端按 `lang` 挑匹配语种的桌面人声，都挑不到
+    /// 才回真正的系统默认人声），`rate` 为 Windows 朗读接口的语速（-10 最慢到
+    /// 10 最快）。`lang` 是发起这次播报时的当前生效语种（第 4 波）：Windows
+    /// 朗读接口与 Linux 朗读命令都按它执行，不再写死中文。
     /// `interrupt` 是多条语音撞车时的播报方式（第 2 波）：true 表示打断式——
     /// 念这句之前先清掉排队的旧语音、打断正在念的前一句，只听最新一条；
     /// false 表示依次念完（现状），老老实实排在后面。
@@ -31,6 +37,7 @@ pub enum AudioJob {
         voice: Option<String>,
         rate: i32,
         interrupt: bool,
+        lang: Lang,
     },
 }
 
@@ -41,16 +48,11 @@ pub fn spawn(rx: Receiver<AudioJob>) {
         .ok();
 }
 
-/// 本机已装的中文朗读人声（供设置页「嗓音」下拉使用）。
-/// 枚举走 Windows 自带的语音接口；失败返回空列表，界面据此隐藏该选项。
-pub fn list_chinese_voices() -> Vec<VoiceInfo> {
-    imp::list_chinese_voices()
-}
-
-/// 本机已装的「程序支持的三语」朗读人声（中文简繁 + 英文，第 2 波）：
-/// 导入设置的嗓音校验用这份名单——只认中文人声会让带英文人声、语言档切到
-/// 英文的机器把导入文件里合法的嗓音误判成「本机没有」而清掉。失败返回空
-/// 列表（此时导入校验不动原值，交给播放端按现有路数退回）。
+/// 本机已装的「程序支持的三语」朗读人声（简中/繁中/英文，第 4 波起也供设置页
+/// 「嗓音」下拉使用，条目带语种标识）：导入设置的嗓音校验用同一份名单——只认
+/// 中文人声会让带英文人声、语言档切到英文的机器把导入文件里合法的嗓音误判成
+/// 「本机没有」而清掉。失败返回空列表（此时导入校验不动原值，交给播放端按
+/// 现有路数退回）。
 pub fn list_supported_voices() -> Vec<VoiceInfo> {
     imp::list_supported_voices()
 }
@@ -58,6 +60,7 @@ pub fn list_supported_voices() -> Vec<VoiceInfo> {
 #[cfg(windows)]
 mod imp {
     use super::{AudioJob, VoiceInfo};
+    use agentbell_core::i18n::Lang;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -103,9 +106,14 @@ mod imp {
         }
 
         let voice: Option<ISpVoice> = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok() };
-        // 当前嗓音对应的标识：任务要求和上次不同（或回默认）时才重新解析，
-        // 换一次嗓音只查一次本机列表，不逐句去翻。
-        let mut loaded_voice: Option<String> = None;
+        // 当前嗓音对应的（标识, 语种）组合：任务要求和上次不同（或回默认）时
+        // 才重新解析，换一次嗓音只查一次本机列表，不逐句去翻。语种进缓存键
+        // 是「系统默认（跟随语言）」档的要求（第 4 波）：语种一变就要按新语种
+        // 重挑人声。
+        let mut loaded_voice: Option<(Option<String>, Lang)> = None;
+        // 本机三语人声清单的懒加载缓存（第 4 波）：「跟随语言」挑人声第一次
+        // 需要时枚举一次（涉及 COM 注册表），之后同进程内复用，不逐句翻列表。
+        let mut scanned: Option<Vec<(String, Lang)>> = None;
 
         // MCI 播放期间会占着音频文件。放完就关掉别名，否则用户换一个同名音频时
         // 会撞上「文件正被占用」，我们自己的副本也删不掉。
@@ -142,6 +150,7 @@ mod imp {
                     voice: wanted,
                     rate,
                     interrupt,
+                    lang,
                 }) => {
                     if let Some(sp) = &voice {
                         // 参数先行、发声在后（第 2 波打断模式的要求）：音量、语速
@@ -152,13 +161,22 @@ mod imp {
                             // 语速按任务携带的设置执行，不再写死。
                             let _ = sp.SetRate(rate);
                         }
-                        // 嗓音按任务携带的标识执行；找不到（或没指定）就回系统默认人声。
-                        if loaded_voice.as_deref() != wanted.as_deref() {
-                            let token = resolve_voice_token(wanted.as_deref());
+                        // 嗓音按任务携带的标识执行；「系统默认（跟随语言）」档
+                        // （没指定标识）按任务携带的语种挑匹配桌面人声（第 4 波），
+                        // 都挑不到才回真正的系统默认人声。
+                        let effective = match wanted.as_deref() {
+                            Some(id) => Some(id.to_string()),
+                            None => {
+                                let list = scanned.get_or_insert_with(voice_id_lang_pairs);
+                                pick_voice_for_lang(lang, list)
+                            }
+                        };
+                        if loaded_voice.as_ref() != Some(&(effective.clone(), lang)) {
+                            let token = resolve_voice_token(effective.as_deref());
                             unsafe {
                                 let _ = sp.SetVoice(token.as_ref());
                             }
-                            loaded_voice = wanted.clone();
+                            loaded_voice = Some((effective, lang));
                         }
                         speak(sp, &text, interrupt);
                         // 打断式语音异步跑：发起后线程继续收任务；普通语音
@@ -231,31 +249,16 @@ mod imp {
         }
     }
 
-    /// 本机已装的中文朗读人声，供设置页下拉使用。
-    /// 枚举涉及 COM，必须 STA 套间：照选文件框的做法单开一个线程，
-    /// 2 秒内拿不到结果就当空列表，别把设置页卡住。
-    pub fn list_chinese_voices() -> Vec<VoiceInfo> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("agentbell-list-voices".into())
-            .spawn(move || {
-                let _ = tx.send(enumerate_voices(is_chinese_language));
-            })
-            .is_ok();
-        if !spawned {
-            return Vec::new();
-        }
-        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
-    }
-
-    /// 本机已装的「三语可用人声」（简中/繁中/英文，第 2 波）：导入设置的
-    /// 嗓音校验用这份名单；同样单开线程带 2 秒超时。
+    /// 本机已装的「三语可用人声」（简中/繁中/英文，条目带语种标识，第 4 波）：
+    /// 设置页「嗓音」下拉与导入设置的嗓音校验共用这份名单；枚举涉及 COM，
+    /// 必须 STA 套间：照选文件框的做法单开一个线程，2 秒内拿不到结果就当
+    /// 空列表，别把设置页卡住。
     pub fn list_supported_voices() -> Vec<VoiceInfo> {
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("agentbell-list-voices".into())
             .spawn(move || {
-                let _ = tx.send(enumerate_voices(is_supported_language));
+                let _ = tx.send(enumerate_voices());
             })
             .is_ok();
         if !spawned {
@@ -264,8 +267,19 @@ mod imp {
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
     }
 
-    /// 枚举本机全部朗读人声，按传入判定筛留（中文档 / 三语档共用一套枚举）。
-    fn enumerate_voices(keep: fn(&str) -> bool) -> Vec<VoiceInfo> {
+    /// 「系统默认（跟随语言）」挑人声用的本机三语人声清单（标识, 语种）：
+    /// 复用同一套枚举，播放线程内调用（已在 COM 套间），不再单开线程。
+    fn voice_id_lang_pairs() -> Vec<(String, Lang)> {
+        enumerate_voices()
+            .into_iter()
+            .map(|v| (v.id, v.lang))
+            .collect()
+    }
+
+    /// 枚举本机受支持的三语朗读人声（简中/繁中/英文）：每个条目按语言属性
+    /// 现场算出语种（`voice_lang`），认不出的语种当场筛掉——设置页下拉与
+    /// 「跟随语言」挑人声都只需要这三档。
+    fn enumerate_voices() -> Vec<VoiceInfo> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
@@ -295,19 +309,19 @@ mod imp {
                     .unwrap_or_default();
 
                 // 语言属性形如 "804;Chinese (Simplified) (People's Republic of China)"：
-                // 分号前是十六进制语言 ID，低 8 位为 0x04 即中文。
+                // 分号前是十六进制语言 ID，映射不出三语的（日语、法语等人声）不收。
                 let language = attrs
                     .as_ref()
                     .and_then(|k| unsafe { read_string(k, w!("Language")) })
                     .unwrap_or_default();
-                if !keep(&language) {
+                let Some(lang) = voice_lang(&language) else {
                     continue;
-                }
+                };
 
                 let raw_id = unsafe { token.GetId() }.ok()?;
                 let id = unsafe { raw_id.to_string() }.unwrap_or_default();
                 unsafe { CoTaskMemFree(Some(raw_id.0 as *mut core::ffi::c_void)) };
-                out.push(VoiceInfo { id, name });
+                out.push(VoiceInfo { id, name, lang });
             }
             Some(out)
         })();
@@ -325,29 +339,60 @@ mod imp {
         Some(text)
     }
 
-    /// 语言属性按十六进制语言 ID 判中文（主语言低 8 位 0x04：804 简体、404 繁体、
-    /// C04 香港）；解析不了再看有没有 zh 字样。
-    fn is_chinese_language(value: &str) -> bool {
+    /// 朗读人声的语言属性 → 程序支持的三语（第 4 波，纯逻辑供自动检查）。
+    /// 属性形如 "804;Chinese (Simplified)"：分号前是十六进制语言 ID——中文主语言
+    /// （低 10 位 0x04）按繁中白名单/其余简中的口径细分（复用 core 的
+    /// [`Lang::from_langid`] 同一套映射），英文主语言 0x09（409/809/C09…）归英文；
+    /// ID 解析不了再看有没有 zh / en 字样（老注册表值的兜底口径）。
+    /// 认不出的语种返回 None，由调用方筛掉。
+    pub fn voice_lang(value: &str) -> Option<Lang> {
         let first = value.split([';', ',']).next().unwrap_or("").trim();
-        if let Ok(lang) = u32::from_str_radix(first, 16) {
-            return lang & 0xff == 0x04;
-        }
-        value.to_ascii_lowercase().contains("zh")
-    }
-
-    /// 语言属性判「程序支持的三语」（第 2 波）：中文（简繁都算）或英文
-    /// （0x09 主语言或带 en 字样）。导入设置的嗓音校验按这份口径——
-    /// 简中/繁中/英文人声都能过校验，其余语言仍按本机没有处理。
-    fn is_supported_language(value: &str) -> bool {
-        if is_chinese_language(value) {
-            return true;
-        }
-        let first = value.split([';', ',']).next().unwrap_or("").trim();
-        if let Ok(lang) = u32::from_str_radix(first, 16) {
-            return lang & 0xff == 0x09; // 英语主语言 0x09（409 / 809 / C09 …）
+        if let Ok(raw) = u32::from_str_radix(first, 16) {
+            return match raw & 0x03ff {
+                0x04 => Some(agentbell_core::i18n::lang_from_langid(raw as u16)),
+                0x09 => Some(Lang::En), // 英语主语言（en-US 409 / en-GB 809 / …）
+                _ => None,
+            };
         }
         let lower = value.to_ascii_lowercase();
-        lower.contains("en")
+        if lower.contains("zh") {
+            // 带地区或写法的繁中标记（TW/HK/MO/Hant）归繁中，其余中文归简中。
+            return Some(if ["tw", "hk", "mo", "hant"]
+                .iter()
+                .any(|mark| lower.contains(mark))
+            {
+                Lang::ZhTw
+            } else {
+                Lang::ZhCn
+            });
+        }
+        // 英文按开头判（"English …" / "en-US"）：用「含 en」会把 French 这类
+        // 恰好带 en 字样的语言误收进来。
+        if lower.starts_with("en") {
+            return Some(Lang::En);
+        }
+        None
+    }
+
+    /// 「系统默认（跟随语言）」的人声挑选（第 4 波，纯逻辑供自动检查）：
+    /// 按当前生效语种在桌面人声清单里挑最合适的一个，挑不到返回 None
+    /// （回真正的系统默认人声）。优先级与拍板口径一致：
+    /// - 简中：优先 zh-CN（简中人声）；本机没装简中人声时退繁中人声——繁中
+    ///   人声同是普通话，比退回常为英文的系统默认人声（念中文基本无声）更能出声；
+    /// - 繁中：优先 zh-TW / zh-HK（繁中人声），找不到退 zh-CN；
+    /// - 英文：优先 en-*（英文人声）。
+    pub fn pick_voice_for_lang(lang: Lang, voices: &[(String, Lang)]) -> Option<String> {
+        let find = |want: Lang| {
+            voices
+                .iter()
+                .find(|(_, l)| *l == want)
+                .map(|(id, _)| id.clone())
+        };
+        match lang {
+            Lang::En => find(Lang::En),
+            Lang::ZhTw => find(Lang::ZhTw).or_else(|| find(Lang::ZhCn)),
+            Lang::ZhCn => find(Lang::ZhCn).or_else(|| find(Lang::ZhTw)),
+        }
     }
 
     fn beep_type(level: u8) -> MESSAGEBOX_STYLE {
@@ -750,12 +795,14 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::{AudioJob, VoiceInfo};
+    use agentbell_core::i18n::Lang;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
 
-    pub fn list_chinese_voices() -> Vec<VoiceInfo> {
+    /// 本机人声枚举暂不支持：返回空列表（设置页隐藏该选项、导入校验不动原值）。
+    pub fn list_supported_voices() -> Vec<VoiceInfo> {
         Vec::new()
     }
 
@@ -772,7 +819,7 @@ mod imp {
                     std::thread::sleep(Duration::from_millis(150));
                     beep(level);
                 }
-                AudioJob::Speak { text, .. } => speak(&text),
+                AudioJob::Speak { text, lang, .. } => speak(&text, lang),
             }
         }
     }
@@ -834,20 +881,28 @@ mod imp {
         }
     }
 
-    fn speak(text: &str) {
+    /// 按任务携带的语种调朗读命令（第 4 波）：espeak / espeak-ng 的嗓音参数
+    /// 不再写死中文——中文（简繁同走普通话）用 `zh`，英文用 `en`；
+    /// spd-say 没有语种参数、macOS 的 say 按文本自动选音，两者保持原样。
+    fn speak(text: &str, lang: Lang) {
         #[cfg(target_os = "macos")]
         {
+            let _ = lang;
             spawn_quiet("say", &["-r", "160", text]);
         }
         #[cfg(not(target_os = "macos"))]
         {
-            // 依次尝试常见朗读器；中文语音取决于系统是否安装。
+            let voice_code = match lang {
+                Lang::En => "en",
+                _ => "zh",
+            };
+            // 依次尝试常见朗读器；具体语音取决于系统是否安装。
             if which_exists("espeak-ng") {
-                spawn_quiet("espeak-ng", &["-v", "zh", "-s", "150", text]);
+                spawn_quiet("espeak-ng", &["-v", voice_code, "-s", "150", text]);
             } else if which_exists("spd-say") {
                 spawn_quiet("spd-say", &["-w", "-r", "-20", text]);
             } else if which_exists("espeak") {
-                spawn_quiet("espeak", &["-v", "zh", "-s", "150", text]);
+                spawn_quiet("espeak", &["-v", voice_code, "-s", "150", text]);
             }
         }
     }
@@ -872,6 +927,7 @@ use imp::run;
 #[cfg(all(test, windows))]
 mod tests {
     use super::imp;
+    use agentbell_core::i18n::Lang;
 
     #[test]
     #[ignore = "会真的出声，按需运行：cargo test -p agentbell-gui -- --ignored"]
@@ -898,16 +954,88 @@ mod tests {
         assert!(played, "MCI 没能播放 MP3");
     }
 
-    /// 枚举本机中文人声：只验证「能跑完、条目字段完整」，不验证装没装人声
-    /// （精简系统可能一个都没有）。不发声，常规测试可跑。
+    /// 枚举本机三语人声：只验证「能跑完、条目字段与语种完整」，不验证装没装
+    /// 人声（精简系统可能一个都没有）。不发声，常规测试可跑。
     #[test]
     fn voice_enumeration_runs() {
-        let voices = imp::list_chinese_voices();
+        let voices = imp::list_supported_voices();
         for voice in &voices {
             assert!(!voice.id.is_empty(), "人声标识不能为空");
             assert!(!voice.name.is_empty(), "人声展示名不能为空");
+            assert!(
+                [Lang::ZhCn, Lang::ZhTw, Lang::En].contains(&voice.lang),
+                "人声语种必须是三档之一：{:?}",
+                voice.lang
+            );
         }
     }
+
+    // ---------------- 人声语种与跟随语言挑人声（第 4 波） ----------------
+
+    /// 人声语言属性 → 三语：十六进制语言 ID 按简中/繁中白名单/英文归档，
+    /// 无 ID 的老写法按 zh / en 字样与繁中标记兜底，其余语种不收。
+    #[test]
+    fn voice_lang_parses_registry_language_attribute() {
+        use imp::voice_lang;
+        // 十六进制语言 ID：简中（804）、繁中（404 / C04 / 1404 / 7C04）、英文（409 / 809）。
+        assert_eq!(voice_lang("804;Chinese (Simplified)"), Some(Lang::ZhCn));
+        assert_eq!(voice_lang("404;Chinese (Traditional)"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("C04;Chinese (Hong Kong)"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("1404"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("7C04"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("409;English (United States)"), Some(Lang::En));
+        assert_eq!(voice_lang("809;English (United Kingdom)"), Some(Lang::En));
+        // 其余主语言（日语 411）不收。
+        assert_eq!(voice_lang("411;Japanese"), None);
+        // 解析不了 ID 的兜底写法：zh 字样带繁中标记归繁中，其余 zh 归简中，en 归英文；
+        // 连 zh / en 字样都没有的（如纯 "Chinese" 字样）认不出，宁可漏收不错收。
+        assert_eq!(voice_lang("zh-TW"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("zh_HK"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("zh-Hant"), Some(Lang::ZhTw));
+        assert_eq!(voice_lang("zh-CN"), Some(Lang::ZhCn));
+        assert_eq!(voice_lang("Chinese"), None);
+        assert_eq!(voice_lang("English (United States)"), Some(Lang::En));
+        assert_eq!(voice_lang("French"), None);
+        assert_eq!(voice_lang(""), None);
+    }
+
+    /// 「系统默认（跟随语言）」挑人声优先级：简中优先简中人声、繁中优先
+    /// 繁中人声（找不到退简中）、英文优先英文人声；本机一个匹配的都没有时
+    /// 回 None（交播放端回真正的系统默认人声）。
+    #[test]
+    fn pick_voice_for_lang_follows_language_priority() {
+        use imp::pick_voice_for_lang;
+        let zh_cn = ("id-zh-cn".to_string(), Lang::ZhCn);
+        let zh_tw = ("id-zh-tw".to_string(), Lang::ZhTw);
+        let en = ("id-en".to_string(), Lang::En);
+        let all = [zh_cn.clone(), zh_tw.clone(), en.clone()];
+
+        // 简中：优先简中人声。
+        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &all).as_deref(), Some("id-zh-cn"));
+        // 繁中：优先繁中人声。
+        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &all).as_deref(), Some("id-zh-tw"));
+        // 英文：优先英文人声。
+        assert_eq!(pick_voice_for_lang(Lang::En, &all).as_deref(), Some("id-en"));
+
+        // 本机只有繁中人声：繁中档照常挑到；简中档退繁中（同是普通话，能出声）。
+        let tw_only = [zh_tw.clone()];
+        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &tw_only).as_deref(), Some("id-zh-tw"));
+        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &tw_only).as_deref(), Some("id-zh-tw"));
+        // 本机只有简中人声：繁中档退简中（拍板口径：找不到 zh-TW/zh-HK 退 zh-CN）。
+        let cn_only = [zh_cn.clone()];
+        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &cn_only).as_deref(), Some("id-zh-cn"));
+        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &cn_only).as_deref(), Some("id-zh-cn"));
+
+        // 本机一个中文/英文人声都没有：三档全部回 None（系统默认人声）。
+        let empty: [(String, Lang); 0] = [];
+        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &empty), None);
+        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &empty), None);
+        assert_eq!(pick_voice_for_lang(Lang::En, &empty), None);
+        let english_only = [en.clone()];
+        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &english_only), None);
+        assert_eq!(pick_voice_for_lang(Lang::En, &english_only).as_deref(), Some("id-en"));
+    }
+
 
     // ---------------- 提示音音量（2.4） ----------------
 

@@ -2230,11 +2230,12 @@ pub fn hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Valu
     state.hotkey_status()
 }
 
-/// 设置页「嗓音」下拉的数据：本机已装的中文朗读人声。
+/// 设置页「嗓音」下拉的数据：本机已装的三语可用人声（简中/繁中/英文，条目
+/// 带语种标识，第 4 波）——界面据此在下拉里区分语种，不再只列中文人声。
 /// 朗读接口在本机枚举，全程不联网；枚举失败返回空列表，界面据此隐藏该选项。
 #[tauri::command]
 pub fn list_voices() -> Vec<crate::audio::VoiceInfo> {
-    crate::audio::list_chinese_voices()
+    crate::audio::list_supported_voices()
 }
 
 /// 设置页右下角「发送测试提醒」：按当前设置弹一张卡片，方便预览位置。
@@ -5163,5 +5164,47 @@ mod tests {
         // 没配过人声的导入文件照常保持没有。
         let imported = prepare_imported(Settings::default(), true, &voices);
         assert!(imported.voice_id.is_none());
+    }
+
+    /// 导入含英文 / 繁中人声的设置文件不被误清（第 4 波自动检查）：人声校验
+    /// 名单是三语（简中/繁中/英文），只要标识在本机名单里就原样保留——包括
+    /// 指向英文人声与繁中人声的标识；名单之外仍照常退回系统默认人声。
+    #[test]
+    fn prepare_imported_keeps_english_and_traditional_chinese_voices() {
+        // 三语名单：简中 Huihui、繁中 Hanhan/Yating 风格标识、英文 Zira/David 风格标识。
+        let voices = vec![
+            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0".to_string(),
+            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0".to_string(),
+            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0".to_string(),
+        ];
+        let keep = |voice_id: &str| {
+            prepare_imported(
+                Settings {
+                    voice_id: Some(voice_id.into()),
+                    ..Settings::default()
+                },
+                true,
+                &voices,
+            )
+            .voice_id
+        };
+        // 简中 / 繁中 / 英文人声标识都原样保留。
+        assert_eq!(
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0").as_deref(),
+            Some("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0"),
+            "简中人声应保留"
+        );
+        assert_eq!(
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0").as_deref(),
+            Some("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0"),
+            "繁中人声应保留（不得因「只认中文人声」被清）"
+        );
+        assert_eq!(
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0").as_deref(),
+            Some("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0"),
+            "英文人声应保留"
+        );
+        // 名单之外的人声照常退回系统默认。
+        assert!(keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_JA_JP_HARUKA_11.0").is_none());
     }
 }

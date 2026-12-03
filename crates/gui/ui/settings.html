@@ -1796,7 +1796,7 @@
               </div>
             </div>
             <div class="item sub" id="voiceRow" hidden>
-              <div class="item-text"><span class="item-label" data-i18n="voice_pick">嗓音</span></div>
+              <div class="item-text"><span class="item-label" data-i18n="voice_pick">嗓音</span><span class="hint" id="voiceLangTip" hidden data-i18n="voice_lang_tip">选的嗓音不是当前语言的人声，念当前语言可能发音不准；可以改选，保持现状也照常播报。</span></div>
               <div class="item-control">
                 <select id="voiceSel" aria-label="朗读嗓音" data-i18n-aria="voice_pick_aria"></select>
                 <button type="button" class="ghost mini" id="previewVoiceBtn" data-i18n="act_try_voice">试念</button>
@@ -2149,6 +2149,7 @@
       "voice_enabled": "语音播报", "voice_enabled_hint": "用中文念出提醒内容，离开屏幕也能收到消息。",
       "voice_volume": "音量", "voice_volume_aria": "语音音量", "voice_pick": "嗓音", "voice_pick_aria": "朗读嗓音", "act_try_voice": "试念", "voice_rate": "朗读速度", "voice_rate_aria": "朗读速度",
       "voice_details": "念出要确认的内容与出错原因", "voice_system_default": "系统默认人声", "voice_missing": "当前设置的人声",
+      "voice_lang_tip": "选的嗓音不是当前语言的人声，念当前语言可能发音不准；可以改选，保持现状也照常播报。", "voice_lang_zh_cn": "简体中文", "voice_lang_zh_tw": "繁体中文", "voice_lang_en": "英文",
       "voice_format": "播报内容", "voice_format_hint": "极简只念谁和状态；标准加标题；含项目名开头加项目。", "voice_format_aria": "语音播报的内容格式", "fmt_minimal": "极简", "fmt_standard": "标准", "fmt_with_project": "含项目名",
       "voice_scope": "播报范围", "voice_scope_hint": "仅重要：只念待确认与出错，不念普通完成。", "voice_scope_aria": "语音播报范围", "opt_all": "全部", "opt_important_only": "仅重要",
       "voice_queue": "连着来时", "voice_queue_hint": "多条语音撞车时排队或只念最新，提示音照常响。", "voice_queue_aria": "多条语音撞车时的播报方式", "queue_sequential": "依次念完", "queue_latest": "只念最新",
@@ -2294,6 +2295,7 @@
       "voice_enabled": "語音播報", "voice_enabled_hint": "用中文念出提醒內容，離開螢幕也能收到訊息。",
       "voice_volume": "音量", "voice_volume_aria": "語音音量", "voice_pick": "嗓音", "voice_pick_aria": "朗讀嗓音", "act_try_voice": "試念", "voice_rate": "朗讀速度", "voice_rate_aria": "朗讀速度",
       "voice_details": "念出要確認的內容與出錯原因", "voice_system_default": "系統預設人聲", "voice_missing": "目前設定的人聲",
+      "voice_lang_tip": "選的嗓音不是目前語言的人聲，念目前語言可能發音不準；可以改選，保持現狀也照常播報。", "voice_lang_zh_cn": "簡體中文", "voice_lang_zh_tw": "繁體中文", "voice_lang_en": "英文",
       "voice_format": "播報內容", "voice_format_hint": "極簡只念誰和狀態；標準加標題；含專案名開頭加專案。", "voice_format_aria": "語音播報的內容格式", "fmt_minimal": "極簡", "fmt_standard": "標準", "fmt_with_project": "含專案名",
       "voice_scope": "播報範圍", "voice_scope_hint": "僅重要：只念待確認與出錯，不念普通完成。", "voice_scope_aria": "語音播報範圍", "opt_all": "全部", "opt_important_only": "僅重要",
       "voice_queue": "連著來時", "voice_queue_hint": "多條語音撞車時排隊或只念最新，提示音照常響。", "voice_queue_aria": "多條語音撞車時的播報方式", "queue_sequential": "依次念完", "queue_latest": "只念最新",
@@ -2439,6 +2441,7 @@
       "voice_enabled": "Voice", "voice_enabled_hint": "Speaks reminder contents aloud so you can hear them away from the screen.",
       "voice_volume": "Volume", "voice_volume_aria": "Voice volume", "voice_pick": "Voice", "voice_pick_aria": "Speaking voice", "act_try_voice": "Try", "voice_rate": "Speaking rate", "voice_rate_aria": "Speaking rate",
       "voice_details": "Speak details and error reasons", "voice_system_default": "System default voice", "voice_missing": "Voice from current settings",
+      "voice_lang_tip": "The selected voice is not in the current language and may mispronounce it; you can pick another, or keep it as is and speech still works.", "voice_lang_zh_cn": "Simplified Chinese", "voice_lang_zh_tw": "Traditional Chinese", "voice_lang_en": "English",
       "voice_format": "What to speak", "voice_format_hint": "Minimal speaks who and what; Standard adds the title; With project adds the project first.", "voice_format_aria": "Voice message format", "fmt_minimal": "Minimal", "fmt_standard": "Standard", "fmt_with_project": "With project",
       "voice_scope": "Voice scope", "voice_scope_hint": "Important only: speaks needs-input and errors, not ordinary completions.", "voice_scope_aria": "What gets spoken", "opt_all": "All", "opt_important_only": "Important only",
       "voice_queue": "When several arrive", "voice_queue_hint": "Queue overlapping speech or speak only the newest; alert sounds unaffected.", "voice_queue_aria": "How overlapping speech is handled", "queue_sequential": "Speak in order", "queue_latest": "Newest only",
@@ -2568,6 +2571,7 @@
     if (projects.length > 0) buildProjectRows();
     paintHotkeys();
     paintUsageTiers();
+    paintVoiceSelection();   // 嗓音跨语种提示按新语言重算显隐（文案由 data-i18n 刷新）
     if (lastStatus) paintStatus(lastStatus);
     setSaveHint("");                             // 底栏回执回到新语言的默认文案
     paintListPrivacyBtn();
@@ -3088,9 +3092,54 @@
   }
 
   let voicesLoaded = false;
+  let voicesList = [];
+
+  // 下拉里的人声文案：名字后跟语种（中点连接，第 4 波），同一台机器里的
+  // 简中 / 繁中 / 英文人声一眼分清；旧版后端没带语种时只显示名字。
+  function voiceOptionLabel(v) {
+    const langName = v.lang ? tr("voice_lang_" + v.lang) : "";
+    return langName ? v.name + " · " + langName : v.name;
+  }
+
+  // 按当前界面语言重建嗓音下拉的全部选项（第 4 波复核修正）：「系统默认人声」
+  // 「人名 · 语种名」「本机找不到的人声」都是拼好的普通文本，不挂翻译标记、
+  // 不会随语言自动刷新，设置页里切语言必须整表重建一遍，否则英文界面残留
+  // 中文选项、繁中界面残留简体字样。重建后按当前所选人声回填选中值，
+  // 不把用户的选择顶掉。
+  function rebuildVoiceOptions() {
+    const sel = document.getElementById("voiceSel");
+    sel.innerHTML = "";
+    const fallback = document.createElement("option");
+    fallback.value = "";
+    fallback.textContent = tr("voice_system_default");
+    sel.appendChild(fallback);
+    for (const v of voicesList) {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = voiceOptionLabel(v);
+      sel.appendChild(opt);
+    }
+    // 保存过但本机已找不到的人声：仍显示一项，别让下拉悄悄变回默认。
+    if (settings && settings.voice_id && !voicesList.some((v) => v.id === settings.voice_id)) {
+      const opt = document.createElement("option");
+      opt.value = settings.voice_id;
+      opt.textContent = tr("voice_missing");
+      sel.appendChild(opt);
+    }
+  }
+
   function paintVoiceSelection() {
     if (!voicesLoaded) return;
+    rebuildVoiceOptions();
     document.getElementById("voiceSel").value = settings.voice_id || "";
+    // 跨语种温和提示（第 4 波）：手动选的人声属于另一语种时点一句，不强行
+    // 清空——保持现状也照常播报；选「系统默认」（跟随语言）或本机已找不到
+    // 的人声不提示。文案随界面语言刷新（data-i18n），显隐在这里重算。
+    const tip = document.getElementById("voiceLangTip");
+    const hit = settings.voice_id
+      ? voicesList.find((v) => v.id === settings.voice_id)
+      : null;
+    tip.hidden = !(hit && hit.lang && hit.lang !== uiLang);
   }
 
   // ---- 全局快捷键（本批）：三行 = 动作名 + 启用开关 + 键位下拉 ----
@@ -3384,33 +3433,16 @@
       .catch(() => {});
   }
 
-  // 嗓音下拉的数据：本机已装的中文朗读人声。一个都没有时整行隐藏。
+  // 嗓音下拉的数据：本机已装的三语可用人声（条目带语种标识，第 4 波）。
+  // 只负责取名单；选项的拼装与回填全部由 paintVoiceSelection 做，装载与
+  // 切语言重画走同一条路（一个都没有时整行隐藏）。
   function loadVoices() {
     invoke("list_voices")
       .then((voices) => {
-        const list = voices || [];
-        const sel = document.getElementById("voiceSel");
-        sel.innerHTML = "";
-        const fallback = document.createElement("option");
-        fallback.value = "";
-        fallback.textContent = tr("voice_system_default");
-        sel.appendChild(fallback);
-        for (const v of list) {
-          const opt = document.createElement("option");
-          opt.value = v.id;
-          opt.textContent = v.name;
-          sel.appendChild(opt);
-        }
-        // 保存过但本机已找不到的人声：仍显示一项，别让下拉悄悄变回默认。
-        if (settings.voice_id && !list.some((v) => v.id === settings.voice_id)) {
-          const opt = document.createElement("option");
-          opt.value = settings.voice_id;
-          opt.textContent = tr("voice_missing");
-          sel.appendChild(opt);
-        }
+        voicesList = voices || [];
         voicesLoaded = true;
         paintVoiceSelection();
-        document.getElementById("voiceRow").hidden = list.length === 0;
+        document.getElementById("voiceRow").hidden = voicesList.length === 0;
         buildSearchIndex();   // 「嗓音」行的显隐变了，搜索索引跟着更新
       })
       .catch(() => {});
@@ -3942,6 +3974,7 @@
 
   document.getElementById("voiceSel").addEventListener("change", (e) => {
     settings.voice_id = e.target.value || null;
+    paintVoiceSelection();   // 跨语种提示随所选人声立刻显隐
     save();
   });
 

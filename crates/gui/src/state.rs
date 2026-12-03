@@ -733,7 +733,7 @@ impl AppState {
         }
         let suppress_voice = self.presence_voice_suppressed();
         if voice && !meeting && !suppress_voice && (scope == VoiceScope::All || level >= 2) {
-            let (volume, voice_id, rate, interrupt) = {
+            let (volume, voice_id, rate, interrupt, lang) = {
                 let s = self.settings.lock().unwrap();
                 // 夜间轻声：语音音量压到设置值的一半。
                 let volume = if quiet {
@@ -744,7 +744,8 @@ impl AppState {
                 // 播报方式（第 2 波）：选「只念最新一条」时每条语音都带打断
                 // 标志——发声通道里排队的旧语音作废，正在念的前一句被打断。
                 let interrupt = s.voice_queue_mode == VoiceQueueMode::InterruptLatest;
-                (volume, s.voice_id.clone(), s.voice_rate, interrupt)
+                let lang = s.ui_language.resolve(crate::lang::system_lang());
+                (volume, s.voice_id.clone(), s.voice_rate, interrupt, lang)
             };
             let speak = AudioJob::Speak {
                 text: speech,
@@ -752,6 +753,9 @@ impl AppState {
                 voice: voice_id,
                 rate,
                 interrupt,
+                // 语种随任务下发（第 4 波）：播放端「系统默认（跟随语言）」
+                // 挑人声、Linux 朗读命令选音都按它执行。
+                lang,
             };
             // 停顿间隔（第 5 波 sound-voice-gap）：本条提醒刚发了提示音、间隔
             // 档又不是「不停顿」时，把语音推后一小段再念，免得语音盖住提示音
@@ -896,7 +900,7 @@ impl AppState {
                 self.settings.lock().unwrap().dnd_important_bypass,
                 level,
             );
-        let (voice_on, volume, voice_id, rate, interrupt) = {
+        let (voice_on, volume, voice_id, rate, interrupt, lang) = {
             let s = self.settings.lock().unwrap();
             let volume = if quiet {
                 s.voice_volume / 2
@@ -904,7 +908,8 @@ impl AppState {
                 s.voice_volume
             };
             let interrupt = s.voice_queue_mode == VoiceQueueMode::InterruptLatest;
-            (s.voice, volume, s.voice_id.clone(), s.voice_rate, interrupt)
+            let lang = s.ui_language.resolve(crate::lang::system_lang());
+            (s.voice, volume, s.voice_id.clone(), s.voice_rate, interrupt, lang)
         };
         if !voice_on {
             return;
@@ -915,6 +920,8 @@ impl AppState {
             voice: voice_id,
             rate,
             interrupt,
+            // 语种随任务下发（第 4 波），与首次播报同一套来源。
+            lang,
         });
     }
 
@@ -1023,15 +1030,20 @@ impl AppState {
 
     /// 设置页「试念一句」：按界面传来的嗓音、语速与音量念一句示例（3.9）。
     /// 参数由设置页直接带上，不等保存落盘就能听到效果；走与提醒语音相同的
-    /// 播放通道，也不看语音播报开关——点了就是要听。
+    /// 播放通道，也不看语音播报开关——点了就是要听。示例句按当前生效语言出
+    /// （第 4 波三语）：试念听到的就是提醒时会听到的语言；嗓音仍是界面所选
+    /// 的那一个（即便它属于另一语种也照念不静音不报错，设置页旁有跨语种提示）。
     pub fn preview_voice(&self, voice: Option<String>, rate: i32, volume: u8) {
+        use agentbell_core::i18n::{t, Key};
+        let lang = self.effective_language();
         let _ = self.audio.send(AudioJob::Speak {
-            text: "AgentBell 语音试念，这是一句示例。".into(),
+            text: t(Key::VoicePreview, lang).to_string(),
             volume: volume.clamp(0, 100),
             voice,
             rate: rate.clamp(-10, 10),
             // 试念固定完整念完：点了就是要听一句，不参与播报方式的合并打断。
             interrupt: false,
+            lang,
         });
     }
 
@@ -1044,7 +1056,7 @@ impl AppState {
     /// 决定不了要不要起身。整句按当前生效语言出（三语）：事件话术与占位助手名
     /// （通用／智能体）现场翻译，对话标题与详情是外部原文原样念出。
     fn build_speech(&self, reminder: &Reminder) -> String {
-        use agentbell_core::i18n::{event_speech_for, t, translate_agent_name, Key};
+        use agentbell_core::i18n::{event_speech_for, t, translate_agent_name, Lang, Key};
         let (format, lang) = {
             let s = self.settings.lock().unwrap();
             (
@@ -1054,7 +1066,13 @@ impl AppState {
         };
         let status = event_speech_for(&reminder.event, lang);
         let agent = translate_agent_name(lang, &reminder.agent_name);
-        let title = util::truncate(&reminder.title, 20);
+        // 对话标题截断（第 4 波）：中文按现状 20 字；英文放宽到约 50 字符并按
+        // 词边界截断——英文单词被拦腰截断念出来是乱码，而 20 字符对英文句子
+        // 又太短，信息量不够。
+        let title = match lang {
+            Lang::En => speech_word_excerpt(&reminder.title, 50),
+            _ => util::truncate(&reminder.title, 20),
+        };
         // 模板词条：{0}=助手名、{1}=事件话术、{2}=对话标题、{3}=项目名。
         let fill = |key: Key| {
             t(key, lang)
@@ -1078,9 +1096,14 @@ impl AppState {
                 } else {
                     t(Key::SpeechDetailsReason, lang)
                 };
-                let excerpt = speech_excerpt(&reminder.message, 30);
+                // 详情截断（第 4 波）：中文按现状 30 字；英文放宽到约 90 字符
+                // 并按词边界截断，同一套理由——整词念出来才像人话。
+                let excerpt = match lang {
+                    Lang::En => speech_word_excerpt(&reminder.message, 90),
+                    _ => speech_excerpt(&reminder.message, 30),
+                };
                 speech.push_str(&match lang {
-                    agentbell_core::i18n::Lang::En => format!(", {}: {}", prefix, excerpt),
+                    Lang::En => format!(", {}: {}", prefix, excerpt),
                     _ => format!("，{prefix}{}", excerpt),
                 });
             }
@@ -2583,12 +2606,45 @@ fn speech_excerpt(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-/// 语音里的项目名是否值得念出来（第 2 波 voice-speech-format「含项目名」档）：
-/// 空串、「本机」（配额告警这类没有工作目录的提醒自报的占位）、「未命名项目」
-/// 都不是真实的项目信息，自动省略，避免念出多余的废话；正常项目名原样返回。
+/// 英文播报的按词截断（第 4 波）：超长时截到最后一个完整单词为止，不把单词
+/// 拦腰截成两半（半个单词念出来是乱码）；整段没有任何空格可退（超长的单个
+/// 长词）时按字符硬截。同样不加省略号（朗读时不念符号）。
+fn speech_word_excerpt(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max_chars).collect();
+    match cut.rfind(' ') {
+        Some(at) => cut[..at].trim_end().to_string(),
+        None => cut,
+    }
+}
+
+/// 语音里的项目名是否值得念出来（voice-speech-format「含项目名」档；第 4 波
+/// 扩成三语）：空串（空目录状态）、简中「本机 / 未命名项目」（配额告警这类
+/// 没有工作目录的提醒自报的占位）、繁中「本機 / 未命名專案」（多语言版本的
+/// 留底写法）、英文「This device / Unnamed project」（程序自报的英文占位）
+/// 与「已隐藏 / 已隱藏 / Hidden」（防窥占位）都不是真实的项目信息，自动省略，
+/// 避免念出多余的废话；任务书点名的英文变体 Local / Untitled Project 按
+/// 大小写不敏感一并识别。正常项目名原样返回。
 fn speech_project_name(project: &str) -> Option<&str> {
+    const PLACEHOLDERS: [&str; 9] = [
+        "本机",
+        "未命名项目", // 简中留底占位词（现状）
+        "本機",
+        "未命名專案", // 繁中留底写法
+        "This device",
+        "Unnamed project", // 程序自报的英文占位
+        "已隐藏",
+        "已隱藏",
+        "Hidden", // 防窥占位（第 3 波起可能以三语形态出现）
+    ];
     let trimmed = project.trim();
-    if trimmed.is_empty() || trimmed == "本机" || trimmed == "未命名项目" {
+    let meaningless = trimmed.is_empty()
+        || PLACEHOLDERS.contains(&trimmed)
+        || trimmed.eq_ignore_ascii_case("Local")
+        || trimmed.eq_ignore_ascii_case("Untitled Project");
+    if meaningless {
         None
     } else {
         Some(trimmed)
@@ -4146,16 +4202,36 @@ mod tests {
         }
     }
 
-    /// 项目名占位判定（第 2 波）：空串、「本机」、「未命名项目」（含首尾空白）
-    /// 都不算真实项目名，返回 None；正常项目名原样返回。
+    /// 项目名占位判定（第 4 波扩成三语）：空串（空目录状态）、简中「本机 /
+    /// 未命名项目」、繁中「本機 / 未命名專案」、英文「This device / Unnamed
+    /// project / Local / Untitled Project」（英文变体大小写不敏感）与防窥
+    /// 占位「已隐藏 / 已隱藏 / Hidden」（含首尾空白）都不算真实项目名，返回
+    /// None；正常项目名原样返回。
     #[test]
     fn speech_project_name_skips_placeholder_names() {
         assert_eq!(speech_project_name("proj-a"), Some("proj-a"));
         assert_eq!(speech_project_name("  agentbell "), Some("agentbell"));
         assert_eq!(speech_project_name(""), None);
+        assert_eq!(speech_project_name("   "), None);
+        // 简中留底占位词（现状）。
         assert_eq!(speech_project_name("本机"), None);
         assert_eq!(speech_project_name("未命名项目"), None);
         assert_eq!(speech_project_name("  本机  "), None);
+        // 繁中留底写法。
+        assert_eq!(speech_project_name("本機"), None);
+        assert_eq!(speech_project_name("未命名專案"), None);
+        // 程序自报的英文占位（测试提醒在英文档自报 This device）。
+        assert_eq!(speech_project_name("This device"), None);
+        assert_eq!(speech_project_name("Unnamed project"), None);
+        // 任务书点名的英文变体：大小写不敏感。
+        assert_eq!(speech_project_name("Local"), None);
+        assert_eq!(speech_project_name("local"), None);
+        assert_eq!(speech_project_name("Untitled Project"), None);
+        assert_eq!(speech_project_name("UNTITLED PROJECT"), None);
+        // 防窥占位（三语形态）。
+        assert_eq!(speech_project_name("已隐藏"), None);
+        assert_eq!(speech_project_name("已隱藏"), None);
+        assert_eq!(speech_project_name("Hidden"), None);
     }
 
     /// 播报内容格式三档的文案拼装：极简只念「助手 + 状态」；标准（默认，
@@ -4250,6 +4326,121 @@ mod tests {
         assert_eq!(
             st.build_speech(&reminder),
             "WorkBuddy 在 proj-a 已完成，对话《标题》"
+        );
+    }
+
+    /// 三语播报拼句 + 占位项目跳过（第 4 波自动检查）：简中 / 繁中 / 英文三档
+    /// 的含项目名念法各拼一句真实项目名；三语占位项目名（简中「本机 / 未命名
+    /// 项目」、繁中「本機 / 未命名專案」、英文「This device / Unnamed project /
+    /// Local / Untitled Project」）在各语言档下都自动省略，绝不念出占位词。
+    #[test]
+    fn speech_placeholder_projects_skipped_in_three_languages() {
+        use crate::settings::UiLanguage;
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::WithProject;
+
+        // 简中档：真实项目名照念，占位词（含繁中/英文写法）全部省略。
+        st.settings.lock().unwrap().ui_language = UiLanguage::ZhCn;
+        assert_eq!(
+            st.build_speech(&reminder_for_speech("completed", "proj-a", "标题")),
+            "WorkBuddy 在 proj-a 已完成，对话《标题》"
+        );
+        for project in ["", "本机", "未命名项目", "本機", "未命名專案", "This device", "Unnamed project", "Local"] {
+            assert_eq!(
+                st.build_speech(&reminder_for_speech("completed", project, "标题")),
+                "WorkBuddy 已完成，对话《标题》",
+                "简中档占位项目「{project}」应省略"
+            );
+        }
+
+        // 繁中档：模板换繁中用词，占位词同样全省略。
+        st.settings.lock().unwrap().ui_language = UiLanguage::ZhTw;
+        assert_eq!(
+            st.build_speech(&reminder_for_speech("completed", "proj-a", "標題")),
+            "WorkBuddy 在 proj-a 已完成，對話《標題》"
+        );
+        for project in ["", "本机", "未命名项目", "本機", "未命名專案", "This device", "Local"] {
+            assert_eq!(
+                st.build_speech(&reminder_for_speech("completed", project, "標題")),
+                "WorkBuddy 已完成，對話《標題》",
+                "繁中档占位项目「{project}」应省略"
+            );
+        }
+
+        // 英文档：模板换英文，占位词（含大小写变体）全省略——测试提醒在英文
+        // 档自报的项目名正是 This device，不识别会念出「in This device」。
+        st.settings.lock().unwrap().ui_language = UiLanguage::En;
+        assert_eq!(
+            st.build_speech(&reminder_for_speech("completed", "proj-a", "Title")),
+            "WorkBuddy has finished in proj-a, conversation \"Title\""
+        );
+        for project in ["", "本机", "未命名项目", "本機", "未命名專案", "This device", "Unnamed project", "Local", "Untitled Project"] {
+            assert_eq!(
+                st.build_speech(&reminder_for_speech("completed", project, "Title")),
+                "WorkBuddy has finished in conversation \"Title\"",
+                "英文档占位项目「{project}」应省略"
+            );
+        }
+    }
+
+    /// 英文播报的按词截断（第 4 波自动检查）：超长时截到最后一个完整单词，
+    /// 绝不截半个单词；没有空格可退时按字符硬截；短句原样保留。
+    #[test]
+    fn speech_word_excerpt_breaks_at_word_boundary() {
+        // 15 字符恰好切在单词中间：回退到完整词「three」结尾。
+        assert_eq!(speech_word_excerpt("one two three four five", 15), "one two three");
+        // 多余的空格不留在结尾。
+        assert_eq!(speech_word_excerpt("alpha beta gamma", 11), "alpha beta");
+        // 没超过上限：原样返回。
+        assert_eq!(speech_word_excerpt("short words", 30), "short words");
+        assert_eq!(speech_word_excerpt("exactly twenty-one chars", 24), "exactly twenty-one chars");
+        // 超长单个长词（没有空格可退）：按字符硬截。
+        assert_eq!(speech_word_excerpt("abcdefghijklmnopqrstuvwxyz", 10), "abcdefghij");
+        // 空串原样。
+        assert_eq!(speech_word_excerpt("", 20), "");
+    }
+
+    /// 英文档播报放宽截断上限并按词边界（第 4 波自动检查）：对话标题从 20 字
+    /// 放宽到约 50 字符、详情从 30 字放宽到约 90 字符，截断都落在完整单词上
+    /// （53 字符的标题截到第 50 字符处正好落在 staging 单词中间，回退成完整
+    /// 词「for」；详情在第 90 字符处落在 please 中间，回退成「bucket,」）；
+    /// 中文两档保持现状的 20 字 / 30 字硬截。
+    #[test]
+    fn english_speech_uses_wider_word_bound_truncation() {
+        use crate::settings::UiLanguage;
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::Standard;
+        st.settings.lock().unwrap().voice_details = true;
+        let mut reminder = reminder_for_speech("needs_input", "", "需要确认");
+        reminder.title = "Fix the deployment pipeline configuration for staging".into();
+        reminder.message =
+            "The deployment pipeline failed while uploading build artifacts to the storage bucket, please retry".into();
+        // 英文档：标题保留到 50 字符内的最后一个完整词，半个词不出现。
+        st.settings.lock().unwrap().ui_language = UiLanguage::En;
+        assert_eq!(
+            st.build_speech(&reminder),
+            concat!(
+                "WorkBuddy needs your input in conversation ",
+                "\"Fix the deployment pipeline configuration for\", ",
+                "details: The deployment pipeline failed while uploading build artifacts ",
+                "to the storage bucket,"
+            ),
+            "英文档标题 50 字符词边界、详情 90 字符词边界"
+        );
+        // 单独核对截断函数与上限：截出的内容都短于上限且不以半个词收尾。
+        let cut_title = speech_word_excerpt(&reminder.title, 50);
+        assert_eq!(cut_title, "Fix the deployment pipeline configuration for");
+        assert_eq!(speech_word_excerpt(&reminder.message, 90), "The deployment pipeline failed while uploading build artifacts to the storage bucket,");
+        // 同一提醒切回简中：仍是现状的 20 字 / 30 字硬截（标题带省略号）。
+        st.settings.lock().unwrap().ui_language = UiLanguage::ZhCn;
+        let zh_speech = st.build_speech(&reminder);
+        assert_eq!(
+            zh_speech,
+            concat!(
+                "WorkBuddy 需要你确认，对话《Fix the deployment …》，",
+                "要确认的是The deployment pipeline failed"
+            ),
+            "简中档保持 20 字硬截（带省略号）与 30 字详情"
         );
     }
 

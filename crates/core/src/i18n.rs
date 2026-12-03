@@ -222,6 +222,8 @@ pub enum Key {
     SpeechDetailsReason,
     // ---- 工具确认拼句（跨进程拆传，按当前语言现场组装） ----
     ToolConfirmHead,
+    // ---- 设置页「试念」示例句（第 4 波：试念按当前生效语言出句） ----
+    VoicePreview,
 }
 
 /// 取一条词条的三个语言版本：(简中, 繁中, 英文)。简中列保持与改动前逐字一致。
@@ -477,6 +479,12 @@ const fn entry(key: Key) -> (&'static str, &'static str, &'static str) {
             "工具 {} 请求确认",
             "工具 {} 請求確認",
             "Tool {} needs your confirmation",
+        ),
+        // ---- 设置页「试念」示例句（第 4 波） ----
+        Key::VoicePreview => (
+            "AgentBell 语音试念，这是一句示例。",
+            "AgentBell 語音試念，這是一句示例。",
+            "AgentBell voice preview, this is a sample sentence.",
         ),
     }
 }
@@ -757,7 +765,7 @@ mod tests {
             Key::EventNotify, Key::SpeechCompleted, Key::SpeechNeedsInput, Key::SpeechError,
             Key::SpeechUsage, Key::SpeechGeneric, Key::SpeechFmtStandard,
             Key::SpeechFmtWithProject, Key::SpeechDetailsConfirm, Key::SpeechDetailsReason,
-            Key::ToolConfirmHead,
+            Key::ToolConfirmHead, Key::VoicePreview,
         ];
         for key in keys {
             let (zh_cn, zh_tw, en) = entry(key);

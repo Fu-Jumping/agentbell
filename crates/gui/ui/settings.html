@@ -1313,11 +1313,11 @@
           <h1>常规</h1>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="autostart"><span class="item-label">开机自动启动</span><span class="hint">登录 Windows 后在托盘待命。</span></label>
+              <label class="item-text" for="autostart"><span class="item-label">开机自动启动</span><span class="hint"></span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="autostart" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">启动补发</span><span class="hint">程序重新打开后把积压的提醒补弹出来；待确认与出错积多久都补发，普通通报按下面的「通报保留」决定补到多久之前。</span></div>
+              <div class="item-text"><span class="item-label">启动补发</span><span class="hint">重开后补弹积压提醒；重要必补，普通按下方时限。</span></div>
               <div class="item-control">
                 <div class="seg" id="replaySeg" role="radiogroup" aria-label="启动后补发积压提醒">
                   <button type="button" role="radio" data-v="normal">默认补发</button>
@@ -1327,7 +1327,7 @@
               </div>
             </div>
             <div class="item" id="windowRow">
-              <div class="item-text"><span class="item-label">通报保留</span><span class="hint">只对普通通报生效；选了「只补重要」或「全不补」时此项不生效。</span></div>
+              <div class="item-text"><span class="item-label">通报保留</span><span class="hint">仅对普通通报生效。</span></div>
               <div class="item-control">
                 <div class="seg" id="windowSeg" role="radiogroup" aria-label="普通通报补发保留档">
                   <button type="button" role="radio" data-v="one_hour">1 小时</button>
@@ -1338,7 +1338,7 @@
               </div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">托盘左键</span><span class="hint">点任务栏右下角托盘小图标执行的动作：智能切换＝待处理 2 条及以上开列表、否则显示最后一条卡片（默认）；其余固定打开对应入口或切换暂停。右键菜单不受影响。</span></div>
+              <div class="item-text"><span class="item-label">托盘左键</span><span class="hint">智能切换：待处理满 2 条开列表，否则显示最后一条。</span></div>
               <div class="item-control">
                 <div class="seg" id="trayClickSeg" role="radiogroup" aria-label="托盘图标左键单击的动作">
                   <button type="button" role="radio" data-v="smart">智能切换</button>
@@ -1363,7 +1363,7 @@
               <div class="item-control"><div class="grid" id="grid" role="group" aria-label="选择提醒卡片出现的位置"></div></div>
             </div>
             <div class="item" id="screenBox" hidden>
-              <div class="item-text"><span class="item-label">出现屏幕</span><span class="hint">多显示器时提醒卡片落在哪块屏；主屏是系统设置里标为主显示器的那块。</span></div>
+              <div class="item-text"><span class="item-label">出现屏幕</span><span class="hint"></span></div>
               <div class="item-control">
                 <div class="seg" id="screenSeg" role="radiogroup" aria-label="提醒卡片出现的屏幕">
                   <button type="button" role="radio" data-v="follow_mouse">跟随鼠标</button>
@@ -1384,13 +1384,13 @@
               </div>
             </div>
             <div class="item" id="needsInputHideToggle">
-              <label class="item-text" for="needsInputAutoHide"><span class="item-label">待确认卡片也自动收起</span><span class="hint">按上面的停留时长收起；收起后提醒仍留在托盘待处理里。</span></label>
+              <label class="item-text" for="needsInputAutoHide"><span class="item-label">待确认卡片也自动收起</span><span class="hint">按上方时长收起，收起后仍留在待处理。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="needsInputAutoHide" /><span class="switch"></span></label></div>
             </div>
           </div>
           <div class="group">
             <div class="item">
-              <div class="item-text"><span class="item-label">普通级别</span><span class="hint">细横条贴屏幕底边只显示一行、几秒后自动滑走；只影响完成与普通通报，待确认与出错始终弹完整卡片。</span></div>
+              <div class="item-text"><span class="item-label">普通级别</span><span class="hint">细横条为贴底单行；待确认与出错始终弹卡片。</span></div>
               <div class="item-control">
                 <div class="seg" id="styleSeg" role="radiogroup" aria-label="普通级别提示形式">
                   <button type="button" role="radio" data-v="card">弹卡片</button>
@@ -1399,7 +1399,7 @@
               </div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">横条停留</span><span class="hint">细横条弹出后停留这几秒就自动滑走，默认 5 秒（现状）；普通级别选「弹卡片」时走上面的「停留时长」，与此无关。</span></div>
+              <div class="item-text"><span class="item-label">横条停留</span><span class="hint">仅选「细横条」时生效。</span></div>
               <div class="item-control">
                 <div class="seg" id="barLingerSeg" role="radiogroup" aria-label="细横条停留多久滑走">
                   <button type="button" role="radio" data-v="3">3 秒</button>
@@ -1409,7 +1409,7 @@
               </div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">提醒形式</span><span class="hint">选系统通知时，提醒改由 Windows 右下角的系统通知弹出，并自动留在通知中心（任务栏右下角时间旁点开的面板）；提醒照常进托盘待处理、留历史、计数，语音与提示音不受影响。</span></div>
+              <div class="item-text"><span class="item-label">提醒形式</span><span class="hint">系统通知会留在 Windows 通知中心，待处理与声音照常。</span></div>
               <div class="item-control">
                 <div class="seg" id="alertStyleSeg" role="radiogroup" aria-label="提醒形式">
                   <button type="button" role="radio" data-v="card">弹卡片</button>
@@ -1420,7 +1420,7 @@
           </div>
           <div class="group">
             <div class="item">
-              <div class="item-text"><span class="item-label">界面主题</span><span class="hint">作用于卡片、细横条、遮罩与悬浮胶囊的自绘配色，换档即时生效、不用重启；跟随系统交给 Windows 的深浅色设置，读不了时如实退回固定深色。边缘光晕本身是级别色光带，不受主题影响。</span></div>
+              <div class="item-text"><span class="item-label">界面主题</span><span class="hint">切换弹窗、横条、胶囊与本窗口的深色/浅色外观；边缘光晕不受影响。</span></div>
               <div class="item-control">
                 <div class="seg" id="uiThemeSeg" role="radiogroup" aria-label="提醒界面主题">
                   <button type="button" role="radio" data-v="follow_system">跟随系统</button>
@@ -1430,7 +1430,7 @@
               </div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">大小与字号</span><span class="hint">紧凑＝卡片更窄更矮、正文最多 2 行，小屏省桌面空间；标准＝默认，与原来一致；大字＝字号与按钮放大，高分屏或离屏幕较远时更易读。作用于弹出的卡片、细横条与待处理列表，换档即时生效：挂着的卡片当场重排。</span></div>
+              <div class="item-text"><span class="item-label">大小与字号</span><span class="hint">调整卡片、细横条与列表的紧凑/大字显示。</span></div>
               <div class="item-control">
                 <div class="seg" id="densitySeg" role="radiogroup" aria-label="弹窗大小与字号">
                   <button type="button" role="radio" data-v="compact">紧凑</button>
@@ -1440,11 +1440,11 @@
               </div>
             </div>
             <div class="item">
-              <label class="item-text" for="privacyHideDetails"><span class="item-label">防窥模式</span><span class="hint">开着时弹出的卡片、待处理列表、全屏确认卡与 Windows 系统通知只显示助手名、提醒类型与对话标题，正文详情与项目名不再展示——投屏开会或有人围观时也不泄密；历史留底不受影响，事后回看仍是完整内容，托盘「显示最后一条」也照常看全。默认关。</span></label>
+              <label class="item-text" for="privacyHideDetails"><span class="item-label">防窥模式</span><span class="hint">投屏时隐藏弹窗与列表的正文和项目名；历史留底与托盘「显示最后一条」仍看全。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="privacyHideDetails" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <label class="item-text" for="reduceMotion"><span class="item-label">减弱动态效果</span><span class="hint">开着时提醒直接平稳出现：卡片不再弹跳入场、不播脉冲光圈，细横条直接显现，边缘光晕改为柔和常亮不闪烁，全屏遮罩直接显现。对反复闪烁眼花、远程桌面动画卡顿的场合有用；默认关，保留全部现有动画。</span></label>
+              <label class="item-text" for="reduceMotion"><span class="item-label">减弱动态效果</span><span class="hint">关闭弹窗动画与光晕闪烁，适合远程桌面或怕闪烁场景。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="reduceMotion" /><span class="switch"></span></label></div>
             </div>
           </div>
@@ -1456,21 +1456,21 @@
         <div class="page-inner">
           <h1>常驻指示</h1>
           <div class="group">
-            <p class="hint" style="padding:12px 18px 2px">还有几条提醒没确认时，用下面几种方式常驻显示，可以组合开启；默认只开托盘角标。</p>
+            <p class="hint" style="padding:12px 18px 2px">有未确认提醒时常驻提示，可多选。</p>
             <div class="item">
               <label class="item-text" for="indTrayBadge"><span class="item-label">托盘角标</span><span class="hint">托盘小图标上叠出待处理条数的数字与颜色。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="indTrayBadge" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <label class="item-text" for="indEdgeGlow"><span class="item-label">屏幕边缘光晕</span><span class="hint">贴屏幕四边缓缓呼吸的彩色光带，不挡鼠标；全部确认后渐隐。</span></label>
+              <label class="item-text" for="indEdgeGlow"><span class="item-label">屏幕边缘光晕</span><span class="hint">屏幕四边彩色光带，不挡鼠标，确认后消失。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="indEdgeGlow" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <label class="item-text" for="indCapsule"><span class="item-label">悬浮胶囊</span><span class="hint">常驻屏幕一角的迷你计数，点击打开待处理列表；新提醒到达时短暂展开标题。</span></label>
+              <label class="item-text" for="indCapsule"><span class="item-label">悬浮胶囊</span><span class="hint">屏幕角落计数胶囊，点击打开待处理列表。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="indCapsule" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="capsulePosRow">
-              <div class="item-text"><span class="item-label">胶囊位置</span><span class="hint">默认右下，切换即时移动。</span></div>
+              <div class="item-text"><span class="item-label">胶囊位置</span><span class="hint"></span></div>
               <div class="item-control">
                 <div class="seg" id="capsulePosSeg" role="radiogroup" aria-label="悬浮胶囊停靠的屏幕角落">
                   <button type="button" role="radio" data-v="bottom_right">右下</button>
@@ -1483,7 +1483,7 @@
           </div>
           <div class="group">
             <div class="item" id="maskToggle">
-              <label class="item-text" for="maskEnabled"><span class="item-label">超时全屏提醒</span><span class="hint">待确认或出错的提醒挂满设定时长还没确认时，用半透明遮罩盖住主屏、屏幕中央放一张放大的确认卡；点遮罩空白处退回，这条不再自动重试。默认关——重喊之后才轮到它的最后手段。</span></label>
+              <label class="item-text" for="maskEnabled"><span class="item-label">超时全屏提醒</span><span class="hint">重要提醒超时未处理时全屏遮罩，点空白处退回。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="maskEnabled" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="maskTimeoutRow">
@@ -1506,21 +1506,21 @@
           <h1>提醒范围</h1>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="notifyCompleted"><span class="item-label">任务完成时提醒</span><span class="hint">关掉的类型不弹卡、不出声，也不计入待处理。默认开。</span></label>
+              <label class="item-text" for="notifyCompleted"><span class="item-label">任务完成时提醒</span><span class="hint">关闭后不弹卡、不出声、不计待处理。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="notifyCompleted" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <label class="item-text" for="notifyNotify"><span class="item-label">普通通报时提醒</span><span class="hint">关掉的类型不弹卡、不出声，也不计入待处理；待确认始终提醒，运行出错与配额告警各有自己的开关。默认开。</span></label>
+              <label class="item-text" for="notifyNotify"><span class="item-label">普通通报时提醒</span><span class="hint">关闭后静默跳过；待确认始终提醒。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="notifyNotify" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <label class="item-text" for="notifyErrors"><span class="item-label">运行出错时弹卡片</span><span class="hint">默认关闭。命令失败、工具重试属于工作常态，逐条弹卡只会打扰；关闭后这类提醒不弹卡片、不出声，也不计入待处理。</span></label>
+              <label class="item-text" for="notifyErrors"><span class="item-label">运行出错时弹卡片</span><span class="hint">命令失败与重试较频繁，关闭后静默跳过。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="notifyErrors" /><span class="switch"></span></label></div>
             </div>
           </div>
           <div class="group">
             <div class="item">
-              <div class="item-text"><span class="item-label">重要卡挂着时</span><span class="hint">待确认或出错卡片挂屏时又来了低一级的新提醒：静音＝不打扰（默认，新提醒留在后台）；照常出声＝原卡不动、提示音语音照放；新卡顶上＝新提醒直接弹卡，原重要提醒留在待处理列表。</span></div>
+              <div class="item-text"><span class="item-label">重要卡挂着时</span><span class="hint">重要卡挂屏再收普通提醒时的处理，顶上后原卡留待处理。</span></div>
               <div class="item-control">
                 <div class="seg" id="suppressedSeg" role="radiogroup" aria-label="重要提醒挂着屏时后到新提醒的处理">
                   <button type="button" role="radio" data-v="keep_silent">静音</button>
@@ -1530,7 +1530,7 @@
               </div>
             </div>
             <div class="item">
-              <label class="item-text" for="smallTaskSkip"><span class="item-label">小任务不弹卡</span><span class="hint">开着时，从你发出新指令到任务完成不足阈值的轻量通报不弹卡、不出声也不计数（历史里仍留底）。只影响完成与普通通报；待确认与出错照常提醒，探不到开始信号的助手也照常提醒。</span></label>
+              <label class="item-text" for="smallTaskSkip"><span class="item-label">小任务不弹卡</span><span class="hint">耗时不足阈值的普通通报跳过但留历史，重要提醒照常。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="smallTaskSkip" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="smallTaskRow">
@@ -1544,17 +1544,17 @@
               </div>
             </div>
             <div class="item">
-              <label class="item-text" for="backToChatClear"><span class="item-label">回到对话自动清卡</span><span class="hint">你在某个对话里发出新指令后，几秒内自动收起那个对话挂着的重要提醒卡片（历史留底保留，随时可翻）。被清的卡片不算确认，需要确认的事仍要点卡片处理。</span></label>
+              <label class="item-text" for="backToChatClear"><span class="item-label">回到对话自动清卡</span><span class="hint">发新指令后自动收起该对话卡片（不算已确认）。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="backToChatClear" /><span class="switch"></span></label></div>
             </div>
             <div class="item stack">
-              <div class="item-text"><label class="item-label" for="mutedKeywords">屏蔽词</label><span class="hint" id="mutedKeywordsHint">标题或说明里带这些词的提醒自动跳过（不弹卡、不出声、不计数），逗号或换行分隔、不区分大小写，改完自动保存；默认为空，不屏蔽任何词。</span></div>
+              <div class="item-text"><label class="item-label" for="mutedKeywords">屏蔽词</label><span class="hint" id="mutedKeywordsHint">匹配标题与说明，逗号或换行分隔，不区分大小写。</span></div>
               <textarea id="mutedKeywords" aria-label="按关键词屏蔽的屏蔽词清单" placeholder="例如：巡检报告, deploy check"></textarea>
             </div>
           </div>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="usageAlert"><span class="item-label">配额用量告警</span><span class="hint">Codex 的额度剩余跌破两档告警阈值时各弹一张「用量告警」卡，附重置倒计时。数据取自 Codex 写在本机的会话记录（Codex 自己从服务端拿到的额度快照），全程不联网；Claude 暂无本机可用的额度数据，暂不覆盖。同一额度窗口每档只报一次，额度重置后重新生效。</span></label>
+              <label class="item-text" for="usageAlert"><span class="item-label">配额用量告警</span><span class="hint">仅支持 Codex，读本机记录不联网，跌破阈值各报一次。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="usageAlert" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="usagePollRow">
@@ -1568,7 +1568,7 @@
               </div>
             </div>
             <div class="item sub" id="usageTiersRow">
-              <div class="item-text"><span class="item-label">告警阈值</span><span class="hint">两档都是额度剩余的百分比，各允许 5–50 的整数，第二档必须低于第一档：跌破第一档先弹一张，跌破第二档再弹一张，默认 20% 与 10%。</span></div>
+              <div class="item-text"><span class="item-label">告警阈值</span><span class="hint">剩余额度跌破第一、二档时各告警一次。</span></div>
               <div class="item-control">
                 <span class="dim">第一档</span>
                 <select id="usageTier1Sel" aria-label="第一档告警阈值"></select>
@@ -1577,7 +1577,7 @@
               </div>
             </div>
             <div class="item sub" id="usageScopeRow">
-              <div class="item-text"><span class="item-label">盯哪些窗口</span><span class="hint">可只盯其中一个；关掉的窗口不做告警，也不参与提醒状态。</span></div>
+              <div class="item-text"><span class="item-label">盯哪些窗口</span><span class="hint">未选窗口不告警，也不计入提醒状态。</span></div>
               <div class="item-control">
                 <div class="seg" id="usageScopeSeg" role="radiogroup" aria-label="配额告警盯守的额度窗口">
                   <button type="button" role="radio" data-v="all">都盯</button>
@@ -1587,7 +1587,7 @@
               </div>
             </div>
             <div class="item sub" id="usageResetNotifyToggle">
-              <label class="item-text" for="usageResetNotify"><span class="item-label">额度重置后通知恢复</span><span class="hint" id="usageResetNotifyHint">曾触发过低额度告警的额度窗口一到重置时间，就弹一次「额度已重置，可以继续使用了」；默认关，到点只在后台静默重新生效。</span></label>
+              <label class="item-text" for="usageResetNotify"><span class="item-label">额度重置后通知恢复</span><span class="hint" id="usageResetNotifyHint">触发过告警的窗口到重置时间时弹窗通知。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="usageResetNotify" /><span class="switch"></span></label></div>
             </div>
           </div>
@@ -1600,7 +1600,7 @@
           <h1>免打扰</h1>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="dndEnabled"><span class="item-label">免打扰时段</span><span class="hint">时段内不出声也不念话，卡片照弹、照常计数。开着下面的「时段内重要提醒照常响」时，待确认与出错的提醒在免打扰和安静两个时段照常出声念话，完成与普通通报仍静音。起止可以跨零点；托盘里的临时静音随时可用。</span></label>
+              <label class="item-text" for="dndEnabled"><span class="item-label">免打扰时段</span><span class="hint">时段内静音但照常弹卡，起止可跨零点。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="dndEnabled" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="dndTimes">
@@ -1617,7 +1617,7 @@
               <div class="item-control"><label class="toggle"><input type="checkbox" id="dndHideCards" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="dndImportantToggle">
-              <label class="item-text" for="dndImportantBypass"><span class="item-label">时段内重要提醒照常响</span></label>
+              <label class="item-text" for="dndImportantBypass"><span class="item-label">时段内重要提醒照常响</span><span class="hint">待确认与出错在免打扰和安静时段照常出声。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="dndImportantBypass" /><span class="switch"></span></label></div>
             </div>
           </div>
@@ -1638,15 +1638,15 @@
           </div>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="fullscreenMute"><span class="item-label">全屏时自动静音</span><span class="hint">最前面的窗口铺满整块屏幕（共享屏幕的会议、全屏视频、游戏）时不出声也不念话，卡片照常弹出。个别游戏或无边框全屏可能探不准，探不准时照常出声。</span></label>
+              <label class="item-text" for="fullscreenMute"><span class="item-label">全屏时自动静音</span><span class="hint">全屏会议、视频或游戏时静音但照常弹卡（无边框可能不准）。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="fullscreenMute" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="fullscreenImportantToggle">
-              <label class="item-text" for="fullscreenImportantBypass"><span class="item-label">全屏时重要提醒照常响</span><span class="hint">只压住完成与普通通报的轻级别，待确认与出错照常出声。</span></label>
+              <label class="item-text" for="fullscreenImportantBypass"><span class="item-label">全屏时重要提醒照常响</span><span class="hint">待确认与出错照常出声，仅压住普通提醒。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="fullscreenImportantBypass" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <label class="item-text" for="presenceVoice"><span class="item-label">有人敲键盘时不出语音</span><span class="hint">开着时，最近几分钟内敲过键盘或动过鼠标（人在场）就只弹卡加提示音、不念出来；空闲超过离席阈值（人已离开）恢复照常念。</span></label>
+              <label class="item-text" for="presenceVoice"><span class="item-label">有人敲键盘时不出语音</span><span class="hint">敲键盘或动鼠标时不念语音，离席超时后恢复。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="presenceVoice" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="presenceIdleRow">
@@ -1663,7 +1663,7 @@
           </div>
           <div class="group">
             <div class="item">
-              <div class="item-text"><span class="item-label">同类提醒冷却</span><span class="hint">助手的同一件事反复触发时，冷却期内不再重复弹卡、只在原卡片上累计次数（×2、×3…）；反复太多次仍会响一声急促音提醒「情况不对劲」。默认关：5 秒内的连发照常合并。</span></div>
+              <div class="item-text"><span class="item-label">同类提醒冷却</span><span class="hint">冷却期内合并到原卡计数；关闭仍合并 5 秒内连发。</span></div>
               <div class="item-control">
                 <div class="seg" id="cooldownSeg" role="radiogroup" aria-label="同类提醒冷却多久">
                   <button type="button" role="radio" data-v="off">关</button>
@@ -1673,7 +1673,7 @@
               </div>
             </div>
             <div class="item" id="rapidRepeatRow">
-              <div class="item-text"><span class="item-label">连响报警</span><span class="hint">同一件事的重复计数达到这次数时，额外响一声急促的双响提醒「情况不对劲」；报警不受上面的冷却窗口压制，默认 5 次。</span></div>
+              <div class="item-text"><span class="item-label">连响报警</span><span class="hint">同一提醒重复达次数时响急促双响，不受冷却压制。</span></div>
               <div class="item-control">
                 <div class="seg" id="rapidRepeatSeg" role="radiogroup" aria-label="重复多少次后响一声报警">
                   <button type="button" role="radio" data-v="3">3 次</button>
@@ -1707,7 +1707,7 @@
               </div>
             </div>
             <div class="item sub" id="soundVolRow">
-              <div class="item-text"><span class="item-label">提示音音量</span><span class="hint" id="soundVolHint">音量仅对自定义提示音生效；系统默认音只有 Windows 的三档轻重，调不了。</span></div>
+              <div class="item-text"><span class="item-label">提示音音量</span><span class="hint" id="soundVolHint">仅自定义提示音可调，系统默认音无法调节。</span></div>
               <div class="item-control">
                 <div class="seg" id="soundVolSeg" role="radiogroup" aria-label="提示音音量">
                   <button type="button" role="radio" data-v="follow_system">跟随 Windows</button>
@@ -1723,7 +1723,7 @@
               </div>
             </div>
             <div class="item sub" id="beepToneRow">
-              <div class="item-text"><span class="item-label">音色风格</span><span class="hint" id="beepToneHint">只对系统默认提示音生效：按轻重＝完成用星号轻音、待确认用感叹号、出错与重呼升级用重警报音（默认）；全部柔和统一星号轻音，全部清脆统一感叹号音。自定义提示音自带音色，不受影响。</span></div>
+              <div class="item-text"><span class="item-label">音色风格</span><span class="hint" id="beepToneHint">仅系统默认音生效，不影响自定义提示音。</span></div>
               <div class="item-control">
                 <div class="seg" id="beepToneSeg" role="radiogroup" aria-label="系统默认提示音的音色风格">
                   <button type="button" role="radio" data-v="by_level">按轻重</button>
@@ -1743,7 +1743,7 @@
               <div class="item-control"><label class="toggle"><input type="checkbox" id="realert" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="realertPaceRow">
-              <div class="item-text"><span class="item-label">节奏</span><span class="hint">重要提醒没人理就隔一阵再喊一声、再升级成更重的警告音，跑满轮数停止：温和＝60 秒首呼、3 分钟升级、共 2 轮；标准（默认）＝30 秒、2 分钟、3 轮；执着＝30 秒、90 秒、5 轮。点了「知道了」或该对话有新动静就停。</span></div>
+              <div class="item-text"><span class="item-label">节奏</span><span class="hint">温和 60秒/3分·2轮；标准 30秒/2分·3轮；执着 30秒/90秒·5轮。</span></div>
               <div class="item-control">
                 <div class="seg" id="realertPaceSeg" role="radiogroup" aria-label="无人回应重呼的节奏">
                   <button type="button" role="radio" data-v="gentle">温和</button>
@@ -1753,7 +1753,7 @@
               </div>
             </div>
             <div class="item sub" id="realertVoiceRow">
-              <div class="item-text"><span class="item-label">补念内容</span><span class="hint">重呼时顺带把内容再念一遍，回屋一听就知道谁在等：升级时再念＝只在换成重警报音的那一刻念；每次都念＝每轮两次都念。照常受静音、免打扰、会议模式与语音开关约束，默认仅提示音（现状）。</span></div>
+              <div class="item-text"><span class="item-label">补念内容</span><span class="hint">重呼时同步播报内容，仍受静音、免打扰与语音开关限制。</span></div>
               <div class="item-control">
                 <div class="seg" id="realertVoiceSeg" role="radiogroup" aria-label="无人回应重呼时是否再念一遍内容">
                   <button type="button" role="radio" data-v="sound_only">仅提示音</button>
@@ -1803,7 +1803,7 @@
           </div>
           <div class="group">
             <div class="item sub" id="voiceFmtRow">
-              <div class="item-text"><span class="item-label">播报内容</span><span class="hint">每条语音念到哪一层：极简＝只念「谁完成了 / 谁需要确认」；标准＝再带对话标题（默认）；含项目名＝开头多念项目名，几个项目同时跑只听标题分不清是谁时用——本机、未命名项目这类占位自动省略。</span></div>
+              <div class="item-text"><span class="item-label">播报内容</span><span class="hint">极简只念谁和状态；标准加标题；含项目名开头加项目。</span></div>
               <div class="item-control">
                 <div class="seg" id="voiceFmtSeg" role="radiogroup" aria-label="语音播报的内容格式">
                   <button type="button" role="radio" data-v="minimal">极简</button>
@@ -1813,7 +1813,7 @@
               </div>
             </div>
             <div class="item sub" id="voiceScopeRow">
-              <div class="item-text"><span class="item-label">播报范围</span><span class="hint">仅重要＝只有待确认与出错才念出来，完成与普通通报不念。</span></div>
+              <div class="item-text"><span class="item-label">播报范围</span><span class="hint">仅重要：只念待确认与出错，不念普通完成。</span></div>
               <div class="item-control">
                 <div class="seg" id="scopeSeg" role="radiogroup" aria-label="语音播报范围">
                   <button type="button" role="radio" data-v="all">全部</button>
@@ -1822,7 +1822,7 @@
               </div>
             </div>
             <div class="item sub" id="voiceQueueRow">
-              <div class="item-text"><span class="item-label">连着来时</span><span class="hint">几条提醒挤在一起时怎么念：依次念完＝一条不漏（默认）；只念最新＝新语音打断前一句，只听最后一条——多助手同时跑时耳朵清净。提示音不受影响，每条照常响。</span></div>
+              <div class="item-text"><span class="item-label">连着来时</span><span class="hint">多条语音撞车时排队或只念最新，提示音照常响。</span></div>
               <div class="item-control">
                 <div class="seg" id="voiceQueueSeg" role="radiogroup" aria-label="多条语音撞车时的播报方式">
                   <button type="button" role="radio" data-v="sequential">依次念完</button>
@@ -1831,7 +1831,7 @@
               </div>
             </div>
             <div class="item sub" id="soundGapRow">
-              <div class="item-text"><span class="item-label">停顿间隔</span><span class="hint">提示音与语音同时响时，先响一声、隔一小段再念内容，免得语音盖住提示音的开头；默认不停顿（现状）。提示音关着时不插停顿。</span></div>
+              <div class="item-text"><span class="item-label">停顿间隔</span><span class="hint">提示音后停顿再播报；提示音关闭时不生效。</span></div>
               <div class="item-control">
                 <div class="seg" id="soundGapSeg" role="radiogroup" aria-label="提示音与语音之间的停顿间隔">
                   <button type="button" role="radio" data-v="none">不停顿</button>
@@ -1852,17 +1852,17 @@
           <p class="page-empty" id="agentsEmpty" hidden>这里会按助手、按项目分别设置提醒和提示音。<br />接入过的助手发过一次提醒后，它和对应的项目就会自动出现在这里。</p>
           <div class="group" id="agentGroup">
             <p class="group-title">按助手接收提醒</p>
-            <p class="hint" id="agentScopeHint" hidden style="padding:0 18px 10px">关掉的助手不再弹卡、不出声、也不计入待处理；每个助手默认都开着。</p>
+            <p class="hint" id="agentScopeHint" hidden style="padding:0 18px 10px">关闭后该助手不弹卡、不出声、不计待处理。</p>
             <div id="agentScopeBox"></div>
           </div>
           <div class="group" id="agentSoundGroup">
             <p class="group-title">助手专属提示音</p>
-            <p class="hint" id="agentSoundHint" hidden style="padding:0 18px 10px">专属提示音按「这个助手 → 事件档位 → 全局」的顺序取用，谁干完了听声就知道。</p>
+            <p class="hint" id="agentSoundHint" hidden style="padding:0 18px 10px">优先级：助手专属 → 事件类型 → 全局。</p>
             <div id="agentSoundBox"></div>
           </div>
           <div class="group" id="projectGroup">
             <p class="group-title">按项目接收提醒</p>
-            <p class="hint" id="projectScopeHint" hidden style="padding:0 18px 10px">关掉的项目目录不再弹卡、不出声、也不计入待处理；历史里出现过的项目自动列出，已屏蔽的项目即使历史清空也留在列表里。</p>
+            <p class="hint" id="projectScopeHint" hidden style="padding:0 18px 10px">关闭后该项目不提醒；已屏蔽项清空历史后仍保留。</p>
             <div id="projectScopeBox"></div>
           </div>
         </div>
@@ -1874,7 +1874,7 @@
           <h1>点击与回跳</h1>
           <div class="group">
             <div class="item">
-              <div class="item-text"><span class="item-label">点击卡片</span><span class="hint">点卡片标题或正文区域执行这里选的动作：打开对话＝与右下角跳转按钮同一落点；打开项目＝去工作区或项目文件夹，不跳对话；确认掉＝与「知道了」一致，清卡不代表对任何事点了确认。两个按钮不受影响。</span></div>
+              <div class="item-text"><span class="item-label">点击卡片</span><span class="hint">点卡片文字区执行（按钮不受影响）；「确认掉」仅清卡、不算确认。</span></div>
               <div class="item-control">
                 <div class="seg" id="cardClickSeg" role="radiogroup" aria-label="点击卡片标题或正文空白处的动作">
                   <button type="button" role="radio" data-v="session">打开对话</button>
@@ -1884,11 +1884,11 @@
               </div>
             </div>
             <div class="item">
-              <label class="item-text" for="ackDoubleClick"><span class="item-label">确认需二次点击</span><span class="hint">开着时点「知道了」先变成「再点一次确认」，2 秒内再点一次才清卡，超时自动还原；待处理列表里的「×」确认不受影响。默认关。</span></label>
+              <label class="item-text" for="ackDoubleClick"><span class="item-label">确认需二次点击</span><span class="hint">卡片「知道了」需 2 秒内点两次才清卡，不影响列表。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="ackDoubleClick" /><span class="switch"></span></label></div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">知道了范围</span><span class="hint">多张卡片同时挂着时点「知道了」清掉哪些：清空全部＝一次清完（默认）；仅当前条＝只撤正在看的这一张，其余留在待处理列表里接着看。点击卡片的「确认掉」动作同一套规则，列表底部的「全部确认」不受影响。</span></div>
+              <div class="item-text"><span class="item-label">知道了范围</span><span class="hint">多卡挂屏时点「知道了」或「确认掉」的清除范围。</span></div>
               <div class="item-control">
                 <div class="seg" id="ackScopeSeg" role="radiogroup" aria-label="卡片「知道了」确认的范围">
                   <button type="button" role="radio" data-v="all">清空全部</button>
@@ -1899,11 +1899,11 @@
           </div>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="autoDetectTerminal"><span class="item-label">自动识别终端窗口</span><span class="hint">点「打开窗口」时，自动找出标题或进程对得上项目目录的终端窗口切到前台，找不到再打开项目文件夹，不用逐个应用手动配置跳转。默认开。</span></label>
+              <label class="item-text" for="autoDetectTerminal"><span class="item-label">自动识别终端窗口</span><span class="hint">自动切到对应项目的终端窗口，找不到则开文件夹。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="autoDetectTerminal" /><span class="switch"></span></label></div>
             </div>
-            <div class="item sub" id="terminalStrictToggle">
-              <label class="item-text" for="terminalStrictMatch"><span class="item-label">仅匹配终端和编辑器窗口</span><span class="hint">开着后，网页或记事本标题碰巧带项目名也不会误切，只认内置的终端与编辑器（Windows Terminal、VS Code、Cursor、JetBrains 各家、Warp 等）；小众软件在下面的「补充程序名」里填程序名即可。默认关。</span></label>
+            <div class="item sub" id="terminalStrictToggle" data-search="vs code cursor jetbrains warp windows terminal">
+              <label class="item-text" for="terminalStrictMatch"><span class="item-label">仅匹配终端和编辑器窗口</span><span class="hint">防网页或记事本误切，只认常见终端与编辑器（小众可下方补充）。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="terminalStrictMatch" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub stack" id="terminalExtraRow">
@@ -1911,7 +1911,7 @@
               <textarea id="terminalExtraExes" aria-label="补充常用编辑器或终端程序名" placeholder="例如：idea64.exe, pycharm64.exe, warp.exe"></textarea>
             </div>
             <div class="item sub" id="codexHandoffRow">
-              <div class="item-text"><span class="item-label">Codex 回跳</span><span class="hint">Codex 既有桌面端又有命令行版：桌面端直达＝点卡片按默认方式拉起桌面应用（默认）；优先切回终端＝点卡片先找发起会话的终端窗口切回去，找不到再拉桌面端。适合一直在终端里跑 Codex 命令行的人。</span></div>
+              <div class="item-text"><span class="item-label">Codex 回跳</span><span class="hint">优先切回终端时先找命令行窗口，找不到再拉桌面端。</span></div>
               <div class="item-control">
                 <div class="seg" id="codexHandoffSeg" role="radiogroup" aria-label="Codex 点击卡片后的回跳方式">
                   <button type="button" role="radio" data-v="auto">桌面端直达</button>
@@ -1929,7 +1929,7 @@
           <h1>快捷键</h1>
           <div class="group">
             <div class="item">
-              <div class="item-text"><span class="item-label">打开待处理列表</span><span class="hint">在电脑上任何地方按下组合键都能触发，不必先回到本程序的窗口。默认不启用、不绑定。</span><span class="hint hk-bad" id="hkBadOpenList" hidden>键位被占用，换个组合。</span></div>
+              <div class="item-text"><span class="item-label">打开待处理列表</span><span class="hint">全局生效，无需切回本窗口。</span><span class="hint hk-bad" id="hkBadOpenList" hidden>键位被占用，换个组合。</span></div>
               <div class="item-control">
                 <label class="toggle"><input type="checkbox" id="hkEnabledOpenList" aria-label="启用「打开待处理列表」快捷键" /><span class="switch"></span></label>
                 <select id="hkComboOpenList" aria-label="打开待处理列表的键位组合"></select>
@@ -1943,14 +1943,14 @@
               </div>
             </div>
             <div class="item">
-              <div class="item-text"><span class="item-label">静音切换</span><span class="hint hk-bad" id="hkBadMute" hidden>键位被占用，换个组合。</span><span class="hint">改动即时生效：换键位先让出旧组合再占新组合；退出本程序时键位自动全部让出。</span></div>
+              <div class="item-text"><span class="item-label">静音切换</span><span class="hint">退出程序时自动释放快捷键。</span><span class="hint hk-bad" id="hkBadMute" hidden>键位被占用，换个组合。</span></div>
               <div class="item-control">
                 <label class="toggle"><input type="checkbox" id="hkEnabledMute" aria-label="启用「静音切换」快捷键" /><span class="switch"></span></label>
                 <select id="hkComboMute" aria-label="静音切换的键位组合"></select>
               </div>
             </div>
             <div class="item sub" id="quickMuteRow">
-              <div class="item-text"><span class="item-label">静音时长</span><span class="hint">按一下静音快捷键静音多久：默认 30 分钟（现状），再按一次或托盘菜单随时取消；托盘菜单里选定时长的静音不受这里影响。</span></div>
+              <div class="item-text"><span class="item-label">静音时长</span><span class="hint">仅控制快捷键静音时长，再按一次即可取消。</span></div>
               <div class="item-control">
                 <div class="seg" id="quickMuteSeg" role="radiogroup" aria-label="静音快捷键一次静音多久">
                   <button type="button" role="radio" data-v="15">15 分钟</button>
@@ -1970,11 +1970,11 @@
           <h1>历史与备份</h1>
           <div class="group">
             <div class="item">
-              <label class="item-text" for="historyKeep"><span class="item-label">保留提醒历史</span><span class="hint">每次提醒都会留底在本机，可在这里或托盘菜单里回看；点历史条目能回到对应对话。关掉后不再新增留底，已有的留底原样保留，想清空就点下面的「清空历史记录」。</span></label>
+              <label class="item-text" for="historyKeep"><span class="item-label">保留提醒历史</span><span class="hint">留存在本机供回看；关闭后停止新增，已有记录保留。</span></label>
               <div class="item-control"><label class="toggle"><input type="checkbox" id="historyKeep" /><span class="switch"></span></label></div>
             </div>
             <div class="item sub" id="historyDaysRow">
-              <div class="item-text"><span class="item-label">保留天数</span><span class="hint">超过保留期的留底按每条提醒的发生时间自动清理：程序启动时清一遍，之后每天第一次留底前再清。</span></div>
+              <div class="item-text"><span class="item-label">保留天数</span><span class="hint">超过天数自动清理旧记录。</span></div>
               <div class="item-control">
                 <div class="seg" id="historyDaysSeg" role="radiogroup" aria-label="历史保留天数">
                   <button type="button" role="radio" data-v="3">3 天</button>
@@ -1984,7 +1984,7 @@
               </div>
             </div>
             <div class="item sub">
-              <div class="item-text"><span class="item-label">留底说明截断</span><span class="hint">只影响留底文件里存的说明内容，弹卡与语音不受影响；历史回看按留底文件内容展示，收紧后回看也只有收紧的部分。</span></div>
+              <div class="item-text"><span class="item-label">留底说明截断</span><span class="hint">仅截断历史留底与回看正文，不影响弹窗和语音。</span></div>
               <div class="item-control">
                 <div class="seg" id="historyTruncSeg" role="radiogroup" aria-label="留底说明截断">
                   <button type="button" role="radio" data-v="full">完整</button>
@@ -1995,7 +1995,7 @@
               </div>
             </div>
             <div class="item stack">
-              <div class="item-text"><span class="item-label">查看、导出与清理</span><span class="hint">导出保存全部留底（不止回看窗口里的最新 200 条）：CSV 可用表格软件直接双击打开、中文不乱码，JSON 是逐行留底的原始格式。数据文件夹里放着留底、设置与接入备份，可在文件管理器里自查与清理。</span></div>
+              <div class="item-text"><span class="item-label">查看、导出与清理</span><span class="hint">导出全部历史（CSV 表格 / JSON 原始格式）；数据文件夹含历史、设置与接入备份。</span></div>
               <div class="item-control">
                 <button type="button" class="ghost" id="openHistory">打开历史记录</button>
                 <button type="button" class="ghost" id="openDataFolder">打开数据文件夹</button>
@@ -2007,7 +2007,7 @@
           </div>
           <div class="group">
             <div class="item stack">
-              <div class="item-text"><span class="item-label">设置备份</span><span class="hint">导出把当前全部配置存成 JSON 文件，换电脑或重装前留底；导入先检查文件再立即生效：开机自动启动保持本机现状不变，别的电脑才有的自定义提示音与朗读人声自动回到系统默认，检查不过原设置原样不动。</span></div>
+              <div class="item-text"><span class="item-label">设置备份</span><span class="hint">导出或导入 JSON 配置；导入不改开机自启，缺失音频或人声退回默认。</span></div>
               <div class="item-control">
                 <button type="button" class="ghost" id="exportSettings">导出设置</button>
                 <button type="button" class="ghost" id="importSettings">导入设置</button>
@@ -2186,7 +2186,7 @@
 
     const label = document.getElementById("soundLabel");
     label.textContent = custom
-      ? "当前：" + fileLabel(settings.sound_file) + "（已复制到本机，原文件可删除；没单独配置的档都用它）"
+      ? "当前：" + fileLabel(settings.sound_file) + "（已复制到本机，原文件可删）"
       : "系统默认提示音，跟随 Windows 声音方案";
 
     const dim = !settings.sound;
@@ -3798,21 +3798,35 @@
 
   // ---- 搜索 ----
 
-  // 搜索索引：每个设置行取「名称 + 说明 + 所在分类」，按界面结构建一次；
-  // 按助手 / 按项目这些动态行生成后会重建。当前隐藏的行（单屏时的「出现屏幕」、
-  // 没装朗读人声时的「嗓音」）不收——搜出来点了也看不见。
+  // 搜索索引：每个设置行取「名称 + 正常说明 + 右侧控件文字 + data-search 补充词 +
+  // 所在分类」，按界面结构建一次；按助手 / 按项目这些动态行生成后会重建。当前
+  // 隐藏的行（单屏时的「出现屏幕」、没装朗读人声时的「嗓音」）不收——搜出来点了
+  // 也看不见。说明只收正常那条：键位被占用的红字提示（.hk-bad）与隐藏状态的说明
+  // 一律跳过，免得「暂停 / 恢复」「静音切换」两行被键位报错字样顶掉真正的说明。
+  // 「深色」「细横条」「CSV」这类高频词写在右侧按钮或下拉里，不在说明里，一并收进；
+  // 设置行还可加 data-search="…" 属性补充额外关键词（如「仅匹配终端」行的
+  // VS Code / Cursor / JetBrains / Warp），搜软件名也能命中。
   const searchIndex = [];
   function buildSearchIndex() {
     searchIndex.length = 0;
     for (const el of document.querySelectorAll(".page .item")) {
       const label = el.querySelector(".item-label");
       if (!label || el.closest("[hidden]")) continue;
-      const hint = el.querySelector(".hint");
+      const hints = [];
+      for (const hint of el.querySelectorAll(".hint")) {
+        if (hint.classList.contains("hk-bad") || hint.hidden || hint.closest("[hidden]")) continue;
+        hints.push(hint.textContent);
+      }
+      const control = el.querySelector(".item-control");
+      const extra = el.dataset.search || "";
       searchIndex.push({
         el,
         page: el.closest(".page").dataset.page,
         label: label.textContent.trim(),
-        text: (label.textContent + " " + (hint ? hint.textContent : "")).toLowerCase()
+        text: (
+          label.textContent + " " + hints.join(" ") + " " +
+          (control ? control.textContent : "") + " " + extra
+        ).toLowerCase()
       });
     }
   }

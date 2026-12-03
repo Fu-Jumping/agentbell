@@ -2581,6 +2581,114 @@ mod tests {
         );
     }
 
+    // ---------------- 设置说明精简（第 1 波）：避坑提示与搜索清单的源码检查 ----------------
+
+    /// 设置说明按「适中精简」瘦身定稿：所有关键避坑提示必须一字不少地留在页面上；
+    /// 4 处开发期对照词「（现状）」与过时的「最新 200 条」应已清理；3 处完全
+    /// 自解释项说明留空但元素保留，保持页面结构完整。
+    #[test]
+    fn settings_page_hints_slimmed_keep_key_caveats() {
+        let (markup, _) = settings_markup_and_script();
+        for must_keep in [
+            // 托盘左键智能切换与防窥两行都要带「显示最后一条」（搜索词）。
+            "否则显示最后一条",
+            "历史留底与托盘「显示最后一条」仍看全",
+            // 界面主题不影响边缘光晕；界面主题已联动本设置窗口。
+            "切换弹窗、横条、胶囊与本窗口的深色/浅色外观；边缘光晕不受影响",
+            // 清卡或收起不算已确认。
+            "按上方时长收起，收起后仍留在待处理",
+            "发新指令后自动收起该对话卡片（不算已确认）",
+            "「确认掉」仅清卡、不算确认",
+            // 配额告警：仅支持 Codex 且读本机记录不联网。
+            "仅支持 Codex，读本机记录不联网，跌破阈值各报一次",
+            // 免打扰子开关同时管免打扰和安静时段（第 1 波新补的短说明）。
+            "待确认与出错在免打扰和安静时段照常出声",
+            // 全屏探测可能不准。
+            "（无边框可能不准）",
+            // 同类冷却关闭仍合并 5 秒连发。
+            "关闭仍合并 5 秒内连发",
+            // 重呼三档具体秒数与轮数。
+            "温和 60秒/3分·2轮；标准 30秒/2分·3轮；执着 30秒/90秒·5轮",
+            // 生效前提：音量 / 音色 / 停顿 / 静音时长。
+            "仅自定义提示音可调，系统默认音无法调节",
+            "仅系统默认音生效，不影响自定义提示音",
+            "提示音后停顿再播报；提示音关闭时不生效",
+            "仅控制快捷键静音时长，再按一次即可取消",
+            // 关闭历史不删旧留底。
+            "关闭后停止新增，已有记录保留",
+            // 数据文件夹内容与导出格式（CSV / JSON 搜索词）。
+            "导出全部历史（CSV 表格 / JSON 原始格式）；数据文件夹含历史、设置与接入备份",
+            // 导入配置不改本机开机自启。
+            "导入不改开机自启，缺失音频或人声退回默认",
+            // 系统通知留通知中心（Windows / 系统通知搜索词）。
+            "系统通知会留在 Windows 通知中心",
+        ] {
+            assert!(
+                markup.contains(must_keep),
+                "精简后的设置说明必须保留关键避坑句：{must_keep}"
+            );
+        }
+
+        // 开发期对照词「（现状）」与过时的「最新 200 条」应全部清理。
+        for must_drop in ["（现状）", "最新 200 条"] {
+            assert!(
+                !markup.contains(must_drop),
+                "设置页不应再出现开发期或过时字样：{must_drop}"
+            );
+        }
+
+        // 3 处完全自解释项（开机自动启动 / 出现屏幕 / 胶囊位置）说明留空但元素保留。
+        assert_eq!(
+            markup.matches("<span class=\"hint\"></span>").count(),
+            3,
+            "完全自解释的 3 处说明应留空且恰好 3 处"
+        );
+    }
+
+    /// 搜索清单建立逻辑：跳过键位占用红字（.hk-bad）与隐藏状态的说明，避免
+    /// 「暂停 / 恢复」「静音切换」两行被键位报错字样顶掉真正的说明；同时收录
+    /// 右侧控件文字，并支持 data-search 补充关键词（VS Code 等软件名）。
+    #[test]
+    fn settings_page_search_index_skips_hk_bad_and_reads_controls() {
+        let (markup, script) = settings_markup_and_script();
+
+        // 收集说明时按 .hk-bad 类名跳过键位占用红字，隐藏状态的说明同样不收。
+        assert!(
+            script.contains("classList.contains(\"hk-bad\")"),
+            "搜索清单建立时应按 .hk-bad 类名跳过键位占用红字提示"
+        );
+        assert!(
+            script.contains("hint.hidden || hint.closest(\"[hidden]\")"),
+            "搜索清单建立时应跳过隐藏状态的说明元素"
+        );
+
+        // 搜索文本要带上右侧控件文字与 data-search 补充关键词。
+        assert!(
+            script.contains("el.querySelector(\".item-control\")"),
+            "搜索清单应收录右侧分段按钮 / 下拉选项等控件文字"
+        );
+        assert!(
+            script.contains("el.dataset.search"),
+            "搜索清单应读取设置行的 data-search 补充关键词"
+        );
+
+        // 「仅匹配终端和编辑器窗口」行要带 VS Code / Cursor / JetBrains / Warp 关键词。
+        assert!(
+            markup.contains("data-search=\"vs code cursor jetbrains warp windows terminal\""),
+            "仅匹配终端行应通过 data-search 补充 VS Code 等软件名关键词"
+        );
+
+        // 键位占用红字提示仍在页面上（三行快捷键各一条），只是不再进搜索清单。
+        for id in ["hkBadOpenList", "hkBadPause", "hkBadMute"] {
+            let marker = format!("class=\"hint hk-bad\" id=\"{id}\" hidden");
+            assert_eq!(
+                markup.matches(&marker).count(),
+                1,
+                "键位占用红字提示 #{id} 应恰好出现一次且初始隐藏"
+            );
+        }
+    }
+
     // ---------------- 主界面落点记忆（三区工作台） ----------------
 
     /// 主界面落点记忆：无效的视图/页签/分类页保存时各自回落到默认

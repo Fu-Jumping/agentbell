@@ -1,4 +1,5 @@
 use agentbell_core::paths;
+use crate::i18n_cli::{tr, trf, CliKey};
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -12,7 +13,7 @@ fn config_path_from(codex_home: Option<&OsStr>, home: Option<PathBuf>) -> Result
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.map(|path| path.join(".codex")))
-        .ok_or_else(|| "无法确定 Codex 配置目录（CODEX_HOME/USERPROFILE/HOME）".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrNoCodexConfigDir).to_string())?;
     Ok(directory.join("config.toml"))
 }
 
@@ -21,23 +22,22 @@ pub fn check(config: &Path) -> Value {
     let result = inspect(config, &mut checks);
     let detail = match &result {
         Ok(()) => {
-            "本地配置、市场、插件、Hooks 与 CLI 文件有效；宿主加载、Hooks 信任和真实事件尚未验证"
-                .to_string()
+            tr(CliKey::HealthCodexLocalValid).to_string()
         }
         Err(error) => {
-            checks.push(json!({"item": "阻断原因", "ok": false, "detail": error}));
+            checks.push(json!({"item": tr(CliKey::ItemBlockingReason), "ok": false, "detail": error}));
             error.clone()
         }
     };
     json!({
-        "item": "Codex 接入",
+        "item": trf(CliKey::ItemAgentIntegration, &["Codex"]),
         "status": if result.is_ok() { "pass" } else { "warn" },
         "detail": detail,
         "config": config.to_string_lossy(),
         "validation_scope": "local_files",
         "runtime_verified": false,
         "checks": checks,
-        "fix": if result.is_ok() { "" } else { "检查阻断原因；使用修复后的 agentbell-cli install --agent codex 重新生成受管文件" },
+        "fix": if result.is_ok() { String::new() } else { tr(CliKey::FixCodexCheck).to_string() },
     })
 }
 
@@ -46,43 +46,43 @@ fn require(checks: &mut Vec<Value>, name: &str, valid: bool, detail: &str) -> Re
     if valid {
         Ok(())
     } else {
-        Err(format!("{name}：{detail}"))
+        Err(trf(CliKey::NameColonDetail, &[name, detail]))
     }
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
     let raw =
-        std::fs::read(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
-    serde_json::from_slice(&raw).map_err(|_| format!("JSON 无法解析：{}", path.display()))
+        std::fs::read(path).map_err(|error| trf(CliKey::ErrCannotRead, &[&path.display().to_string(), &error.to_string()]))?;
+    serde_json::from_slice(&raw).map_err(|_| trf(CliKey::ErrJsonUnparseable, &[&path.display().to_string()]))
 }
 
 fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
     let raw = std::fs::read_to_string(config)
-        .map_err(|error| format!("无法读取 {}：{error}", config.display()))?;
+        .map_err(|error| trf(CliKey::ErrCannotRead, &[&config.display().to_string(), &error.to_string()]))?;
     let settings: toml::Value = raw
         .parse()
-        .map_err(|_| format!("配置 TOML 无法解析：{}", config.display()))?;
+        .map_err(|_| trf(CliKey::ErrTomlUnparseable, &[&config.display().to_string()]))?;
     require(
         checks,
-        "插件启用",
+        tr(CliKey::WbItemPluginEnabled),
         settings
             .get("plugins")
             .and_then(|plugins| plugins.get("agentbell@agentbell-local"))
             .and_then(|plugin| plugin.get("enabled"))
             .and_then(toml::Value::as_bool)
             == Some(true),
-        "plugins.agentbell@agentbell-local.enabled 必须为 true",
+        tr(CliKey::CodexDetailEnabledTrue),
     )?;
     for feature in ["hooks", "plugins"] {
         require(
             checks,
-            "功能开关",
+            tr(CliKey::CodexItemFeatureSwitch),
             settings
                 .get("features")
                 .and_then(|features| features.get(feature))
                 .and_then(toml::Value::as_bool)
                 != Some(false),
-            &format!("features.{feature} 不得显式关闭；缺省值由宿主决定"),
+            &trf(CliKey::CodexDetailFeatureNotDisabled, &[feature])
         )?;
     }
     // 接入安全网（1.3 第 12 条）：用户自己的 notify 通知程序是单槽位字段、
@@ -95,93 +95,93 @@ fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
         };
         if configured {
             checks.push(json!({
-                "item": "用户 notify",
+                "item": tr(CliKey::CodexItemUserNotify),
                 "ok": true,
-                "detail": "已检测到用户自己的 notify 通知程序，保持不变；该字段只能放一个程序、无法在同一字段追加，AgentBell 经插件 hooks 转发，两者并存",
+                "detail": tr(CliKey::CodexDetailUserNotify),
             }));
         }
     }
     let market_config = settings
         .get("marketplaces")
         .and_then(|markets| markets.get("agentbell-local"))
-        .ok_or_else(|| "缺少 marketplaces.agentbell-local 配置".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrNoMarketConfig).to_string())?;
     require(
         checks,
-        "市场来源",
+        tr(CliKey::CodexItemMarketSource),
         market_config
             .get("source_type")
             .and_then(toml::Value::as_str)
             == Some("local"),
-        "AgentBell 市场必须为 local",
+        tr(CliKey::CodexDetailMarketLocal),
     )?;
     let market = market_config
         .get("source")
         .and_then(toml::Value::as_str)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| "市场 source 路径缺失".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrMarketSourceMissing).to_string())?;
     require(
         checks,
-        "市场路径",
+        tr(CliKey::CodexItemMarketPath),
         market.is_absolute(),
-        "受管市场必须使用绝对路径",
+        tr(CliKey::CodexDetailMarketAbsolute),
     )?;
     let marketplace = read_json(&market.join(".agents/plugins/marketplace.json"))?;
     require(
         checks,
-        "市场名称",
+        tr(CliKey::CodexItemMarketName),
         marketplace["name"] == "agentbell-local",
-        "市场 name 必须为 agentbell-local",
+        tr(CliKey::CodexDetailMarketName),
     )?;
     let entries = marketplace["plugins"]
         .as_array()
-        .ok_or_else(|| "市场 plugins 不是数组".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrMarketPluginsNotArray).to_string())?;
     let matching: Vec<&Value> = entries
         .iter()
         .filter(|plugin| plugin["name"] == "agentbell")
         .collect();
     require(
         checks,
-        "插件条目",
+        tr(CliKey::CodexItemPluginEntry),
         matching.len() == 1,
-        "市场必须恰有一个 agentbell 插件条目",
+        tr(CliKey::CodexDetailOneEntry),
     )?;
     let entry = matching[0];
     let authentication = entry["policy"].get("authentication");
-    require(checks, "市场策略", entry["policy"]["installation"] == "AVAILABLE"
+    require(checks, tr(CliKey::CodexItemMarketPolicy), entry["policy"]["installation"] == "AVAILABLE"
         && authentication.map(|value| matches!(value.as_str(), Some("ON_INSTALL" | "ON_USE"))).unwrap_or(true),
-        "installation 必须为 AVAILABLE；authentication 只能省略或为 ON_INSTALL / ON_USE（不接受 NONE）")?;
+        tr(CliKey::CodexDetailPolicy))?;
     require(
         checks,
-        "插件来源",
+        tr(CliKey::CodexItemPluginSource),
         entry["source"]["source"] == "local",
-        "插件 source 必须为 local",
+        tr(CliKey::CodexDetailSourceLocal),
     )?;
     let relative = entry["source"]["path"]
         .as_str()
         .filter(|value| !value.is_empty())
         .map(Path::new)
-        .ok_or_else(|| "插件 source.path 缺失".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrPluginPathMissing).to_string())?;
     require(
         checks,
-        "插件路径",
+        tr(CliKey::CodexItemPluginPath),
         relative
             .components()
             .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)),
-        "插件路径必须位于本地市场内部",
+        tr(CliKey::CodexDetailPathInside),
     )?;
     let plugin = market.join(relative);
     let manifest = read_json(&plugin.join(".codex-plugin/plugin.json"))?;
     require(
         checks,
-        "插件清单",
+        tr(CliKey::CodexItemManifest),
         manifest["name"] == "agentbell"
             && manifest["version"]
                 .as_str()
                 .map(|value| !value.is_empty())
                 .unwrap_or(false)
             && manifest["hooks"] == "./hooks/hooks.json",
-        "清单必须包含 agentbell、版本号和受管 hooks 路径",
+        tr(CliKey::CodexDetailManifest),
     )?;
     let hooks = read_json(&plugin.join("hooks/hooks.json"))?;
     for (event, argument) in [
@@ -209,9 +209,9 @@ fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
             .unwrap_or(false);
         require(
             checks,
-            "Hook 事件",
+            tr(CliKey::WbItemHookEvents),
             valid,
-            &format!("{event} 必须包含有效的 AgentBell {argument} 命令及超时"),
+            &trf(CliKey::CodexDetailHookCommand, &[event, argument])
         )?;
     }
     let cli = plugin.join(paths::cli_exe_name());

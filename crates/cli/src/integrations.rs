@@ -1,4 +1,5 @@
 use agentbell_core::{paths, VERSION};
+use crate::i18n_cli::{tr, trf, CliKey};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -99,7 +100,7 @@ impl Journal {
         if self.dry_run {
             return Ok(());
         }
-        std::fs::remove_dir_all(dir).map_err(|e| format!("删除 {} 失败：{e}", dir.display()))
+        std::fs::remove_dir_all(dir).map_err(|e| trf(CliKey::ErrDeleteDirFailed, &[&dir.display().to_string(), &e.to_string()]))
     }
 
     fn install_cli(&mut self, plugin_root: &Path) -> Result<(), String> {
@@ -123,10 +124,10 @@ impl Journal {
             return Ok(());
         }
         std::fs::create_dir_all(plugin_root)
-            .map_err(|e| format!("创建 {} 失败：{e}", plugin_root.display()))?;
+            .map_err(|e| trf(CliKey::ErrCreateDirFailed, &[&plugin_root.display().to_string(), &e.to_string()]))?;
         let tmp = plugin_root.join(format!("{exe_name}.agentbell-tmp"));
-        std::fs::copy(src, &tmp).map_err(|e| format!("复制 {exe_name} 失败：{e}"))?;
-        std::fs::rename(&tmp, &dest).map_err(|e| format!("替换 {exe_name} 失败：{e}"))
+        std::fs::copy(src, &tmp).map_err(|e| trf(CliKey::ErrCopyFailed, &[exe_name, &e.to_string()]))?;
+        std::fs::rename(&tmp, &dest).map_err(|e| trf(CliKey::ErrReplaceFailedName, &[exe_name, &e.to_string()]))
     }
 
     fn finish(self) -> Value {
@@ -150,14 +151,14 @@ impl Journal {
 }
 
 fn home_dir() -> Result<PathBuf, String> {
-    paths::home_dir().ok_or_else(|| "无法确定用户目录（USERPROFILE/HOME）".to_string())
+    paths::home_dir().ok_or_else(|| tr(CliKey::ErrNoHomeDir).to_string())
 }
 
 fn ensure_exists(path: &Path, hint: &str) -> Result<(), String> {
     if path.exists() {
         Ok(())
     } else {
-        Err(format!("未检测到 {hint}（{}）", path.display()))
+        Err(trf(CliKey::ErrNotFoundAt, &[hint, &path.display().to_string()]))
     }
 }
 
@@ -221,7 +222,7 @@ fn write_manifest_in(
 ) -> Result<(), String> {
     let data = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
     std::fs::write(manifest_path_in(root, agent), data)
-        .map_err(|e| format!("写入备份清单失败：{e}"))
+        .map_err(|e| trf(CliKey::ErrWriteManifestFailed, &[&e.to_string()]))
 }
 
 /// 把一个原配置文件备份到指定备份根；已有同名备份时覆盖（只留最近一次）。
@@ -232,11 +233,11 @@ fn backup_into(root: &Path, agent: &str, original: &Path) -> Result<Option<PathB
     }
     let dir = agent_backup_dir_in(root, agent);
     std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("创建备份目录 {} 失败：{e}", dir.display()))?;
+        .map_err(|e| trf(CliKey::ErrCreateBackupDirFailed, &[&dir.display().to_string(), &e.to_string()]))?;
     let name = backup_file_name(original);
     let backup = dir.join(&name);
     std::fs::copy(original, &backup)
-        .map_err(|e| format!("备份 {} 失败：{e}", original.display()))?;
+        .map_err(|e| trf(CliKey::ErrBackupFailed, &[&original.display().to_string(), &e.to_string()]))?;
     let mut entries = read_manifest_in(root, agent);
     entries.insert(name, original.to_string_lossy().to_string());
     write_manifest_in(root, agent, &entries)?;
@@ -272,7 +273,7 @@ fn restore_from(root: &Path, agent: &str, dry_run: bool) -> Result<RestoreReport
     for (name, original) in &entries {
         let backup = agent_backup_dir_in(root, agent).join(name);
         if !backup.is_file() {
-            return Err(format!("备份文件缺失：{}", backup.display()));
+            return Err(trf(CliKey::ErrBackupFileMissing, &[&backup.display().to_string()]));
         }
         let target = PathBuf::from(original);
         if !backup_restorable(&backup, &target) {
@@ -286,7 +287,7 @@ fn restore_from(root: &Path, agent: &str, dry_run: bool) -> Result<RestoreReport
     }
     for (target, backup) in &report.restored {
         std::fs::copy(backup, target)
-            .map_err(|e| format!("还原 {} 失败：{e}", target.display()))?;
+            .map_err(|e| trf(CliKey::ErrRestoreFailed, &[&target.display().to_string(), &e.to_string()]))?;
     }
     let dir = agent_backup_dir_in(root, agent);
     let _ = std::fs::remove_dir_all(&dir);
@@ -305,20 +306,21 @@ fn restore_note(agent: &str, dry_run: bool, j: &mut Journal) {
         Ok(report) => {
             for (original, _) in &report.restored {
                 j.change(if dry_run {
-                    format!("将还原安装前备份 {}", original.display())
+                    trf(CliKey::ChangeWillRestore, &[&original.display().to_string()])
                 } else {
-                    format!("已从安装前备份整体还原 {}", original.display())
+                    trf(CliKey::ChangeRestored, &[&original.display().to_string()])
                 });
             }
             for original in &report.skipped {
-                j.change(format!(
-                    "备份 {} 已过期（原文件所在目录不存在），跳过还原",
-                    original.display()
+                j.change(trf(
+                    CliKey::ChangeBackupStaleSkipped,
+                    &[&original.display().to_string()],
                 ));
             }
         }
-        Err(e) => j.change(format!(
-            "备份还原中断（备份已保留，可修复后重跑卸载）：{e}"
+        Err(e) => j.change(trf(
+            CliKey::ChangeRestoreInterrupted,
+            &[&e]
         )),
     }
 }
@@ -334,35 +336,34 @@ pub fn backup_health() -> Value {
             let backup = agent_backup_dir_in(&root, agent).join(&name);
             let target = PathBuf::from(&original);
             if !backup.is_file() {
-                broken.push(format!("{agent}：清单登记了备份但文件缺失（{name}）"));
+                broken.push(trf(CliKey::HealthBackupBroken, &[agent, &name]));
             } else if backup_restorable(&backup, &target) {
                 restorable.push(format!("{agent} → {}", target.display()));
             } else {
-                stale.push(format!("{agent}：原配置已不存在（{}）", target.display()));
+                stale.push(trf(CliKey::HealthBackupStale, &[agent, &target.display().to_string()]));
             }
         }
     }
     let status = if broken.is_empty() { "pass" } else { "warn" };
     let mut detail = if restorable.is_empty() {
-        "暂无备份；接入安装时会自动把原配置备份到数据目录，卸载时一键还原".to_string()
+        tr(CliKey::HealthNoBackups).to_string()
     } else {
-        format!(
-            "{} 份安装前备份可还原：{}",
-            restorable.len(),
-            restorable.join("；")
+        trf(
+            CliKey::HealthRestorable,
+            &[&restorable.len().to_string(), &restorable.join(tr(CliKey::SepItems))],
         )
     };
     if !stale.is_empty() {
-        detail.push_str(&format!("；过期备份（不影响使用）：{}", stale.join("；")));
+        detail.push_str(&trf(CliKey::HealthStaleSuffix, &[&stale.join(tr(CliKey::SepItems))]));
     }
     if !broken.is_empty() {
-        detail.push_str(&format!("；异常：{}", broken.join("；")));
+        detail.push_str(&trf(CliKey::HealthBrokenSuffix, &[&broken.join(tr(CliKey::SepItems))]));
     }
     json!({
-        "item": "接入安全网（备份还原）",
+        "item": tr(CliKey::ItemBackupSafetyNet),
         "status": status,
         "detail": detail,
-        "fix": if broken.is_empty() { "" } else { "备份清单与实际文件不一致，可删除数据目录 backups/ 下对应助手的目录后重新接入" },
+        "fix": if broken.is_empty() { String::new() } else { tr(CliKey::FixBackupBroken).to_string() },
     })
 }
 
@@ -390,28 +391,28 @@ pub(crate) fn count_user_hook_entries(
 fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("创建 {} 失败：{e}", parent.display()))?;
+            .map_err(|e| trf(CliKey::ErrCreateDirFailed, &[&parent.display().to_string(), &e.to_string()]))?;
     }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("非法路径：{}", path.display()))?;
+        .ok_or_else(|| trf(CliKey::ErrIllegalPath, &[&path.display().to_string()]))?;
     let tmp = path.with_file_name(format!("{name}.agentbell-tmp"));
-    std::fs::write(&tmp, data).map_err(|e| format!("写入 {} 失败：{e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("替换 {} 失败：{e}", path.display()))
+    std::fs::write(&tmp, data).map_err(|e| trf(CliKey::ErrWritePathFailed, &[&tmp.display().to_string(), &e.to_string()]))?;
+    std::fs::rename(&tmp, path).map_err(|e| trf(CliKey::ErrReplaceFailedName, &[&path.display().to_string(), &e.to_string()]))
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
     let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+        .map_err(|e| trf(CliKey::ErrReadFailed, &[&path.display().to_string(), &e.to_string()]))?;
     serde_json::from_str(&raw)
-        .map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))
+        .map_err(|e| trf(CliKey::ErrNotValidJson, &[&path.display().to_string(), &e.to_string()]))
 }
 
 fn plugins_object<'a>(cfg: &'a mut Value, path: &Path) -> Result<&'a mut Map<String, Value>, String> {
     cfg.get_mut("plugins")
         .and_then(|p| p.as_object_mut())
-        .ok_or_else(|| format!("{} 缺少 plugins 对象", path.display()))
+        .ok_or_else(|| trf(CliKey::ErrNoPluginsObject, &[&path.display().to_string()]))
 }
 
 /// 删除托管登记项；返回删除数量。
@@ -444,12 +445,12 @@ fn enable_plugin_in_settings(settings: &Path, key: &str, j: &mut Journal) -> Res
     let mut cfg = read_json(settings)?;
     let root = cfg
         .as_object_mut()
-        .ok_or_else(|| format!("{} 顶层不是对象", settings.display()))?;
+        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &[&settings.display().to_string()]))?;
     let enabled = root
         .entry("enabledPlugins")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| format!("{} 的 enabledPlugins 不是对象", settings.display()))?;
+        .ok_or_else(|| trf(CliKey::ErrEnabledPluginsNotObject, &[&settings.display().to_string()]))?;
     if enabled.get(key).and_then(|v| v.as_bool()) == Some(true) {
         return Ok(());
     }
@@ -476,7 +477,7 @@ fn disable_plugin_in_settings(settings: &Path, key: &str, j: &mut Journal) -> Re
         return Ok(());
     }
     j.write_json(settings, &cfg)?;
-    j.change(format!("移除 enabledPlugins[{key}]"));
+    j.change(trf(CliKey::ChangeRemoveEnabledPlugin, &[key]));
     Ok(())
 }
 
@@ -484,7 +485,7 @@ fn disable_plugin_in_settings(settings: &Path, key: &str, j: &mut Journal) -> Re
 
 fn cc_home() -> Result<PathBuf, String> {
     let dir = home_dir()?.join(".claude");
-    ensure_exists(&dir, "Claude Code（~/.claude）")?;
+    ensure_exists(&dir, tr(CliKey::HintClaudeCode))?;
     Ok(dir)
 }
 
@@ -550,41 +551,42 @@ pub fn install_claudecode(dry_run: bool) -> Result<Value, String> {
         })
         .unwrap_or(0);
     if user_hooks > 0 {
-        j.change(format!(
-            "检测到 {user_hooks} 条用户已有的通知 hook：原样保留，AgentBell 条目追加在其后（链式转发，两边都会触发）"
+        j.change(trf(
+            CliKey::ChangeUserHooksKept,
+            &[&user_hooks.to_string()],
         ));
     }
     let root = cfg
         .as_object_mut()
-        .ok_or_else(|| format!("{} 顶层不是对象", settings.display()))?;
+        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &[&settings.display().to_string()]))?;
     let hooks = root
         .entry("hooks".to_string())
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| "hooks 不是对象".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrHooksNotObject).to_string())?;
     for (event, entries) in cc_hooks()
         .get("hooks")
         .and_then(|h| h.as_object())
-        .ok_or_else(|| "生成的 hooks 无效".to_string())?
+        .ok_or_else(|| tr(CliKey::ErrGeneratedHooksInvalid).to_string())?
     {
         let arr = hooks
             .entry(event.clone())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .ok_or_else(|| format!("hooks.{event} 不是数组"))?;
+            .ok_or_else(|| trf(CliKey::ErrHooksEventNotArrayShort, &[event]))?;
         let before = arr.len();
         arr.retain(|entry| !is_cc_managed(entry));
         arr.push(entries[0].clone());
         if arr.len() != before {
-            j.change(format!("hooks.{event} 已更新 AgentBell 条目"));
+            j.change(trf(CliKey::ChangeHooksEventUpdated, &[event]));
         }
     }
     j.write_json(&settings, &cfg)?;
-    j.change(format!("写入 {}", settings.display()));
+    j.change(trf(CliKey::ChangeWrittenPath, &[&settings.display().to_string()]));
 
     j.write_str(&skill_target, crate::SKILL_MD)?;
-    j.change("技能包 agentbell-notify 已写入 ~/.claude/skills");
-    j.change("请新建一个 Claude Code 会话使 hooks 生效");
+    j.change(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.claude/skills"]));
+    j.change(tr(CliKey::ChangeNewSessionClaude));
     Ok(j.finish())
 }
 
@@ -613,14 +615,14 @@ pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
         }
         if removed > 0 {
             j.write_json(&settings, &cfg)?;
-            j.change(format!("移除 {removed} 个托管 hook 条目"));
+            j.change(trf(CliKey::ChangeRemovedHooks, &[&removed.to_string()]));
         } else {
-            j.change("未发现 AgentBell 托管条目");
+            j.change(tr(CliKey::ChangeNoManagedEntries));
         }
     }
 
     j.remove_dir(&skill_dir)?;
-    j.change("删除 AgentBell 生成的技能目录");
+    j.change(tr(CliKey::ChangeDeletedSkillDir));
     Ok(j.finish())
 }
 
@@ -628,8 +630,8 @@ pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
 
 fn trae_home() -> Result<PathBuf, String> {
     let dir = paths::trae_dir()
-        .ok_or_else(|| "无法确定用户目录（USERPROFILE/HOME）".to_string())?;
-    ensure_exists(&dir, "Trae CN（~/.trae-cn）")?;
+        .ok_or_else(|| tr(CliKey::ErrNoHomeDir).to_string())?;
+    ensure_exists(&dir, tr(CliKey::HintTraeCn))?;
     Ok(dir)
 }
 
@@ -712,44 +714,45 @@ pub fn install_trae(dry_run: bool) -> Result<Value, String> {
         })
         .unwrap_or(0);
     if user_hooks > 0 {
-        j.change(format!(
-            "检测到 {user_hooks} 条用户已有的通知 hook：原样保留，AgentBell 条目追加在其后（链式转发，两边都会触发）"
+        j.change(trf(
+            CliKey::ChangeUserHooksKept,
+            &[&user_hooks.to_string()],
         ));
     }
     let root = cfg
         .as_object_mut()
-        .ok_or_else(|| format!("{} 顶层不是对象", hooks_path.display()))?;
+        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &[&hooks_path.display().to_string()]))?;
     root.entry("version".to_string()).or_insert_with(|| json!(1));
     let hooks = root
         .entry("hooks".to_string())
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| "hooks 不是对象".to_string())?;
+        .ok_or_else(|| tr(CliKey::ErrHooksNotObject).to_string())?;
     for (event, entries) in trae_hooks()
         .get("hooks")
         .and_then(|h| h.as_object())
-        .ok_or_else(|| "生成的 hooks 无效".to_string())?
+        .ok_or_else(|| tr(CliKey::ErrGeneratedHooksInvalid).to_string())?
     {
         let arr = hooks
             .entry(event.clone())
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .ok_or_else(|| format!("hooks.{event} 不是数组"))?;
+            .ok_or_else(|| trf(CliKey::ErrHooksEventNotArrayShort, &[event]))?;
         let before = arr.len();
         let had_managed = arr.iter().any(is_trae_managed);
         arr.retain(|entry| !is_trae_managed(entry));
         arr.push(entries[0].clone());
         if had_managed || arr.len() != before {
-            j.change(format!("hooks.{event} 已更新 AgentBell 条目"));
+            j.change(trf(CliKey::ChangeHooksEventUpdated, &[event]));
         }
     }
     j.write_json(&hooks_path, &cfg)?;
-    j.change(format!("写入 {}", hooks_path.display()));
+    j.change(trf(CliKey::ChangeWrittenPath, &[&hooks_path.display().to_string()]));
 
     j.write_str(&skill_target, crate::SKILL_MD)?;
-    j.change("技能包 agentbell-notify 已写入 ~/.trae-cn/skills");
-    j.change("如未自动启用：Trae 设置 > Hooks 打开全局 Hook，并选择「本地自动运行」");
-    j.change("若设置中没有 Hooks 页，说明当前 Trae 账号/版本未开放该功能；请新建一个 Trae 会话使 hooks 生效");
+    j.change(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.trae-cn/skills"]));
+    j.change(tr(CliKey::ChangeTraeEnableHint));
+    j.change(tr(CliKey::ChangeTraeNoHooksPage));
     Ok(j.finish())
 }
 
@@ -775,14 +778,14 @@ pub fn uninstall_trae(dry_run: bool) -> Result<Value, String> {
         }
         if removed > 0 {
             j.write_json(&hooks_path, &cfg)?;
-            j.change(format!("移除 {removed} 个托管 hook 条目"));
+            j.change(trf(CliKey::ChangeRemovedHooks, &[&removed.to_string()]));
         } else {
-            j.change("未发现 AgentBell 托管条目");
+            j.change(tr(CliKey::ChangeNoManagedEntries));
         }
     }
 
     j.remove_dir(&skill_dir)?;
-    j.change("删除 AgentBell 生成的技能目录");
+    j.change(tr(CliKey::ChangeDeletedSkillDir));
     Ok(j.finish())
 }
 
@@ -824,7 +827,7 @@ fn qoder_hooks() -> Value {
 pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
     let plugin_dir = home_dir()?.join(".qoder-cn").join("plugins");
     let registry = plugin_dir.join("installed_plugins_v2.json");
-    ensure_exists(&registry, "Qoder CN（~/.qoder-cn/plugins/installed_plugins_v2.json）")?;
+    ensure_exists(&registry, tr(CliKey::HintQoderCn))?;
     let settings = home_dir()?.join(".qoder-cn").join("settings.json");
     // 沿用 Qoder 本地插件先例（data@local）的安装位置：plugins/cache/local/<name>/<version>
     let root = plugin_dir
@@ -838,21 +841,23 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
     let manifest = serde_json::to_string_pretty(&qoder_manifest()).map_err(|e| e.to_string())? + "\n";
     let hooks = serde_json::to_string_pretty(&qoder_hooks()).map_err(|e| e.to_string())? + "\n";
     j.write_str(&root.join(".qoder-plugin").join("plugin.json"), &manifest)?;
-    j.change("生成插件包：.qoder-plugin/plugin.json");
+    j.change(tr(CliKey::ChangeQoderPackage));
     j.write_str(&root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change("生成插件 hooks：hooks/hooks.json（UserPromptSubmit / Stop / StopFailure / PostToolUseFailure / PermissionRequest / Notification）");
+    j.change(tr(CliKey::ChangeQoderHooks));
     j.install_cli(&root)?;
-    j.change(format!(
-        "复制 {} → {}",
-        paths::cli_exe_name(),
-        root.join(paths::cli_exe_name()).display()
+    j.change(trf(
+        CliKey::ChangeCopyTo,
+        &[
+            paths::cli_exe_name(),
+            &root.join(paths::cli_exe_name()).display().to_string(),
+        ],
     ));
 
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
     let removed = prune_plugins(plugins, QODER_KEY, "local:plugin:agentbell");
     if removed > 0 {
-        j.change(format!("installed_plugins_v2.json: 替换 {removed} 个旧托管条目"));
+        j.change(trf(CliKey::ChangeRegistryReplaced, &["installed_plugins_v2.json", &removed.to_string()]));
     }
     let install_path = root.to_string_lossy().to_string();
     let installed_at = now_iso();
@@ -869,7 +874,7 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
         }]),
     );
     j.write_json(&registry, &registry_value)?;
-    j.change(format!("installed_plugins_v2.json: 登记 {QODER_KEY}（scope=user）"));
+    j.change(trf(CliKey::ChangeRegistryRegistered, &["installed_plugins_v2.json", QODER_KEY]));
     enable_plugin_in_settings(&settings, QODER_KEY, &mut j)?;
 
     Ok(j.finish())
@@ -878,7 +883,7 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
 pub fn uninstall_qoder(dry_run: bool) -> Result<Value, String> {
     let plugin_dir = home_dir()?.join(".qoder-cn").join("plugins");
     let registry = plugin_dir.join("installed_plugins_v2.json");
-    ensure_exists(&registry, "Qoder CN（~/.qoder-cn/plugins/installed_plugins_v2.json）")?;
+    ensure_exists(&registry, tr(CliKey::HintQoderCn))?;
     let settings = home_dir()?.join(".qoder-cn").join("settings.json");
     // 沿用 Qoder 本地插件先例（data@local）的安装位置：plugins/cache/local/<name>/<version>
     let root = plugin_dir
@@ -894,11 +899,11 @@ pub fn uninstall_qoder(dry_run: bool) -> Result<Value, String> {
     let removed = prune_plugins(plugins, QODER_KEY, "local:plugin:agentbell");
     if removed > 0 {
         j.write_json(&registry, &registry_value)?;
-        j.change(format!("installed_plugins_v2.json: 移除 {removed} 个托管条目"));
+        j.change(trf(CliKey::ChangeRegistryRemovedCount, &["installed_plugins_v2.json", &removed.to_string()]));
     }
     disable_plugin_in_settings(&settings, QODER_KEY, &mut j)?;
     j.remove_dir(&root)?;
-    j.change("删除 AgentBell 生成的 Qoder 插件目录");
+    j.change(tr(CliKey::ChangeDeletedQoderPluginDir));
     Ok(j.finish())
 }
 
@@ -977,11 +982,11 @@ fn wb_mcp_source() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?
         .parent()
         .map(|p| p.join(name))
-        .ok_or_else(|| format!("无法定位 {name}"))?;
+        .ok_or_else(|| trf(CliKey::ErrLocateExe, &[name]))?;
     if sibling.exists() {
         Ok(sibling)
     } else {
-        Err(format!("未找到 {name}（尝试过 {}）", sibling.display()))
+        Err(trf(CliKey::ErrExeNotFoundTried, &[name, &sibling.display().to_string()]))
     }
 }
 
@@ -996,7 +1001,7 @@ fn wb_register_mcp(j: &mut Journal) -> Result<(), String> {
         Ok(p) => p,
         // 没有 mcp.exe 时降级为只装 hooks + skill，不阻断整个接入。
         Err(e) => {
-            j.change(format!("MCP 登记跳过：{e}"));
+            j.change(trf(CliKey::ChangeMcpRegisterSkipped, &[&e]));
             return Ok(());
         }
     };
@@ -1008,12 +1013,12 @@ fn wb_register_mcp(j: &mut Journal) -> Result<(), String> {
     };
     let root = cfg
         .as_object_mut()
-        .ok_or_else(|| "mcp.json 顶层不是对象".to_string())?;
+        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &["mcp.json"]))?;
     let servers = root
         .entry("mcpServers")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| "mcp.json 的 mcpServers 不是对象".to_string())?;
+        .ok_or_else(|| trf(CliKey::ErrFileMcpServersNotObject, &["mcp.json"]))?;
     let target = json!({
         "type": "stdio",
         "command": exe.to_string_lossy(),
@@ -1026,8 +1031,8 @@ fn wb_register_mcp(j: &mut Journal) -> Result<(), String> {
     }
     servers.insert(WB_MCP_KEY.to_string(), target);
     j.write_json(&config, &cfg)?;
-    j.change(format!("mcp.json: 登记 {WB_MCP_KEY}（stdio → {}）", exe.display()));
-    j.change("首次启用请在 WorkBuddy 连接器面板对 agentbell 点「信任」");
+    j.change(trf(CliKey::ChangeWbMcpRegistered, &[WB_MCP_KEY, &exe.display().to_string()]));
+    j.change(tr(CliKey::ChangeWbMcpTrustHint));
     Ok(())
 }
 
@@ -1057,7 +1062,7 @@ fn wb_unregister_mcp(j: &mut Journal) -> Result<(), String> {
         .unwrap_or(false);
     if removed {
         j.write_json(&config, &cfg)?;
-        j.change(format!("mcp.json: 移除 {WB_MCP_KEY} 登记"));
+        j.change(trf(CliKey::ChangeWbMcpRemoved, &[WB_MCP_KEY]));
     }
     Ok(())
 }
@@ -1065,9 +1070,9 @@ fn wb_unregister_mcp(j: &mut Journal) -> Result<(), String> {
 pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
     let plugins_dir = home_dir()?.join(".workbuddy").join("plugins");
     let registry = plugins_dir.join("installed_plugins.json");
-    ensure_exists(&registry, "WorkBuddy（~/.workbuddy/plugins/installed_plugins.json）")?;
+    ensure_exists(&registry, tr(CliKey::HintWorkbuddyRegistry))?;
     let known = plugins_dir.join("known_marketplaces.json");
-    ensure_exists(&known, "WorkBuddy（~/.workbuddy/plugins/known_marketplaces.json）")?;
+    ensure_exists(&known, tr(CliKey::HintWorkbuddyKnown))?;
     let settings = home_dir()?.join(".workbuddy").join("settings.json");
 
     let market = wb_market_root()?;
@@ -1077,30 +1082,32 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
 
     let marketplace = serde_json::to_string_pretty(&wb_marketplace()).map_err(|e| e.to_string())? + "\n";
     j.write_str(&market.join(".codebuddy-plugin").join("marketplace.json"), &marketplace)?;
-    j.change("生成本地市场：marketplaces/agentbell-local/.codebuddy-plugin/marketplace.json");
+    j.change(tr(CliKey::ChangeWbMarket));
 
     let manifest = serde_json::to_string_pretty(&wb_manifest()).map_err(|e| e.to_string())? + "\n";
     let hooks = serde_json::to_string_pretty(&wb_hooks()).map_err(|e| e.to_string())? + "\n";
     j.write_str(&plugin_root.join(".codebuddy-plugin").join("plugin.json"), &manifest)?;
-    j.change("生成插件 manifest：.codebuddy-plugin/plugin.json（hooks: hooks/hooks.json）");
+    j.change(tr(CliKey::ChangeWbManifest));
     j.write_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change("生成插件 hooks：hooks/hooks.json（shell 字符串 + ${CODEBUDDY_PLUGIN_ROOT}）");
+    j.change(tr(CliKey::ChangeWbHooks));
     j.install_cli(&plugin_root)?;
-    j.change(format!(
-        "复制 {} → {}",
-        paths::cli_exe_name(),
-        plugin_root.join(paths::cli_exe_name()).display()
+    j.change(trf(
+        CliKey::ChangeCopyTo,
+        &[
+            paths::cli_exe_name(),
+            &plugin_root.join(paths::cli_exe_name()).display().to_string(),
+        ],
     ));
 
     let skill_target = wb_skill_dir()?.join(WB_SKILL_NAME).join("SKILL.md");
     j.write_str(&skill_target, crate::SKILL_MD)?;
-    j.change(format!("技能包 {WB_SKILL_NAME} 已写入 ~/.workbuddy/skills"));
+    j.change(trf(CliKey::ChangeSkillWritten, &[WB_SKILL_NAME, "~/.workbuddy/skills"]));
     wb_register_mcp(&mut j)?;
 
     let mut known_value = read_json(&known)?;
     let root = known_value
         .as_object_mut()
-        .ok_or_else(|| "known_marketplaces.json 顶层不是对象".to_string())?;
+        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &["known_marketplaces.json"]))?;
     let market_path = market.to_string_lossy().to_string();
     root.insert(
         WB_MARKET.to_string(),
@@ -1115,12 +1122,12 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
         }),
     );
     j.write_json(&known, &known_value)?;
-    j.change(format!("known_marketplaces.json: 登记本地市场 {WB_MARKET}"));
+    j.change(trf(CliKey::ChangeWbMarketRegistered, &[WB_MARKET]));
 
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
     if remove_plugin_key(plugins, WB_KEY) {
-        j.change("installed_plugins.json: 替换旧托管条目");
+        j.change(tr(CliKey::ChangeWbReplacedEntry));
     }
     let installed_at = now_iso();
     plugins.insert(
@@ -1134,7 +1141,7 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
         }]),
     );
     j.write_json(&registry, &registry_value)?;
-    j.change(format!("installed_plugins.json: 登记 {WB_KEY}（scope=user）"));
+    j.change(trf(CliKey::ChangeRegistryRegistered, &["installed_plugins.json", WB_KEY]));
     enable_plugin_in_settings(&settings, WB_KEY, &mut j)?;
 
     Ok(j.finish())
@@ -1143,7 +1150,7 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
 pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     let plugins_dir = home_dir()?.join(".workbuddy").join("plugins");
     let registry = plugins_dir.join("installed_plugins.json");
-    ensure_exists(&registry, "WorkBuddy（~/.workbuddy/plugins/installed_plugins.json）")?;
+    ensure_exists(&registry, tr(CliKey::HintWorkbuddyRegistry))?;
     let known = plugins_dir.join("known_marketplaces.json");
     let settings = home_dir()?.join(".workbuddy").join("settings.json");
     let market = wb_market_root()?;
@@ -1154,7 +1161,7 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     let plugins = plugins_object(&mut registry_value, &registry)?;
     if remove_plugin_key(plugins, WB_KEY) {
         j.write_json(&registry, &registry_value)?;
-        j.change(format!("installed_plugins.json: 移除 {WB_KEY}"));
+        j.change(trf(CliKey::ChangeRegistryRemoved, &["installed_plugins.json", WB_KEY]));
     }
 
     if known.exists() {
@@ -1162,7 +1169,7 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
         if let Some(root) = known_value.as_object_mut() {
             if root.remove(WB_MARKET).is_some() {
                 j.write_json(&known, &known_value)?;
-                j.change(format!("known_marketplaces.json: 移除 {WB_MARKET}"));
+                j.change(trf(CliKey::ChangeRegistryRemoved, &["known_marketplaces.json", WB_MARKET]));
             }
         }
     }
@@ -1171,9 +1178,9 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     wb_unregister_mcp(&mut j)?;
     let skill_dir = wb_skill_dir()?.join(WB_SKILL_NAME);
     j.remove_dir(&skill_dir)?;
-    j.change(format!("删除技能目录 ~/.workbuddy/skills/{WB_SKILL_NAME}"));
+    j.change(trf(CliKey::ChangeDeletedSkillPath, &[&format!("~/.workbuddy/skills/{WB_SKILL_NAME}")]));
     j.remove_dir(&market)?;
-    j.change("删除 AgentBell 生成的 WorkBuddy 本地市场目录");
+    j.change(tr(CliKey::ChangeDeletedWbMarketDir));
     Ok(j.finish())
 }
 
@@ -1300,7 +1307,7 @@ fn strip_codex_block(text: &str) -> (String, bool) {
 
 fn codex_config_path() -> Result<PathBuf, String> {
     let path = crate::codex_health::config_path()?;
-    ensure_exists(&path, "Codex 配置（CODEX_HOME/config.toml 或 ~/.codex/config.toml）")?;
+    ensure_exists(&path, tr(CliKey::HintCodexConfig))?;
     Ok(path)
 }
 
@@ -1313,25 +1320,27 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
 
     let marketplace = serde_json::to_string_pretty(&codex_marketplace()).map_err(|e| e.to_string())? + "\n";
     j.write_str(&market.join(".agents").join("plugins").join("marketplace.json"), &marketplace)?;
-    j.change("生成 Codex 本地市场：.agents/plugins/marketplace.json");
+    j.change(tr(CliKey::ChangeCodexMarket));
 
     let manifest = serde_json::to_string_pretty(&codex_manifest()).map_err(|e| e.to_string())? + "\n";
     let hooks = serde_json::to_string_pretty(&codex_hooks()).map_err(|e| e.to_string())? + "\n";
     j.write_str(&plugin_root.join(".codex-plugin").join("plugin.json"), &manifest)?;
-    j.change("生成插件 manifest：.codex-plugin/plugin.json（hooks: ./hooks/hooks.json）");
+    j.change(tr(CliKey::ChangeCodexManifest));
     j.write_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change("生成插件 hooks：hooks/hooks.json（${CLAUDE_PLUGIN_ROOT}）");
-    let cli = std::env::current_exe().map_err(|error| format!("无法定位当前 CLI：{error}"))?;
+    j.change(tr(CliKey::ChangeCodexHooks));
+    let cli = std::env::current_exe().map_err(|error| trf(CliKey::ErrLocateCli, &[&error.to_string()]))?;
     j.install_cli_from(&plugin_root, &cli)?;
-    j.change(format!(
-        "复制 {} → {}",
-        paths::cli_exe_name(),
-        plugin_root.join(paths::cli_exe_name()).display()
+    j.change(trf(
+        CliKey::ChangeCopyTo,
+        &[
+            paths::cli_exe_name(),
+            &plugin_root.join(paths::cli_exe_name()).display().to_string(),
+        ],
     ));
 
     let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
     if detect_codex_notify(&raw) {
-        j.change("检测到用户已配置 notify 通知程序：保持不变；Codex 的 notify 字段只能放一个程序、无法在同一字段追加，AgentBell 改走插件 hooks 转发，两者并存（原通知照常触发）");
+        j.change(tr(CliKey::ChangeCodexNotifyKept));
     }
     let (stripped, replaced) = strip_codex_block(&raw);
     let mut next = stripped
@@ -1341,13 +1350,13 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
     next.push_str(&codex_block(&market));
     j.write_str(&config, &next)?;
     j.change(if replaced {
-        "config.toml: 受管段落已存在，先移除再追加".to_string()
+        tr(CliKey::ChangeCodexBlockReplaced).to_string()
     } else {
-        "config.toml: 追加 [marketplaces.agentbell-local] 与 [plugins.\"agentbell@agentbell-local\"]".to_string()
+        tr(CliKey::ChangeCodexBlockAppended).to_string()
     });
-    j.change("config.toml: 未改动 notify 及其它既有配置");
+    j.change(tr(CliKey::ChangeCodexUntouched));
     let mut result = j.finish();
-    result["action"] = json!("受管文件生成后，请运行 codex plugin add agentbell@agentbell-local，再核对宿主安装状态；Hooks 信任与真实事件仍需单独验收");
+    result["action"] = json!(tr(CliKey::ActionCodexInstall));
     result["runtime_verified"] = json!(false);
     Ok(result)
 }
@@ -1362,12 +1371,12 @@ pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
     let (stripped, removed) = strip_codex_block(&raw);
     if removed {
         j.write_str(&config, &stripped)?;
-        j.change("config.toml: 移除 agentbell 受管段落（notify 保持不变）");
+        j.change(tr(CliKey::ChangeCodexBlockRemoved));
     } else {
-        j.change("config.toml: 未发现 agentbell 受管段落");
+        j.change(tr(CliKey::ChangeCodexBlockMissing));
     }
     j.remove_dir(&market)?;
-    j.change("删除 AgentBell 生成的 Codex 本地市场目录");
+    j.change(tr(CliKey::ChangeDeletedCodexMarketDir));
     Ok(j.finish())
 }
 
@@ -1386,7 +1395,7 @@ fn dsh_home() -> Result<PathBuf, String> {
         }
     }
     let dir = home_dir()?.join(".dsh");
-    ensure_exists(&dir, "DeepSeek Harness（~/.dsh）")?;
+    ensure_exists(&dir, tr(CliKey::HintDsh))?;
     Ok(dir)
 }
 
@@ -1455,18 +1464,18 @@ fn dsh_store_profile(store: &Path) -> Option<String> {
 fn dsh_pick_profile(home: &Path, requested: Option<&str>) -> Result<String, String> {
     let names = dsh_profiles(home);
     if names.is_empty() {
-        return Err(format!(
-            "{} 下没有可用 profile（需要至少一个含 package.json 的目录）",
-            home.join("profiles").display()
+        return Err(trf(
+            CliKey::ErrNoDshProfile,
+            &[&home.join("profiles").display().to_string()],
         ));
     }
     if let Some(wanted) = requested {
         if names.iter().any(|n| n == wanted) {
             return Ok(wanted.to_string());
         }
-        return Err(format!(
-            "未找到 DSH profile：{wanted}（现有：{}）",
-            names.join(" / ")
+        return Err(trf(
+            CliKey::ErrDshProfileNotFound,
+            &[wanted, &names.join(" / ")],
         ));
     }
     if let Some(store) = dsh_desktop_store() {
@@ -1660,7 +1669,7 @@ fn run_command_bounded(
         .stderr(std::process::Stdio::piped());
     let mut child = command
         .spawn()
-        .map_err(|error| format!("启动 {} 失败：{error}", program.display()))?;
+        .map_err(|error| trf(CliKey::ErrStartProgramFailed, &[&program.display().to_string(), &error.to_string()]))?;
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -1669,20 +1678,19 @@ fn run_command_bounded(
                 if started.elapsed() > timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "{} 超时（{}s）",
-                        program.display(),
-                        timeout.as_secs()
+                    return Err(trf(
+                        CliKey::ErrProgramTimeout,
+                        &[&program.display().to_string(), &timeout.as_secs().to_string()],
                     ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
-            Err(error) => return Err(format!("等待 {} 失败：{error}", program.display())),
+            Err(error) => return Err(trf(CliKey::ErrWaitProgramFailed, &[&program.display().to_string(), &error.to_string()])),
         }
     }
     let output = child
         .wait_with_output()
-        .map_err(|error| format!("读取 {} 输出失败：{error}", program.display()))?;
+        .map_err(|error| trf(CliKey::ErrReadProgramOutputFailed, &[&program.display().to_string(), &error.to_string()]))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
@@ -1695,7 +1703,7 @@ fn run_command_bounded(
 /// 走官方 dsh plugin --profile <p> add <spec>：它转发给 profile 里的 pnpm，
 /// 成功后会把声明了 dsh.bundle.patch 的包自动追加进 dsh.profile.bundles。
 fn dsh_plugin(profile: &str, verb: &str, spec: &str) -> Result<String, String> {
-    let cli = dsh_cli().ok_or_else(|| "未找到 dsh 命令（可用 DSH_CLI 指定路径）".to_string())?;
+    let cli = dsh_cli().ok_or_else(|| tr(CliKey::ErrDshCliNotFound).to_string())?;
     let args = ["plugin", "--profile", profile, verb, spec];
     run_command_bounded(&cli, &args, std::time::Duration::from_secs(180))
 }
@@ -1712,36 +1720,35 @@ pub fn install_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, String
     j.write_str(&root.join("package.json"), &package)?;
     j.write_str(&root.join("cordis.patch.yml"), &dsh_bundle_patch())?;
     j.write_str(&root.join("lib").join("index.js"), &dsh_index_js(&cli))?;
-    j.change("生成 Cordis 插件包：package.json / cordis.patch.yml / lib/index.js");
+    j.change(tr(CliKey::ChangeDshPackage));
 
     let spec = format!("link:{}", forward_slash(&root));
     let mut installed = false;
     let mut failure = None;
     if dry_run {
-        j.change(format!(
-            "将执行：dsh plugin --profile {profile_name} add {spec}"
+        j.change(trf(
+            CliKey::ChangeDshWillRun,
+            &[&format!("dsh plugin --profile {profile_name} add {spec}")],
         ));
     } else if dsh_cli().is_some() {
         match dsh_plugin(&profile_name, "add", &spec) {
             Ok(output) => {
                 installed = true;
                 let tail = output.lines().last().unwrap_or_default().to_string();
-                j.change(format!(
-                    "dsh plugin --profile {profile_name} add {spec} 成功{}",
-                    if tail.is_empty() {
-                        String::new()
-                    } else {
-                        format!("：{tail}")
-                    }
-                ));
+                let command = format!("dsh plugin --profile {profile_name} add {spec}");
+                j.change(if tail.is_empty() {
+                    trf(CliKey::ChangeCommandOk, &[&command])
+                } else {
+                    trf(CliKey::ChangeDshAddOkWithTail, &[&command, &tail])
+                });
             }
             Err(error) => {
                 failure = Some(error.clone());
-                j.change(format!("dsh plugin add 失败：{error}"));
+                j.change(trf(CliKey::ErrDshAddFailed, &[&error]));
             }
         }
     } else {
-        failure = Some("未找到 dsh 命令".to_string());
+        failure = Some(tr(CliKey::ErrDshCliMissing).to_string());
     }
 
     let mut result = j.finish();
@@ -1750,14 +1757,15 @@ pub fn install_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, String
     result["runtime_verified"] = json!(false);
     if dry_run {
         // 预览模式既没落盘也没跑 pnpm，别给出"去终端执行"这种已完成口径的提示。
-        result["action"] = json!("dry-run 预览：未写入文件，也未执行安装命令");
+        result["action"] = json!(tr(CliKey::ActionDshDryRunInstall));
         return Ok(result);
     }
     if installed {
-        result["action"] = json!("重启 DSH（桌面端会自动重启 harness）后插件才会加载");
+        result["action"] = json!(tr(CliKey::ActionDshRestart));
     } else {
-        result["action"] = json!(format!(
-            "在终端执行：dsh plugin --profile {profile_name} add {spec}，然后重启 DSH 使插件加载"
+        result["action"] = json!(trf(
+            CliKey::ActionDshRunManually,
+            &[&format!("dsh plugin --profile {profile_name} add {spec}")],
         ));
         if let Some(error) = failure {
             result["error"] = json!(error);
@@ -1779,42 +1787,45 @@ pub fn uninstall_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, Stri
 
     let Some(profile_name) = profile_name else {
         j.remove_dir(&root)?;
-        j.change("删除 AgentBell 生成的 DSH 插件包");
+        j.change(tr(CliKey::ChangeDeletedDshPackage));
         let mut result = j.finish();
         result["profile"] = Value::Null;
-        result["action"] = json!("未找到可用的 DSH profile，已只清理插件包；若 DSH 里仍有残留，请运行 dsh plugin --profile <名字> remove agentbell-dsh-plugin");
+        result["action"] = json!(tr(CliKey::ActionDshNoProfileCleaned));
         return Ok(result);
     };
 
     let mut removed = false;
     if dry_run {
-        j.change(format!(
-            "将执行：dsh plugin --profile {profile_name} remove {DSH_PKG}"
+        j.change(trf(
+            CliKey::ChangeDshWillRun,
+            &[&format!("dsh plugin --profile {profile_name} remove {DSH_PKG}")],
         ));
     } else if dsh_cli().is_some() {
         match dsh_plugin(&profile_name, "remove", DSH_PKG) {
             Ok(_) => {
                 removed = true;
-                j.change(format!(
-                    "dsh plugin --profile {profile_name} remove {DSH_PKG} 成功"
+                j.change(trf(
+                    CliKey::ChangeCommandOk,
+                    &[&format!("dsh plugin --profile {profile_name} remove {DSH_PKG}")],
                 ));
             }
-            Err(error) => j.change(format!("dsh plugin remove 失败：{error}")),
+            Err(error) => j.change(trf(CliKey::ErrDshRemoveFailed, &[&error])),
         }
     }
 
     j.remove_dir(&root)?;
-    j.change("删除 AgentBell 生成的 DSH 插件包");
+    j.change(tr(CliKey::ChangeDeletedDshPackage));
 
     let mut result = j.finish();
     result["profile"] = json!(profile_name);
     if dry_run {
-        result["action"] = json!("dry-run 预览：未删除文件，也未执行卸载命令");
+        result["action"] = json!(tr(CliKey::ActionDshDryRunUninstall));
         return Ok(result);
     }
     if !removed {
-        result["action"] = json!(format!(
-            "若插件仍在运行，请手动执行：dsh plugin --profile {profile_name} remove {DSH_PKG}"
+        result["action"] = json!(trf(
+            CliKey::ActionDshRemoveManually,
+            &[&format!("dsh plugin --profile {profile_name} remove {DSH_PKG}")],
         ));
     }
     Ok(result)
@@ -1828,10 +1839,10 @@ pub fn dsh_health() -> Value {
         Ok(home) => home,
         Err(error) => {
             return json!({
-                "item": "DSH 接入",
+                "item": trf(CliKey::ItemAgentIntegration, &["DSH"]),
                 "status": "warn",
                 "detail": error,
-                "fix": "安装 DSH 桌面端后运行 agentbell-cli install --agent dsh",
+                "fix": tr(CliKey::FixInstallDshFirst),
             })
         }
     };
@@ -1877,30 +1888,33 @@ pub fn dsh_health() -> Value {
 
     let detail = match (&profile, package_ok, registered, linked) {
         (Some(name), true, true, true) => {
-            format!("{name} 已登记 {DSH_PKG}（重启 DSH 后生效）")
+            trf(CliKey::HealthDshRegistered, &[name, DSH_PKG])
         }
-        (Some(name), _, _, _) => format!(
-            "profile {name}：插件包{}，依赖登记{}，已链接{}；插件包目录 {}",
-            if package_ok {
-                "合规"
-            } else {
-                "缺失或不含 dsh.bundle.patch"
-            },
-            if registered { "是" } else { "否" },
-            if linked { "是" } else { "否" },
-            root.display()
+        (Some(name), _, _, _) => trf(
+            CliKey::HealthDshProfile,
+            &[
+                name,
+                if package_ok {
+                    tr(CliKey::WordCompliant)
+                } else {
+                    tr(CliKey::WordPackageMissingPatch)
+                },
+                if registered { tr(CliKey::WordYes) } else { tr(CliKey::WordNo) },
+                if linked { tr(CliKey::WordYes) } else { tr(CliKey::WordNo) },
+                &root.display().to_string(),
+            ],
         ),
-        (None, _, _, _) => format!("未找到可用 profile（插件包目录 {}）", root.display()),
+        (None, _, _, _) => trf(CliKey::HealthDshNoProfile, &[&root.display().to_string()]),
     };
     json!({
-        "item": "DSH 接入",
+        "item": trf(CliKey::ItemAgentIntegration, &["DSH"]),
         "status": if package_ok && registered && linked {
             "pass"
         } else {
             "warn"
         },
         "detail": detail,
-        "fix": "运行 agentbell-cli install --agent dsh",
+        "fix": trf(CliKey::FixRunInstall, &["dsh"]),
     })
 }
 

@@ -13,6 +13,9 @@ mod i18n_cli;
 mod integrations;
 mod lang_pref;
 
+#[cfg(test)]
+mod i18n_audit;
+
 /// 技能包内嵌进程序：安装时不依赖源码目录是否存在。
 const SKILL_MD: &str = include_str!("../../../skills/agentbell-notify/SKILL.md");
 
@@ -738,7 +741,7 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
             .map_err(|e| trf(CliKey::ErrCreateSkillDirFailed, &[&e.to_string()]))?;
         std::fs::write(&target, SKILL_MD).map_err(|e| trf(CliKey::ErrWriteSkillFailed, &[&e.to_string()]))?;
         skill_installed = true;
-        changes.push(tr(CliKey::ChangeSkillWrittenZcode).into());
+        changes.push(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.zcode/skills"]).into());
     }
 
     let mut out = json!({

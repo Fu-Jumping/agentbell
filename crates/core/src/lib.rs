@@ -1,5 +1,6 @@
 pub mod event;
 pub mod handoff;
+pub mod i18n;
 pub mod ipc;
 pub mod mapping;
 pub mod paths;

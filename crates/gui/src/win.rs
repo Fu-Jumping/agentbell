@@ -1,5 +1,5 @@
 use crate::settings::{CardClickAction, CardScreen, Position, UiTheme};
-use crate::state::{AppState, CardKind, Reminder};
+use crate::state::{AppState, CardKind, CardView, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -82,55 +82,10 @@ pub fn create_card_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
-    use tauri::menu::Submenu;
-
-    let test = MenuItem::with_id(app, "test", "发送测试提醒", true, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "显示最后一条", true, None::<&str>)?;
-    let list = MenuItem::with_id(app, "list", "待处理列表", true, None::<&str>)?;
-    // 历史提醒（4.6 第一步）：回看本机留底的过往提醒，条目可点击回到对应对话。
-    let history = MenuItem::with_id(app, "history", "历史提醒", true, None::<&str>)?;
-    let unmute = MenuItem::with_id(app, "unmute", "取消静音", true, None::<&str>)?;
-    let m30 = MenuItem::with_id(app, "mute30", "静音 30 分钟", true, None::<&str>)?;
-    let m60 = MenuItem::with_id(app, "mute60", "静音 1 小时", true, None::<&str>)?;
-    let m180 = MenuItem::with_id(app, "mute180", "静音 3 小时", true, None::<&str>)?;
-    // 一键暂停（不限时）：点一下静音、再点一下恢复，不受固定时长约束（2.6）。
-    let pause = MenuItem::with_id(app, "pause", "暂停/恢复（不限时）", true, None::<&str>)?;
-    let mute_menu = Submenu::with_items(
-        app,
-        "静音",
-        true,
-        &[&m30, &m60, &m180, &pause, &unmute],
-    )?;
-    // 会议模式（本次任务 5 + 三区工作台）：时长三档 30 分钟/1 小时/2 小时
-    // （第三档 120 分钟），菜单文字带时长；开启中点别的时长即换时长重新计时，
-    // 提前结束走菜单里的「关闭会议模式」。到点自动恢复（3.7）。
-    let meeting30 = MenuItem::with_id(app, "meeting30", "会议模式 · 本次 30 分钟", true, None::<&str>)?;
-    let meeting60 = MenuItem::with_id(app, "meeting60", "会议模式 · 本次 1 小时", true, None::<&str>)?;
-    let meeting120 = MenuItem::with_id(app, "meeting120", "会议模式 · 本次 2 小时", true, None::<&str>)?;
-    let meeting_off = MenuItem::with_id(app, "meeting_off", "关闭会议模式", true, None::<&str>)?;
-    let meeting_menu = Submenu::with_items(
-        app,
-        "会议模式",
-        true,
-        &[&meeting30, &meeting60, &meeting120, &meeting_off],
-    )?;
-    // 托盘「主界面」（三区工作台）：打开主界面窗口（概览/列表/设置三区工作台），
-    // 已开着就聚焦，没开就按上次停留的落点新建。
-    let settings_item = MenuItem::with_id(app, "settings", "主界面", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 AgentBell", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &test,
-            &show,
-            &list,
-            &history,
-            &mute_menu,
-            &meeting_menu,
-            &settings_item,
-            &quit,
-        ],
-    )?;
+    // 启动即按当前生效语言建菜单（第 2 波三语）：换语言时 apply_language
+    // 会调度回主线程重建菜单与悬停提示。
+    let lang = state.effective_language();
+    let menu = build_tray_menu(app, lang)?;
 
     let tray_state = state.clone();
     let mut builder = TrayIconBuilder::new()
@@ -222,6 +177,145 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 托盘右键菜单的全部文字（第 2 波三语）：按传入语言从静态词典取词。
+/// 菜单项编号（id）三语一致——点击处理只认编号，与显示文字无关。
+fn build_tray_menu(app: &AppHandle, lang: agentbell_core::i18n::Lang) -> tauri::Result<Menu<tauri::Wry>> {
+    use agentbell_core::i18n::{t, Key};
+    use tauri::menu::Submenu;
+
+    let test = MenuItem::with_id(app, "test", t(Key::TrayTest, lang), true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", t(Key::TrayShowLast, lang), true, None::<&str>)?;
+    let list = MenuItem::with_id(app, "list", t(Key::TrayPendingList, lang), true, None::<&str>)?;
+    // 历史提醒（4.6 第一步）：回看本机留底的过往提醒，条目可点击回到对应对话。
+    let history = MenuItem::with_id(app, "history", t(Key::TrayHistory, lang), true, None::<&str>)?;
+    let unmute = MenuItem::with_id(app, "unmute", t(Key::TrayUnmute, lang), true, None::<&str>)?;
+    let m30 = MenuItem::with_id(app, "mute30", t(Key::TrayMute30, lang), true, None::<&str>)?;
+    let m60 = MenuItem::with_id(app, "mute60", t(Key::TrayMute60, lang), true, None::<&str>)?;
+    let m180 = MenuItem::with_id(app, "mute180", t(Key::TrayMute180, lang), true, None::<&str>)?;
+    // 一键暂停（不限时）：点一下静音、再点一下恢复，不受固定时长约束（2.6）。
+    let pause = MenuItem::with_id(app, "pause", t(Key::TrayPauseResume, lang), true, None::<&str>)?;
+    let mute_menu = Submenu::with_items(
+        app,
+        t(Key::TrayMute, lang),
+        true,
+        &[&m30, &m60, &m180, &pause, &unmute],
+    )?;
+    // 会议模式（本次任务 5 + 三区工作台）：时长三档 30 分钟/1 小时/2 小时
+    // （第三档 120 分钟），菜单文字带时长；开启中点别的时长即换时长重新计时，
+    // 提前结束走菜单里的「关闭会议模式」。到点自动恢复（3.7）。
+    let meeting30 = MenuItem::with_id(app, "meeting30", t(Key::TrayMeeting30, lang), true, None::<&str>)?;
+    let meeting60 = MenuItem::with_id(app, "meeting60", t(Key::TrayMeeting60, lang), true, None::<&str>)?;
+    let meeting120 = MenuItem::with_id(app, "meeting120", t(Key::TrayMeeting120, lang), true, None::<&str>)?;
+    let meeting_off = MenuItem::with_id(app, "meeting_off", t(Key::TrayMeetingOff, lang), true, None::<&str>)?;
+    let meeting_menu = Submenu::with_items(
+        app,
+        t(Key::TrayMeeting, lang),
+        true,
+        &[&meeting30, &meeting60, &meeting120, &meeting_off],
+    )?;
+    // 托盘「主界面」（三区工作台）：打开主界面窗口（概览/列表/设置三区工作台），
+    // 已开着就聚焦，没开就按上次停留的落点新建。
+    let settings_item = MenuItem::with_id(app, "settings", t(Key::TrayMainUi, lang), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", t(Key::TrayQuit, lang), true, None::<&str>)?;
+    Menu::with_items(
+        app,
+        &[
+            &test,
+            &show,
+            &list,
+            &history,
+            &mute_menu,
+            &meeting_menu,
+            &settings_item,
+            &quit,
+        ],
+    )
+}
+
+// ---------------- 语言切换联动（第 2 波多语言） ----------------
+
+/// 界面语言变化后的联动（设置保存路径调用）：重建托盘右键菜单并同步刷新
+/// 悬停提示、刷新所有常驻窗口标题、向已开的窗口推送新语言
+/// （window.agentbellLang），并把正挂在屏上的卡片/列表/遮罩按新语言重推。
+///
+/// 托盘与窗口标题属于界面主线程的界面资源，整套联动调度回主线程执行
+/// （run_on_main_thread）：改动沿「保存设置」这条路进来，本身就在界面线程，
+/// 调度是幂等的空转；从后台路径进来（未来如果有）也能安全落地。窗口还没
+/// 创建（启动极早期）或托盘不存在时各自跳过，不影响其余步骤。
+pub fn apply_language(state: &AppState) {
+    // 拿自有所有权的应用句柄（OnceLock 里的引用借的是 state 参数，跟不进
+    // 调度到主线程的 'static 闭包；AppHandle 是引用计数的句柄，克隆零成本）。
+    let Some(app) = state.app.get().cloned() else {
+        return;
+    };
+    let lang = state.effective_language();
+    let code = lang.code().to_string();
+
+    // 整套联动（重建托盘、刷新标题、推送窗口、重推挂屏视图）都放进主线程
+    // 回调；后台状态从应用句柄托管的应用状态里取自有所有权的 Arc，闭包
+    // 不借用函数参数。
+    let run_app = app.clone();
+    let run = move || {
+        let Some(state) = run_app.try_state::<Arc<AppState>>().map(|s| s.inner().clone()) else {
+            return;
+        };
+        // 1. 重建托盘菜单并刷新悬停提示（tooltip 保持纯品牌 AgentBell，
+        //    三语一致，重建即同步刷新）。
+        if let Some(tray) = state.tray.get() {
+            match build_tray_menu(&run_app, lang) {
+                Ok(menu) => {
+                    let _ = tray.set_menu(Some(menu));
+                    let _ = tray.set_tooltip(Some("AgentBell"));
+                }
+                Err(err) => crate::pipe::log(&format!("apply_language: rebuild tray menu: {err}")),
+            }
+        }
+        // 2. 刷新常驻窗口标题：主界面与卡片窗口保持纯品牌 AgentBell 不加
+        //    后缀；遮罩窗口标题按语言换（AgentBell 全屏提醒 等）。
+        if let Some(window) = run_app.get_webview_window("mask") {
+            let _ = window.set_title(agentbell_core::i18n::t(
+                agentbell_core::i18n::Key::MaskWindowTitle,
+                lang,
+            ));
+        }
+        // 3. 向已开的窗口推送新语言：卡片、遮罩、胶囊、光晕与主界面
+        //    （settings）。页面脚本还没加载完时推送静默丢弃，展示路径会补推。
+        for name in ["card", "mask", "capsule", "glow", "settings"] {
+            if let Some(window) = run_app.get_webview_window(name) {
+                push_lang_once(&window, &code);
+            }
+        }
+        // 4. 挂在屏上的提醒按新语言重推：按卡片窗口此刻的视图形态分发——
+        //    完整卡片与细横条重画最后一条（重走展示路径，防窥脱敏与形态
+        //    判断照旧）；旧列表视图整表重推；历史回看整表重推；遮罩正挂着
+        //    按新语言重画（数据按遮的 id 从待处理清单找回原始数据）。
+        let view = *state.card_view.lock().unwrap();
+        match view {
+            CardView::Card | CardView::Bar => {
+                if let Some(reminder) = state.last.lock().unwrap().clone() {
+                    show_reminder_in(&state, &reminder, false);
+                }
+            }
+            CardView::List => show_pending_list(&state),
+            CardView::History => show_history(&state),
+            CardView::Hidden => {}
+        }
+        if let Some(mask_id) = state.mask_shown.lock().unwrap().clone() {
+            if let Some(reminder) = state
+                .pending_items()
+                .iter()
+                .find(|reminder| reminder.id == mask_id)
+                .cloned()
+            {
+                show_mask(&state, &reminder);
+            }
+        };
+    };
+    if let Err(err) = app.run_on_main_thread(run) {
+        crate::pipe::log(&format!("apply_language: schedule main thread: {err}"));
+    }
+}
+
 /// 托盘左键点击落到的动作（第 4 波 tray-left-click-action）：纯判定结果，
 /// 真正执行由托盘事件回调按它分发到既有入口（列表/卡片/历史/设置/暂停切换）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,13 +359,17 @@ pub fn tray_click_target(
 
 /// 防窥模式下项目名一栏显示的占位：让人一眼看出「这里本来有项目名、被藏起来了」，
 /// 不含任何工作信息。正文详情直接清空——页面已有空格隐藏的现成处理。
+/// 保留简中常量不破旧测试；发往窗口前由 [`localized_display`] 按当前语言
+/// 换成「已隐藏 / 已隱藏 / Hidden」。
 pub const PRIVACY_PROJECT_PLACEHOLDER: &str = "已隐藏";
 
 /// 防窥模式的展示脱敏（纯逻辑，测试覆盖）：开启时返回一份只把正文详情清空、
 /// 项目名换成占位的副本——助手名、提醒类型、对话标题、级别、跳转落点、重复
 /// 计数全部原样，确认、跳转、留底与语音都拿原始数据，展示层换掉的只是给人看
-/// 的那两个格子。关闭（默认）时返回与原数据逐字段一致的副本（现状行为）。
-/// 历史留底与托盘「显示最后一条」的显式查看不走这里，保持完整。
+/// 的那两个格子；并给副本带上明确的脱敏标记 privacy_masked（第 2 波三语协同，
+/// 页面据此知道这一屏是脱敏形态）。关闭（默认）时返回与原数据逐字段一致的
+/// 副本（现状行为，不带标记）。历史留底与托盘「显示最后一条」的显式查看
+/// 不走这里，保持完整。
 pub fn privacy_display_copy(reminder: &Reminder, hide: bool) -> Reminder {
     if !hide {
         return reminder.clone();
@@ -279,14 +377,57 @@ pub fn privacy_display_copy(reminder: &Reminder, hide: bool) -> Reminder {
     let mut copy = reminder.clone();
     copy.message = String::new();
     copy.project = PRIVACY_PROJECT_PLACEHOLDER.to_string();
+    copy.privacy_masked = Some(true);
     copy
 }
 
-/// 按当前设置给出弹窗展示（卡片、轻量条、待处理列表、全屏确认卡）用的数据副本：
-/// 防窥开着给脱敏版，关着给原样副本。托盘「显示最后一条」等显式查看绕过本函数。
-fn display_reminder(state: &AppState, reminder: &Reminder) -> Reminder {
+// ---------------- 出口翻译（第 2 波多语言） ----------------
+
+/// 发往窗口前的现场翻译（纯逻辑，测试覆盖）：留底与清单里存的是简中原文
+/// （占位词「本机 / 未命名项目 / 已隐藏 / 未命名对话」、占位助手名「通用 /
+/// 智能体」、事件标签），展示副本按当前语言换成「已隐藏 / 已隱藏 / Hidden」
+/// 等；真实项目目录名、助手品牌名、外部原文（说明正文）绝不机翻——工具
+/// 确认带结构化字段时按语言重拼句式，参数与理由仍是外部原文；没有结构的
+/// 旧数据原样保留 message。
+pub fn localized_display(reminder: &Reminder, lang: agentbell_core::i18n::Lang) -> Reminder {
+    use agentbell_core::i18n::{translate_agent_name, translate_event_label, translate_project, translate_title};
+    let mut copy = reminder.clone();
+    copy.agent_name = translate_agent_name(lang, &reminder.agent_name);
+    copy.event_label = translate_event_label(lang, &reminder.event_label);
+    copy.title = translate_title(lang, &reminder.title);
+    if let Some(translated) = translate_project(lang, &reminder.project) {
+        copy.project = translated.to_string();
+    }
+    copy.message = agentbell_core::i18n::localize_message(
+        lang,
+        &reminder.message,
+        reminder.tool_confirm.as_ref(),
+    );
+    copy
+}
+
+/// 按当前语言给出弹窗展示数据：防窥脱敏（若开着）→ 现场翻译，两步合成。
+/// 展示链路统一走这里，切换语言后重推的数据同样经它换新。
+fn localized_for_window(state: &AppState, reminder: &Reminder) -> Reminder {
+    let lang = state.effective_language();
     let hide = state.settings.lock().unwrap().privacy_hide_details;
-    privacy_display_copy(reminder, hide)
+    localized_display(&privacy_display_copy(reminder, hide), lang)
+}
+
+/// 把当前生效语言推给单个网页窗口（页面侧 agentbellLang，第 2 波）：
+/// 页面脚本还没定义处理函数（刚启动、仍在加载）时静默跳过——主界面每次
+/// 新建打开与展示路径都会再补推，不会永久丢档。
+fn push_lang_once(window: &WebviewWindow, code: &str) {
+    let _ = window.eval(&format!(
+        "window.agentbellLang && window.agentbellLang(\"{code}\");"
+    ));
+}
+
+/// 按当前设置把生效语言推给一扇窗口：展示路径在弹出前各补一次，堵住
+/// 「启动推送早于页面脚本加载完成」的丢档窗口（与主题推送同一做法）。
+pub fn push_current_lang(state: &AppState, window: &WebviewWindow) {
+    let code = state.effective_language().code().to_string();
+    push_lang_once(window, &code);
 }
 
 // ---------------- 弹窗密度（第 3 波 card-density） ----------------
@@ -360,6 +501,8 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
     push_current_density(state, &window);
     // 减弱动态档（第 7 波）同理补推：页面按它取消弹跳与脉冲等动画。
     push_current_reduce_motion(state, &window);
+    // 界面语言（第 2 波）同理补推：页面按它切整组文案。
+    push_current_lang(state, &window);
 
     // 新卡片上屏即复位「知道了」的二次确认态（本次任务 2）：按钮文字由页面
     // 重画还原，宿主侧的武装状态一并清掉，确认窗口不从旧卡片串到新卡片。
@@ -367,10 +510,12 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
 
     // 防窥模式（第 3 波）：实时提醒的展示数据换成脱敏副本（正文与项目名隐藏）；
     // 显式查看（force_card，托盘「显示最后一条」）保持完整——点了就是要看全。
+    // 第 2 波：展示数据再按当前语言现场翻译（占位词、占位助手名与事件标签；
+    // 真实项目目录名与外部原文绝不机翻），切语言重推同走此路径换新文案。
     let shown = if force_card {
-        reminder.clone()
+        localized_display(reminder, state.effective_language())
     } else {
-        display_reminder(state, reminder)
+        localized_for_window(state, reminder)
     };
     let payload = serde_json::to_string(&shown).unwrap_or_else(|_| "null".into());
 
@@ -382,6 +527,7 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
         ));
         let (bar_w, bar_h) = state.settings.lock().unwrap().card_density.bar_size();
         anchor_card(state, &window, bar_w, bar_h, CardKind::Bar);
+        *state.card_view.lock().unwrap() = CardView::Bar;
         state.arm_bar_autohide(&reminder.id);
         return;
     }
@@ -402,6 +548,7 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
     // 量好后经 resize_card 修正。标准档与改动前写死的 380×178 完全一致。
     let (card_w, card_h) = state.settings.lock().unwrap().card_density.card_size();
     anchor_card(state, &window, card_w, card_h, CardKind::Card);
+    *state.card_view.lock().unwrap() = CardView::Card;
 }
 
 /// 按展示形态摆放卡片窗口，并记住这次用的尺寸与形态（换位置时按它重新安放）：
@@ -656,6 +803,10 @@ pub fn open_settings(app: &AppHandle) {
             restore_settings_window(app, &window);
             if let Some(state) = app.try_state::<Arc<AppState>>() {
                 push_current_theme(state.inner().as_ref(), &window);
+                // 主界面每次新建打开同步当前语言（第 2 波）：页面首屏直接按
+                // 生效语言画，不先闪简中再切换。加载完成前的推送丢失由页面
+                // 首屏读 get_settings_ui 的 effective_language 兜住。
+                push_current_lang(state.inner().as_ref(), &window);
             }
             let _ = window.show();
             let _ = window.set_focus();
@@ -792,11 +943,16 @@ pub fn remember_settings_window(window: &tauri::Window) {
 pub fn show_pending_list(state: &AppState) {
     // 防窥模式（第 3 波）：列表行同样只展示助手名、类型与标题，正文与项目名
     // 隐藏——列表与卡片同屏展示，只脱一半防不住旁人。清单里的原始数据不动，
-    // 行内确认与点击行查看（id 定位）都走原始数据。
+    // 行内确认与点击行查看（id 定位）都走原始数据。第 2 波：列表行展示数据
+    // 按当前语言现场翻译（事件标签、占位助手名与占位项目名）。
+    let lang = state.effective_language();
     let items: Vec<Reminder> = state
         .pending_items()
         .iter()
-        .map(|reminder| display_reminder(state, reminder))
+        .map(|reminder| {
+            let hide = state.settings.lock().unwrap().privacy_hide_details;
+            localized_display(&privacy_display_copy(reminder, hide), lang)
+        })
         .collect();
     // 切到列表视图：卡片按钮不可见，二次确认态一并复位（本次任务 2）。
     state.reset_ack_arm();
@@ -812,6 +968,8 @@ pub fn show_pending_list(state: &AppState) {
     }
     // 弹窗密度档（第 3 波）同理补推，堵启动丢档窗口。
     push_current_density(state, &window);
+    // 界面语言（第 2 波）同理补推：页面按它切整组文案。
+    push_current_lang(state, &window);
     let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
     let _ = window.eval(&format!(
         "window.agentbellShowList && window.agentbellShowList({payload});"
@@ -819,13 +977,21 @@ pub fn show_pending_list(state: &AppState) {
     // 列表高度由前端按内容量好后回调 resize_card 调整，这里只负责显示。
     let _ = window.show();
     let _ = window.set_always_on_top(true);
+    *state.card_view.lock().unwrap() = CardView::List;
 }
 
 /// 打开历史提醒回看视图（4.6 第一步）：复用卡片窗口展示留底的历史条目
 /// （最新的在前，没有留底时前端给一句空态说明）。每条保留点击回到对应对话
 /// 的落点跳转能力（handoff），跳转由 open_history_entry 命令执行。
+/// 第 2 波：旧留底里的事件标签、占位助手名与占位项目名按当前语言现场翻译；
+/// 真实对话标题、真实项目目录名与外部原文绝不机翻。
 pub fn show_history(state: &AppState) {
-    let items = state.history_entries();
+    let lang = state.effective_language();
+    let items: Vec<Reminder> = state
+        .history_entries()
+        .iter()
+        .map(|reminder| localized_display(reminder, lang))
+        .collect();
     // 切到历史回看视图：卡片按钮不可见，二次确认态一并复位（本次任务 2）。
     state.reset_ack_arm();
     let Some(app) = state.app.get() else {
@@ -837,12 +1003,15 @@ pub fn show_history(state: &AppState) {
     // 历史回看不受防窥模式影响（第 3 波）：留底完整保留，事后回看也要看全；
     // 防窥只管弹窗时刻的旁人偷看。弹窗密度档照常补推。
     push_current_density(state, &window);
+    // 界面语言（第 2 波）同理补推。
+    push_current_lang(state, &window);
     let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
     let _ = window.eval(&format!(
         "window.agentbellShowHistory && window.agentbellShowHistory({payload});"
     ));
     let _ = window.show();
     let _ = window.set_always_on_top(true);
+    *state.card_view.lock().unwrap() = CardView::History;
 }
 
 pub fn hide_card(state: &AppState) {
@@ -852,6 +1021,7 @@ pub fn hide_card(state: &AppState) {
     let Some(window) = app.get_webview_window("card") else {
         return;
     };
+    *state.card_view.lock().unwrap() = CardView::Hidden;
     #[cfg(windows)]
     {
         if let Some(hwnd) = hwnd_of(&window) {
@@ -878,10 +1048,14 @@ pub fn send_system_notification(state: &AppState, reminder: &Reminder) {
     let Some(app) = state.app.get() else {
         return;
     };
+    // 第 2 波：标题（助手名 + 事件标签）与占位项目按当前语言现场翻译；
+    // 正文里的外部原文（对话标题、说明）绝不机翻。
+    let lang = state.effective_language();
+    let shown_reminder = localized_display(reminder, lang);
     let hide = state.settings.lock().unwrap().privacy_hide_details;
-    let mut body = reminder.title.clone();
+    let mut body = shown_reminder.title.clone();
     if !hide {
-        let message = reminder.message.trim();
+        let message = shown_reminder.message.trim();
         if !message.is_empty() {
             body.push('\n');
             body.push_str(message);
@@ -890,7 +1064,10 @@ pub fn send_system_notification(state: &AppState, reminder: &Reminder) {
     let shown = app
         .notification()
         .builder()
-        .title(format!("{} {}", reminder.agent_name, reminder.event_label))
+        .title(format!(
+            "{} {}",
+            shown_reminder.agent_name, shown_reminder.event_label
+        ))
         .body(body)
         .show();
     match shown {
@@ -906,10 +1083,14 @@ pub fn send_system_notification(state: &AppState, reminder: &Reminder) {
 
 /// 遮罩窗口：透明置顶、不进任务栏、不抢键盘焦点（点按钮靠鼠标，与产品
 /// 「置顶但不抢焦点」原则一致）；随启动创建并隐藏待命，与边缘光晕/悬浮胶囊
-/// 同一做法。
-pub fn create_mask_window(app: &AppHandle) -> tauri::Result<()> {
+/// 同一做法。窗口标题按当前生效语言（第 2 波三语），切语言时随联动刷新。
+pub fn create_mask_window(app: &AppHandle, state: &AppState) -> tauri::Result<()> {
+    let title = agentbell_core::i18n::t(
+        agentbell_core::i18n::Key::MaskWindowTitle,
+        state.effective_language(),
+    );
     WebviewWindowBuilder::new(app, "mask", WebviewUrl::App("mask.html".into()))
-        .title("AgentBell 全屏提醒")
+        .title(title)
         .inner_size(800.0, 500.0)
         .decorations(false)
         .transparent(true)
@@ -938,9 +1119,12 @@ pub fn show_mask(state: &AppState, reminder: &Reminder) {
     push_current_theme(state, &window);
     // 减弱动态档（第 7 波）同理补推：遮罩直接显现不做淡入缩放。
     push_current_reduce_motion(state, &window);
+    // 界面语言（第 2 波）同理补推。
+    push_current_lang(state, &window);
     // 防窥模式（第 3 波）：全屏确认卡同样只留助手名、类型与标题，
     // 正文详情与项目名隐藏——遮罩盖满整屏，旁边看得更清楚。
-    let shown = display_reminder(state, reminder);
+    // 第 2 波：展示数据按当前语言现场翻译后发页面。
+    let shown = localized_for_window(state, reminder);
     let payload = serde_json::to_string(&shown).unwrap_or_else(|_| "null".into());
     let _ = window.eval(&format!(
         "window.agentbellMask && window.agentbellMask({payload});"
@@ -2231,6 +2415,83 @@ const SW_HIDE: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD =
 mod tests {
     use super::*;
 
+    /// 造一条占位词齐全的提醒（第 2 波出口翻译检查用）：在既有
+    /// sample_reminder 基础上把占位助手名/标签/标题/项目名换成简中占位。
+    fn placeholder_reminder() -> Reminder {
+        let mut reminder = sample_reminder();
+        reminder.agent_name = "通用".into();
+        reminder.event_label = "待处理".into();
+        reminder.title = "未命名对话 · a1b2c3".into();
+        reminder.project = "本机".into();
+        reminder.message = "工具 Bash 请求确认：cargo test".into();
+        reminder
+    }
+
+    /// 出口翻译三语（纯逻辑）：事件标签、占位助手名、占位项目名与占位标题
+    /// 按语言换新；真实对话标题与外部原文（说明）原样保留；确认/跳转用的
+    /// id 与落点字段不受翻译影响。
+    #[test]
+    fn localized_display_translates_placeholders_in_three_languages() {
+        use agentbell_core::i18n::Lang;
+        for lang in Lang::all() {
+            let shown = localized_display(&placeholder_reminder(), lang);
+            let (agent, label, title, project) = match lang {
+                Lang::ZhCn => ("通用", "待处理", "未命名对话 · a1b2c3", "本机"),
+                Lang::ZhTw => ("一般", "待處理", "未命名對話 · a1b2c3", "本機"),
+                Lang::En => ("Generic", "Needs input", "Unnamed conversation · a1b2c3", "This device"),
+            };
+            assert_eq!(shown.agent_name, agent, "{lang:?}");
+            assert_eq!(shown.event_label, label, "{lang:?}");
+            assert_eq!(shown.title, title, "{lang:?}");
+            assert_eq!(shown.project, project, "{lang:?}");
+            // 外部原文（说明）在无结构化字段时保底原样。
+            assert_eq!(shown.message, "工具 Bash 请求确认：cargo test", "{lang:?}");
+            // 定位与跳转字段原样。
+            assert_eq!(shown.id, placeholder_reminder().id);
+            assert!(!shown.privacy_masked.unwrap_or(false), "非防窥不带脱敏标记");
+        }
+    }
+
+    /// 防窥 + 翻译两步合成：脱敏先换简中占位（保住旧常量），翻译再把占位
+    /// 按语言换新，并带上明确的脱敏标记；英文档占位读作 Hidden。
+    #[test]
+    fn privacy_copy_then_localize_marks_and_translates() {
+        use agentbell_core::i18n::Lang;
+        let hidden = privacy_display_copy(&placeholder_reminder(), true);
+        // 脱敏层保持简中常量（旧测试口径）并带标记。
+        assert_eq!(hidden.project, PRIVACY_PROJECT_PLACEHOLDER);
+        assert_eq!(hidden.message, "");
+        assert_eq!(hidden.privacy_masked, Some(true));
+        // 展示层按语言换新占位；标记原样带到窗口。
+        let shown = localized_display(&hidden, Lang::En);
+        assert_eq!(shown.project, "Hidden");
+        assert_eq!(shown.message, "");
+        assert_eq!(shown.privacy_masked, Some(true));
+        let shown_tw = localized_display(&hidden, Lang::ZhTw);
+        assert_eq!(shown_tw.project, "已隱藏");
+    }
+
+    /// 工具确认结构随提醒重拼（第 2 波拆传）：展示副本带结构化字段，
+    /// 语言变化后同一份原始数据能拼出对应语言的句式，参数原文不翻译。
+    #[test]
+    fn localized_display_recomposes_tool_confirm_by_language() {
+        use agentbell_core::i18n::{Lang, ToolConfirm};
+        let mut reminder = placeholder_reminder();
+        reminder.tool_confirm = Some(ToolConfirm {
+            tool: Some("Bash".into()),
+            params: vec!["cargo test".into()],
+            reason: Some("跑测试".into()),
+        });
+        assert_eq!(
+            localized_display(&reminder, Lang::ZhCn).message,
+            "工具 Bash 请求确认：cargo test（跑测试）"
+        );
+        assert_eq!(
+            localized_display(&reminder, Lang::En).message,
+            "Tool Bash needs your confirmation: cargo test (跑测试)"
+        );
+    }
+
     // ---------------- 主界面一级视图与页签（三区工作台） ----------------
 
     /// 一级视图与页签的归一：名单内的原样保留，名单外、空串一律回默认
@@ -2519,6 +2780,8 @@ mod tests {
             occurred_at: "2026-01-01T00:00:00Z".into(),
             duplicates: 2,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         }
     }
 

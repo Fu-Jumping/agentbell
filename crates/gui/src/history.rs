@@ -188,13 +188,26 @@ fn occurred_display(at: &str) -> String {
 /// 把全量留底整理成表格 CSV 内容（第 8 波 history-export）：首行表头，
 /// 每条留底一行、按传入顺序（all_entries 给出的是旧→新）；文件以 UTF-8 的
 /// BOM 标记开头，Excel 直接双击打开中文不乱码。逐行换行结尾统一。
-pub fn history_csv(entries: &[Reminder]) -> String {
-    const HEADERS: [&str; 8] = [
-        "发生时间", "助手", "类型", "标题", "项目", "说明", "重复次数", "工作目录",
+/// 第 2 波：表头与行内的事件标签、占位助手名（通用/智能体）、占位项目名
+/// （本机/未命名项目）按传入语言现场翻译；真实项目目录名、真实对话标题与
+/// 外部原文（说明、工作目录路径）绝不机翻。
+pub fn history_csv(entries: &[Reminder], lang: agentbell_core::i18n::Lang) -> String {
+    use agentbell_core::i18n::{
+        t, translate_agent_name, translate_event_label, translate_project, translate_title, Key,
+    };
+    let headers = [
+        t(Key::CsvTime, lang),
+        t(Key::CsvAgent, lang),
+        t(Key::CsvType, lang),
+        t(Key::CsvTitle, lang),
+        t(Key::CsvProject, lang),
+        t(Key::CsvMessage, lang),
+        t(Key::CsvDuplicates, lang),
+        t(Key::CsvWorkingDir, lang),
     ];
     let mut out = String::from("\u{feff}");
     out.push_str(
-        &HEADERS
+        &headers
             .iter()
             .map(|h| csv_field(h))
             .collect::<Vec<_>>()
@@ -204,10 +217,12 @@ pub fn history_csv(entries: &[Reminder]) -> String {
     for entry in entries {
         let cells = [
             occurred_display(&entry.occurred_at),
-            entry.agent_name.clone(),
-            entry.event_label.clone(),
-            entry.title.clone(),
-            entry.project.clone(),
+            translate_agent_name(lang, &entry.agent_name),
+            translate_event_label(lang, &entry.event_label),
+            translate_title(lang, &entry.title),
+            translate_project(lang, &entry.project)
+                .unwrap_or(&entry.project)
+                .to_string(),
             entry.message.clone(),
             entry.duplicates.to_string(),
             entry.cwd.clone(),
@@ -333,6 +348,8 @@ mod tests {
             occurred_at: at.into(),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         }
     }
 
@@ -677,7 +694,7 @@ mod tests {
                 r
             },
         ];
-        let csv = history_csv(&entries);
+        let csv = history_csv(&entries, agentbell_core::i18n::Lang::ZhCn);
 
         // BOM 标记在文件最前，紧跟表头。
         assert!(csv.starts_with('\u{feff}'), "CSV 应以 UTF-8 BOM 开头");
@@ -700,9 +717,50 @@ mod tests {
         );
 
         // 空历史也能生成（只有 BOM + 表头），交给命令层决定要不要拦下。
-        let empty = history_csv(&[]);
+        let empty = history_csv(&[], agentbell_core::i18n::Lang::ZhCn);
         let lines: Vec<&str> = empty.trim_start_matches('\u{feff}').lines().collect();
         assert_eq!(lines.len(), 1);
+    }
+
+    /// CSV 导出三语（第 2 波）：表头三语逐列对应；行内的事件标签、占位
+    /// 助手名与占位项目名按语言现场翻译；真实目录名与外部原文原样保留。
+    #[test]
+    fn history_csv_has_three_language_variant() {
+        use agentbell_core::i18n::Lang;
+        let mut entry = reminder("e-i18n", "generic", "2026-11-28T10:00:00+08:00");
+        entry.agent_name = "通用".into();
+        entry.event_label = "待处理".into();
+        entry.title = "留底验收".into();
+        entry.project = "本机".into();
+        entry.cwd = r"E:\real\project-dir".into();
+        for lang in Lang::all() {
+            let csv = history_csv(&[entry.clone()], lang);
+            let lines: Vec<&str> = csv.trim_start_matches('\u{feff}').lines().collect();
+            let header = match lang {
+                Lang::ZhCn => "发生时间,助手,类型,标题,项目,说明,重复次数,工作目录",
+                Lang::ZhTw => "發生時間,助理,類型,標題,專案,說明,重複次數,工作資料夾",
+                Lang::En => "Occurred at,Agent,Type,Title,Project,Message,Duplicates,Working directory",
+            };
+            assert_eq!(lines[0], header, "{lang:?} 表头");
+            // 行内翻译：标签/占位名换新，真实目录名原样。
+            let row = lines[1];
+            match lang {
+                Lang::ZhCn => {
+                    assert!(row.contains(",通用,待处理,"), "{row}");
+                    assert!(row.contains(",本机,"), "{row}");
+                }
+                Lang::ZhTw => {
+                    assert!(row.contains(",一般,待處理,"), "{row}");
+                    assert!(row.contains(",本機,"), "{row}");
+                }
+                Lang::En => {
+                    assert!(row.contains(",Generic,Needs input,"), "{row}");
+                    assert!(row.contains(",This device,"), "{row}");
+                }
+            }
+            assert!(row.contains(r"E:\real\project-dir"), "真实目录名三语都原样保留：{row}");
+            assert!(row.contains(",留底验收,"), "真实标题三语都原样保留：{row}");
+        }
     }
 
     /// 发生时间的显示转换：RFC3339 转「年-月-日 时:分:秒」（与本地时区同一

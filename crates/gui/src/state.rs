@@ -1,4 +1,4 @@
-use agentbell_core::event::{agent_display_name, event_label, event_speech, level_for};
+use agentbell_core::event::{agent_display_name, event_label, level_for};
 use agentbell_core::{session, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -38,6 +38,16 @@ pub struct Reminder {
     pub duplicates: u32,
     /// 临时提醒：到期自动收起（用于工具执行失败这类过程性告警）。
     pub transient: bool,
+    /// 待确认的工具确认结构（第 2 波跨进程拆传）：工具名 / 关键参数 / 理由，
+    /// 展示端按当前语言现场重拼三语确认句式；旧留底没有这份字段，缺省为
+    /// None，保底显示原 message。入账与留底照常带上，历史导出回看仍可重拼。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_confirm: Option<agentbell_core::i18n::ToolConfirm>,
+    /// 展示层专用：防窥脱敏标记（true = 正文与项目名已隐藏，第 2 波三语
+    /// 协同用）。只在发给窗口的展示副本上设置，入账与留底的原始数据不带
+    /// （序列化时 None 整个省略），页面据此明确知道这一屏是脱敏形态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy_masked: Option<bool>,
 }
 
 /// 同一会话中，同一份最终回复视为同一次工作结束；该窗口内只提醒一次。
@@ -104,6 +114,24 @@ pub enum EventOrigin {
 pub enum CardKind {
     Card,
     Bar,
+}
+
+/// 卡片窗口此刻展示的视图形态（第 2 波语言切换重推用）：展示路径各自写入，
+/// 收起记 hidden。语言变化时宿主据此决定重推哪一种视图（单卡/横条重画
+/// 最后一条、列表整表重推、历史回看重推），不会把列表误画成单卡。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CardView {
+    /// 收起（默认）。
+    #[default]
+    Hidden,
+    /// 完整卡片。
+    Card,
+    /// 底边细横条。
+    Bar,
+    /// 旧版角落待处理列表。
+    List,
+    /// 历史回看视图。
+    History,
 }
 
 /// 确认与跳转动作的来源（三区工作台）：角落卡片侧走旧路——确认会收起右下角
@@ -204,6 +232,9 @@ pub struct AppState {
     pub card_size: Mutex<(f64, f64)>,
     /// 卡片窗口当前的展示形态（完整卡片 / 轻量提示条）：换位置时按形态重新安放。
     pub card_kind: Mutex<CardKind>,
+    /// 卡片窗口此刻展示的视图（第 2 波语言切换重推用）：单卡/横条/旧列表/
+    /// 历史回看/收起，展示路径各自写入（见 win.rs 的 CardView 写入点）。
+    pub card_view: Mutex<CardView>,
     /// 轻量条滑走定时的代数：每次展示（含连发更新计数）都重挂一次，
     /// 旧定时到点发现代数已变就自动作废，避免把刚重新展示过的细条提前收走。
     pub bar_epoch: Mutex<u64>,
@@ -277,6 +308,7 @@ impl AppState {
             settings: Mutex::new(crate::settings::load()),
             card_size: Mutex::new((380.0, 178.0)),
             card_kind: Mutex::new(CardKind::Card),
+            card_view: Mutex::new(CardView::Hidden),
             bar_epoch: Mutex::new(0),
             session_seq: Mutex::new(HashMap::new()),
             prompt_seen: Mutex::new(HashMap::new()),
@@ -1003,42 +1035,54 @@ impl AppState {
         });
     }
 
-    /// 组装语音文案（第 2 波 voice-speech-format）：按「播报内容」档拼装——
-    /// 极简＝「助手名 + 事件话术」；标准（默认，现状）＝「助手名 + 事件话术，
-    /// 对话《标题前 20 字》」；含项目名＝开头多念一句「在 项目名」，没有真实
-    /// 项目名的提醒（空串、「本机」、「未命名项目」占位）自动省略，念法与
-    /// 标准一致。待确认与出错在「语音念详细内容」开着时，末尾追加详情的
-    /// 前 30 字——人不在屏幕前时语音是唯一信息通道，只念「需要你确认」
-    /// 决定不了要不要起身。
+    /// 组装语音文案（第 2 波 voice-speech-format；复核第 3 条起按当前语言拼装）：
+    /// 按「播报内容」档组句——极简＝「助手名 + 事件话术」；标准（默认，现状）＝
+    /// 「助手名 + 事件话术，对话《标题前 20 字》」；含项目名＝开头多念一句
+    /// 「在 项目名」，没有真实项目名的提醒（空串、「本机」、「未命名项目」占位）
+    /// 自动省略，念法与标准一致。待确认与出错在「语音念详细内容」开着时，末尾
+    /// 追加详情的前 30 字——人不在屏幕前时语音是唯一信息通道，只念「需要你确认」
+    /// 决定不了要不要起身。整句按当前生效语言出（三语）：事件话术与占位助手名
+    /// （通用／智能体）现场翻译，对话标题与详情是外部原文原样念出。
     fn build_speech(&self, reminder: &Reminder) -> String {
-        let format = self.settings.lock().unwrap().voice_speech_format;
-        let status = event_speech(&reminder.event);
+        use agentbell_core::i18n::{event_speech_for, t, translate_agent_name, Key};
+        let (format, lang) = {
+            let s = self.settings.lock().unwrap();
+            (
+                s.voice_speech_format,
+                s.ui_language.resolve(crate::lang::system_lang()),
+            )
+        };
+        let status = event_speech_for(&reminder.event, lang);
+        let agent = translate_agent_name(lang, &reminder.agent_name);
         let title = util::truncate(&reminder.title, 20);
+        // 模板词条：{0}=助手名、{1}=事件话术、{2}=对话标题、{3}=项目名。
+        let fill = |key: Key| {
+            t(key, lang)
+                .replace("{0}", &agent)
+                .replace("{1}", status)
+                .replace("{2}", &title)
+        };
         let mut speech = match format {
-            VoiceSpeechFormat::Minimal => format!("{} {}", reminder.agent_name, status),
-            VoiceSpeechFormat::Standard => {
-                format!("{} {}，对话《{}》", reminder.agent_name, status, title)
-            }
+            VoiceSpeechFormat::Minimal => format!("{} {}", agent, status),
+            VoiceSpeechFormat::Standard => fill(Key::SpeechFmtStandard),
             VoiceSpeechFormat::WithProject => match speech_project_name(&reminder.project) {
-                Some(project) => format!(
-                    "{} 在 {} {}，对话《{}》",
-                    reminder.agent_name, project, status, title
-                ),
-                None => format!("{} {}，对话《{}》", reminder.agent_name, status, title),
+                Some(project) => fill(Key::SpeechFmtWithProject).replace("{3}", project),
+                None => fill(Key::SpeechFmtStandard),
             },
         };
         if reminder.event == "needs_input" || reminder.event == "error" {
             let details = self.settings.lock().unwrap().voice_details;
             if details && !reminder.message.is_empty() {
                 let prefix = if reminder.event == "needs_input" {
-                    "要确认的是"
+                    t(Key::SpeechDetailsConfirm, lang)
                 } else {
-                    "原因是"
+                    t(Key::SpeechDetailsReason, lang)
                 };
-                speech.push_str(&format!(
-                    "，{prefix}{}",
-                    speech_excerpt(&reminder.message, 30)
-                ));
+                let excerpt = speech_excerpt(&reminder.message, 30);
+                speech.push_str(&match lang {
+                    agentbell_core::i18n::Lang::En => format!(", {}: {}", prefix, excerpt),
+                    _ => format!("，{prefix}{}", excerpt),
+                });
             }
         }
         speech
@@ -1705,6 +1749,12 @@ impl AppState {
             occurred_at,
             duplicates: 1,
             transient: str_field(&payload, "transient") == Some("true"),
+            // 工具确认结构（第 2 波拆传）：载荷带了就解析带上（坏结构当没有，
+            // 保底显示原 message），旧事件不带即为 None。
+            tool_confirm: payload
+                .get("tool_confirm")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            privacy_masked: None,
         };
 
         let level = reminder.level;
@@ -2302,6 +2352,17 @@ impl AppState {
         self.pending.lock().unwrap().clone()
     }
 
+    /// 当前生效语言（第 2 波多语言）：按设置的界面语言档解析——固定档直接
+    /// 返回，「跟随系统」档用进程内缓存的系统显示语言（`crate::lang`），
+    /// 不重复探测。托盘、通知、报错、导出与窗口推送统一从这一处取语言。
+    pub fn effective_language(&self) -> agentbell_core::i18n::Lang {
+        self.settings
+            .lock()
+            .unwrap()
+            .ui_language
+            .resolve(crate::lang::system_lang())
+    }
+
     pub fn current_summary(&self) -> Value {
         self.current
             .lock()
@@ -2322,28 +2383,34 @@ impl AppState {
     }
 
     pub fn emit_test(&self) {
+        // 测试提醒全文（标题 / 说明 / 语音）按当前生效语言出（第 2 波三语）；
+        // 简中档与改动前逐字一致。
+        use agentbell_core::i18n::{t, Key};
+        let lang = self.effective_language();
         let reminder = Reminder {
             id: uuid::Uuid::new_v4().to_string(),
             agent: "agentbell".into(),
             agent_name: "AgentBell".into(),
             event: "notify".into(),
-            event_label: "提醒".into(),
+            event_label: t(Key::EventNotify, lang).to_string(),
             level: 1,
-            title: "测试提醒：链路正常".into(),
-            project: "本机".into(),
+            title: t(Key::TestTitle, lang).to_string(),
+            project: t(Key::PlaceholderLocal, lang).to_string(),
             session_id: "test".into(),
             session_short: "test".into(),
             cwd: String::new(),
             handoff: String::new(),
-            message: "如果你看到了这张卡片并听到了语音，说明提醒链路正常。".into(),
+            message: t(Key::TestMessage, lang).to_string(),
             occurred_at: util::now_iso(),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         };
         *self.current.lock().unwrap() = Some(reminder.clone());
         *self.last.lock().unwrap() = Some(reminder.clone());
         crate::win::show_reminder(self, &reminder);
-        self.play_alert("agentbell", 1, "AgentBell 测试提醒，链路正常".into());
+        self.play_alert("agentbell", 1, t(Key::TestSpeech, lang).to_string());
     }
 }
 
@@ -2824,6 +2891,8 @@ mod tests {
     #[test]
     fn explicit_test_reminder_still_enqueues_sound_and_speech() {
         let (st, audio_rx) = state();
+        // 语言档显式锁简中：断言与改动前逐字一致，不随测试机的系统语言漂移。
+        st.settings.lock().unwrap().ui_language = crate::settings::UiLanguage::ZhCn;
 
         st.emit_test();
 
@@ -2844,6 +2913,35 @@ mod tests {
             audio_rx.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
+    }
+
+    /// 测试提醒全文三语（第 2 波）：卡片标题/说明与语音按设置的语言档出；
+    /// 简中与改动前逐字一致，英文档出英文句子。
+    #[test]
+    fn test_reminder_speaks_in_current_language() {
+        use crate::settings::UiLanguage;
+        let (st, audio_rx) = state();
+        st.settings.lock().unwrap().ui_language = UiLanguage::En;
+        st.emit_test();
+        let current = st.current_summary();
+        assert_eq!(current["title"], json!("Test reminder: pipeline OK"));
+        // 第一条是提示音，第二条才是语音。
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { level: 1, file: None, volume: None }
+        ));
+        let AudioJob::Speak { text, .. } = audio_rx.try_recv().unwrap() else {
+            panic!("第二条应是语音");
+        };
+        assert_eq!(text, "AgentBell test reminder, pipeline working");
+        // 卡片说明也是英文（current_summary 不带 message，直接看 last）。
+        assert!(
+            st.last.lock().unwrap()
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("reminder pipeline is working"),
+        );
     }
 
     #[test]
@@ -2909,6 +3007,8 @@ mod tests {
     #[test]
     fn needs_input_speech_appends_details() {
         let (st, audio_rx) = state();
+        // 语言档显式锁简中：断言与改动前逐字一致，不随测试机的系统语言漂移。
+        st.settings.lock().unwrap().ui_language = crate::settings::UiLanguage::ZhCn;
         let message = "我想把 crates/core/src/event.rs 里的 level_for 改成枚举，再统一调整映射逻辑";
         st.handle_event(
             json!({
@@ -2934,6 +3034,7 @@ mod tests {
         let (st, audio_rx) = state();
         *st.settings.lock().unwrap() = Settings {
             notify_errors: true,
+            ui_language: crate::settings::UiLanguage::ZhCn,
             ..Settings::default()
         };
         st.handle_event(
@@ -2954,6 +3055,7 @@ mod tests {
     #[test]
     fn completed_speech_stays_short() {
         let (st, audio_rx) = state();
+        st.settings.lock().unwrap().ui_language = crate::settings::UiLanguage::ZhCn;
         st.handle_event(
             json!({
                 "kind": "event", "agent": "workbuddy", "event": "completed",
@@ -4039,6 +4141,8 @@ mod tests {
             occurred_at: util::now_iso(),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         }
     }
 
@@ -4059,6 +4163,8 @@ mod tests {
     #[test]
     fn speech_format_variants_shape_the_text() {
         let (st, _audio_rx) = state();
+        // 语言档显式锁简中：断言与改动前逐字一致，不随测试机的系统语言漂移。
+        st.settings.lock().unwrap().ui_language = crate::settings::UiLanguage::ZhCn;
         let reminder = reminder_for_speech("completed", "proj-a", "修复构建脚本");
 
         st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::Standard;
@@ -4083,11 +4189,54 @@ mod tests {
         );
     }
 
+    /// 语音话术三语（复核第 3 条）：英文档按英文模板拼句（事件话术换成英文
+    /// 念法、占位助手名翻译、标题是外部原文原样）；繁中档换繁中用词；标准
+    /// 档与含项目名档都走模板；详情追加的连接词也随语言换。
+    #[test]
+    fn speech_builds_in_current_language() {
+        use crate::settings::UiLanguage;
+        let (st, _audio_rx) = state();
+        // 英文 · 标准档：助手品牌名不翻、事件话术换英文。
+        st.settings.lock().unwrap().ui_language = UiLanguage::En;
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::Standard;
+        let reminder = reminder_for_speech("completed", "proj-a", "修复构建脚本");
+        assert_eq!(
+            st.build_speech(&reminder),
+            "WorkBuddy has finished in conversation \"修复构建脚本\"",
+            "英文标准档模板"
+        );
+        // 英文 · 含项目名档。
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::WithProject;
+        assert_eq!(
+            st.build_speech(&reminder),
+            "WorkBuddy has finished in proj-a, conversation \"修复构建脚本\"",
+            "英文含项目名档模板"
+        );
+        // 英文 · 占位助手名翻译 + 待确认详情。
+        let mut needs = reminder_for_speech("needs_input", "", "清单验收");
+        needs.agent_name = "通用".into();
+        needs.message = "请确认是否继续执行".into();
+        assert_eq!(
+            st.build_speech(&needs),
+            "Generic needs your input in conversation \"清单验收\", details: 请确认是否继续执行",
+            "英文档详情以 details: 连接"
+        );
+        // 繁中档：事件话术与占位助手名换繁中，标题原样。
+        st.settings.lock().unwrap().ui_language = UiLanguage::ZhTw;
+        st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::Standard;
+        assert_eq!(
+            st.build_speech(&needs),
+            "一般 需要你確認，對話《清单验收》，要確認的是请确认是否继续执行",
+            "繁中标准档模板与详情连接词"
+        );
+    }
+
     /// 含项目名档的占位省略：没有真实项目名的提醒自动退回标准念法，
     /// 不念「在本机」「在未命名项目」这类废话；正常项目名照常带上。
     #[test]
     fn speech_with_project_omits_placeholder_names() {
         let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ui_language = crate::settings::UiLanguage::ZhCn;
         st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::WithProject;
         for project in ["", "本机", "未命名项目"] {
             let reminder = reminder_for_speech("completed", project, "标题");
@@ -4381,6 +4530,8 @@ mod tests {
             occurred_at: util::now_iso(),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         }
     }
 
@@ -5400,6 +5551,8 @@ mod tests {
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         };
         {
             let path = st.history_file.lock().unwrap().clone();
@@ -6169,6 +6322,8 @@ mod tests {
             occurred_at: util::now_iso(),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         };
 
         // 静音中不补念。

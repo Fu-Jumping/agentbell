@@ -1,3 +1,4 @@
+use crate::i18n::ToolConfirm;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -29,6 +30,12 @@ pub struct Event {
     /// 临时提醒：自动收起（用于工具执行失败这类过程性告警），缺省为常驻。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transient: Option<bool>,
+    /// 待确认的工具确认结构（第 2 波跨进程拆传）：工具名 / 关键参数 / 理由
+    /// 以结构化可选字段随事件带来，message 仍保留简中默认文案，桌面端按
+    /// 当前语言现场重拼三语句式。旧事件与旧留底没有这份字段，反序列化取
+    /// None，展示保底显示原 message。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_confirm: Option<ToolConfirm>,
 }
 
 impl Event {
@@ -49,6 +56,7 @@ impl Event {
             occurred_at: crate::util::now_iso(),
             pid: None,
             transient: None,
+            tool_confirm: None,
         }
     }
 
@@ -156,5 +164,60 @@ mod tests {
         // 既有四类不受影响。
         assert_eq!(event_label("completed"), "已完成");
         assert_eq!(event_label("notify"), "提醒");
+    }
+
+    /// 事件标签的三语出口（第 2 波）：简中与静态 event_label 逐字一致，
+    /// 繁中/英文换成对应标签；认不出的类型按「提醒」兜底。
+    #[test]
+    fn event_label_has_three_language_variant() {
+        use crate::i18n::Lang;
+        for event in ["completed", "needs_input", "error", "usage", "notify"] {
+            assert_eq!(crate::i18n::event_label_for(event, Lang::ZhCn), event_label(event));
+        }
+        assert_eq!(crate::i18n::event_label_for("completed", Lang::En), "Completed");
+        assert_eq!(crate::i18n::event_label_for("needs_input", Lang::ZhTw), "待處理");
+        assert_eq!(crate::i18n::event_label_for("usage", Lang::ZhTw), "用量警報");
+        assert_eq!(crate::i18n::event_label_for("unknown-kind", Lang::En), "Notice");
+    }
+
+    /// 语音话术的三语出口（复核第 3 条）：简中与静态 event_speech 逐字一致，
+    /// 繁中/英文换成对应念法；认不出的类型按「发来一条提醒」兜底。
+    #[test]
+    fn event_speech_has_three_language_variant() {
+        use crate::i18n::Lang;
+        for event in ["completed", "needs_input", "error", "usage", "notify"] {
+            assert_eq!(crate::i18n::event_speech_for(event, Lang::ZhCn), event_speech(event));
+        }
+        assert_eq!(crate::i18n::event_speech_for("completed", Lang::En), "has finished");
+        assert_eq!(crate::i18n::event_speech_for("needs_input", Lang::En), "needs your input");
+        assert_eq!(crate::i18n::event_speech_for("error", Lang::ZhTw), "執行出錯");
+        assert_eq!(crate::i18n::event_speech_for("usage", Lang::ZhTw), "額度快用完了");
+        assert_eq!(crate::i18n::event_speech_for("unknown-kind", Lang::En), "sent a reminder");
+    }
+
+    /// 工具确认结构是可选字段：不带它的事件 JSON（旧版 CLI / 旧留底）照常
+    /// 反序列化，字段缺省为 None；带它时序列化省略空结构。
+    #[test]
+    fn tool_confirm_field_is_optional_and_compact() {
+        let ev = map_like_event_without_field();
+        assert!(ev.tool_confirm.is_none(), "旧版 JSON 不带该字段应为 None");
+
+        let mut with = Event::new("zcode", "needs_input", "hook");
+        with.tool_confirm = Some(crate::i18n::ToolConfirm {
+            tool: Some("Bash".into()),
+            ..Default::default()
+        });
+        let text = serde_json::to_string(&with).unwrap();
+        assert!(text.contains(r#""tool_confirm":{"tool":"Bash"}"#), "{text}");
+        assert!(!text.contains("params"), "空参数列表应被省略");
+    }
+
+    /// 手写一段没有 tool_confirm 字段的事件 JSON，验证旧数据兼容。
+    fn map_like_event_without_field() -> Event {
+        serde_json::from_str(
+            r#"{"v":1,"kind":"event","id":"x","source":"hook","agent":"zcode",
+                "event":"needs_input","occurred_at":"2026-01-01T00:00:00+08:00"}"#,
+        )
+        .unwrap()
     }
 }

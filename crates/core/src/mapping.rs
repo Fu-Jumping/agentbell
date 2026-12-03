@@ -167,6 +167,59 @@ fn tool_request_message(tool: Option<&str>, tool_input: Option<&Value>) -> Optio
     Some(message)
 }
 
+/// 工具确认的结构化拆传（第 2 波）：与 [`tool_request_message`] 同一套认领
+/// 口径（常见键名逐个认领、重复值只认一次、理由取 description），把工具名 /
+/// 关键参数 / 理由打包成可选字段随事件带给桌面端，供按当前语言现场重拼
+/// 三语句式。认不出任何内容时返回 None（老数据形态，保底显示原 message）。
+fn structured_tool_confirm(
+    tool: Option<&str>,
+    tool_input: Option<&Value>,
+) -> Option<crate::i18n::ToolConfirm> {
+    let mut confirm = crate::i18n::ToolConfirm {
+        tool: tool.filter(|t| !t.trim().is_empty()).map(str::to_string),
+        ..crate::i18n::ToolConfirm::default()
+    };
+    match tool_input {
+        Some(Value::String(text)) => {
+            let text = util::clean_text(text);
+            if !text.is_empty() {
+                confirm.params.push(util::truncate(&text, 80));
+            }
+        }
+        Some(Value::Object(map)) => {
+            // 与 tool_request_message 同一认领顺序：命令、文件路径、网址、检索式。
+            for key in [
+                "command",
+                "file_path",
+                "filePath",
+                "path",
+                "file",
+                "url",
+                "pattern",
+                "query",
+            ] {
+                if let Some(value) = map.get(key).and_then(|v| v.as_str()) {
+                    let value = util::clean_text(value);
+                    if !value.is_empty() && !confirm.params.contains(&value) {
+                        confirm.params.push(util::truncate(&value, 80));
+                    }
+                }
+            }
+            if let Some(text) = map.get("description").and_then(|v| v.as_str()) {
+                let text = util::clean_text(text);
+                if !text.is_empty() {
+                    confirm.reason = Some(text);
+                }
+            }
+        }
+        _ => {}
+    }
+    if confirm.is_empty() {
+        return None;
+    }
+    Some(confirm)
+}
+
 /// UserPromptSubmit → 标题线索。
 /// 宿主注入的 system-reminder / task-notification 块不是用户提问，剥离后没有正文则不落盘。
 pub fn map_prompt(payload: &Value) -> Option<PromptHint> {
@@ -292,8 +345,10 @@ pub fn map_event(
             // 没有文案时由工具名 + tool_input 组出「要做什么＋关键参数」，
             // 连工具名都没有才留空（与原行为一致）。
             let tool_input = payload.get("tool_input").or_else(|| payload.get("toolInput"));
-            let message = pick(payload, &["message", "reason", "display_reason"])
-                .map(util::clean_text)
+            let agent_wording = pick(payload, &["message", "reason", "display_reason"])
+                .map(util::clean_text);
+            let message = agent_wording
+                .clone()
                 .or_else(|| tool_request_message(tool, tool_input))
                 .or_else(|| tool.map(|t| format!("工具 {t} 请求确认")));
             let mut ev = Event::new(agent, "needs_input", "hook");
@@ -302,6 +357,16 @@ pub fn map_event(
             ev.cwd = cwd.or_else(|| cached.map(|h| h.cwd.clone()));
             ev.transcript_path = transcript;
             ev.message = message.map(|m| util::truncate(&m, 200));
+            // 工具确认结构化拆传（第 2 波）：说明是拼句或工具名兜底（没用助手
+            // 措辞）时，把工具名 / 关键参数 / 理由以可选字段一并带上，桌面端
+            // 按当前语言现场重拼三语句式；message 本身保持简中默认文案逐字
+            // 不变。助手自己给了措辞时不带结构——展示端保底显示原 message，
+            // 「助手措辞优先」的既有优先级两语言下都不变。
+            ev.tool_confirm = if agent_wording.is_some() {
+                None
+            } else {
+                structured_tool_confirm(tool, tool_input)
+            };
             ev.pid = Some(std::process::id());
             Some(ev)
         }
@@ -783,5 +848,71 @@ mod tests {
         let ev = map_event("zcode", "stop", &json!({}), None).unwrap();
         let text = serde_json::to_string(&ev).unwrap();
         assert!(!text.contains("transient"));
+    }
+
+    // ---------------- 工具确认结构化拆传（第 2 波三语） ----------------
+
+    /// 拼句说明时随事件带上结构：工具名、关键参数与理由逐项对应 message，
+    /// 桌面端据此按当前语言现场重拼。
+    #[test]
+    fn permission_composed_message_carries_structured_confirm() {
+        let ev = map_event(
+            "zcode",
+            "permission",
+            &json!({
+                "session_id": "s1",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test", "description": "跑测试"}
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认：cargo test（跑测试）"));
+        let confirm = ev.tool_confirm.expect("拼句说明应带结构化字段");
+        assert_eq!(confirm.tool.as_deref(), Some("Bash"));
+        assert_eq!(confirm.params, vec!["cargo test".to_string()]);
+        assert_eq!(confirm.reason.as_deref(), Some("跑测试"));
+        // 结构化字段重拼出的英文句式：原文（命令与理由）原样拼入不翻译。
+        assert_eq!(
+            crate::i18n::localize_message(crate::i18n::Lang::En, ev.message.as_deref().unwrap(), Some(&confirm)),
+            "Tool Bash needs your confirmation: cargo test (跑测试)"
+        );
+    }
+
+    /// 助手自己给了措辞时不带结构：展示端保底显示原 message，
+    /// 「助手措辞优先」的既有优先级不因多语言改变。
+    #[test]
+    fn permission_agent_wording_has_no_structured_confirm() {
+        let ev = map_event(
+            "zcode",
+            "permission",
+            &json!({
+                "session_id": "s1",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+                "message": "需要运行测试来验证修复"
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ev.message.as_deref(), Some("需要运行测试来验证修复"));
+        assert!(ev.tool_confirm.is_none(), "助手措辞场合不带结构化字段");
+    }
+
+    /// 连工具名都没有的兜底「工具 X 请求确认」不带结构（无内容可拆）；
+    /// 只有工具名时结构化字段也只带工具名。
+    #[test]
+    fn permission_bare_tool_name_carries_tool_only_struct() {
+        let ev = map_event(
+            "zcode",
+            "permission",
+            &json!({"session_id": "s1", "tool_name": "Bash"}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认"));
+        let confirm = ev.tool_confirm.expect("工具名兜底也应带结构化字段");
+        assert_eq!(confirm.tool.as_deref(), Some("Bash"));
+        assert!(confirm.params.is_empty() && confirm.reason.is_none());
     }
 }

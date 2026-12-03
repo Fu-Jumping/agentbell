@@ -42,6 +42,15 @@ impl QuotaTier {
             Self::Second => format!("不足 {tier2}%"),
         }
     }
+
+    /// 档位描述的三语版（第 2 波）：简中与 [`Self::threshold_label`] 逐字一致。
+    pub fn threshold_label_lang(self, tier1: u32, tier2: u32, lang: crate::i18n::Lang) -> String {
+        let tier = match self {
+            Self::First => tier1,
+            Self::Second => tier2,
+        };
+        crate::i18n::t(crate::i18n::Key::QuotaTierBelow, lang).replacen("{}", &format!("{tier}"), 1)
+    }
 }
 
 /// 一个配额窗口的最新快照（来自 Codex 会话文件里服务端返回的数字）。
@@ -152,14 +161,25 @@ pub fn reset_notify_due(state: &WindowAlertState, now_unix: i64) -> bool {
 /// 只少报不多报；低于最小档如实说「不足 30 分钟」；剩余时长已为零或负数
 /// （重置时刻已过去）返回「已过重置时刻」，调用方按窗口已重置处理。
 pub fn reset_countdown_label(window_minutes: u32, remaining_secs: i64) -> String {
+    reset_countdown_label_lang(window_minutes, remaining_secs, crate::i18n::Lang::ZhCn)
+}
+
+/// 重置倒计时档位的三语版（第 2 波）：档位判定与 [`reset_countdown_label`]
+/// 完全一致，只换文案；简中逐字一致。
+pub fn reset_countdown_label_lang(
+    window_minutes: u32,
+    remaining_secs: i64,
+    lang: crate::i18n::Lang,
+) -> String {
+    use crate::i18n::{t, Key};
     const WEEKLY_TIERS: [f64; 6] = [48.0, 24.0, 12.0, 6.0, 2.0, 0.5];
     const SHORT_TIERS: [f64; 2] = [2.0, 0.5];
     if remaining_secs <= 0 {
-        return "已过重置时刻".into();
+        return t(Key::CountdownPastReset, lang).to_string();
     }
     let hours = remaining_secs as f64 / 3600.0;
     if hours < 0.5 {
-        return "不足 30 分钟".into();
+        return t(Key::CountdownUnder30Min, lang).to_string();
     }
     let tiers: &[f64] = if window_minutes >= 7 * 24 * 60 {
         &WEEKLY_TIERS
@@ -169,13 +189,13 @@ pub fn reset_countdown_label(window_minutes: u32, remaining_secs: i64) -> String
     for tier in tiers {
         if hours >= *tier {
             return if *tier < 1.0 {
-                "约 30 分钟".into()
+                t(Key::CountdownAbout30Min, lang).to_string()
             } else {
-                format!("约 {} 小时", format_tier_hours(*tier))
+                crate::i18n::t1(Key::CountdownAboutHours, lang, &format_tier_hours(*tier))
             };
         }
     }
-    "不足 30 分钟".into()
+    t(Key::CountdownUnder30Min, lang).to_string()
 }
 
 /// 档位小时数的展示（去掉多余的小数点：2.0 → 2）。
@@ -190,13 +210,19 @@ fn format_tier_hours(tier: f64) -> String {
 /// 窗口的人类称呼：7 天窗叫「每周额度」，1 天窗叫「每日额度」，
 /// 其余按小时数称呼（Codex 的 5 小时主窗即「5 小时额度」）。
 pub fn window_display_name(window_minutes: u32) -> String {
+    window_display_name_lang(window_minutes, crate::i18n::Lang::ZhCn)
+}
+
+/// 窗口称呼的三语版（第 2 波）：简中与 [`window_display_name`] 逐字一致。
+pub fn window_display_name_lang(window_minutes: u32, lang: crate::i18n::Lang) -> String {
+    use crate::i18n::{t, Key};
     if window_minutes >= 7 * 24 * 60 {
-        "每周额度".into()
+        t(Key::QuotaWindowWeekly, lang).to_string()
     } else if window_minutes >= 24 * 60 {
-        "每日额度".into()
+        t(Key::QuotaWindowDaily, lang).to_string()
     } else {
         let hours = (window_minutes as f64 / 60.0).round() as i64;
-        format!("{hours} 小时额度")
+        crate::i18n::t1(Key::QuotaWindowHours, lang, &format!("{hours}"))
     }
 }
 
@@ -213,29 +239,82 @@ pub fn quota_alert_text(
     tier1: u32,
     tier2: u32,
 ) -> (String, String) {
-    let title = format!("{agent_display} {}", window_display_name(window.window_minutes));
-    let title = format!("{title}{}", tier.threshold_label(tier1, tier2));
-    let mut message = format!(
-        "{}剩余约 {}%",
-        window_display_name(window.window_minutes),
-        remaining
+    quota_alert_text_lang(
+        agent_display,
+        window,
+        tier,
+        remaining,
+        now_unix,
+        tier1,
+        tier2,
+        crate::i18n::Lang::ZhCn,
+    )
+}
+
+/// 用量告警文案的三语版（第 2 波）：简中与 [`quota_alert_text`] 逐字一致；
+/// 重置时刻括注（%m-%d %H:%M 的本地时间数字）三语共用同一格式。
+#[allow(clippy::too_many_arguments)]
+pub fn quota_alert_text_lang(
+    agent_display: &str,
+    window: &QuotaWindow,
+    tier: QuotaTier,
+    remaining: u32,
+    now_unix: i64,
+    tier1: u32,
+    tier2: u32,
+    lang: crate::i18n::Lang,
+) -> (String, String) {
+    use crate::i18n::{t, Key};
+    let display_name = window_display_name_lang(window.window_minutes, lang);
+    let title = format!(
+        "{agent_display} {display_name}{}",
+        tier.threshold_label_lang(tier1, tier2, lang)
+    );
+    // 词条「{窗口称呼}剩余约 {数字}%」：窗口称呼在前，与原简中句式一致。
+    let mut message = crate::i18n::t2(
+        Key::QuotaRemaining,
+        lang,
+        &display_name,
+        &format!("{remaining}"),
     );
     if window.resets_at > now_unix {
-        let countdown = reset_countdown_label(window.window_minutes, window.resets_at - now_unix);
-        message.push_str(&format!("，{countdown}后重置"));
+        let countdown =
+            reset_countdown_label_lang(window.window_minutes, window.resets_at - now_unix, lang);
+        match lang {
+            crate::i18n::Lang::En => {
+                let piece = format!(", {countdown} ");
+                message.push_str(&piece);
+            }
+            _ => {
+                let piece = format!("，{countdown}");
+                message.push_str(&piece);
+            }
+        }
+        message.push_str(t(Key::QuotaResetSuffix, lang));
         if let Some(t) = chrono::Local.timestamp_opt(window.resets_at, 0).single() {
-            message.push_str(&format!("（{}）", t.format("%m-%d %H:%M")));
+            message.push_str(&format!(
+                "{}{}{}",
+                match lang {
+                    crate::i18n::Lang::En => " (",
+                    _ => "（",
+                },
+                t.format("%m-%d %H:%M"),
+                match lang {
+                    crate::i18n::Lang::En => ")",
+                    _ => "）",
+                }
+            ));
         }
     } else {
-        message.push_str("（窗口已重置，等待新数据）");
+        message.push_str(t(Key::QuotaWindowResetNoData, lang));
     }
-    message.push_str(&format!(
-        "。数据取自 {agent_display} 写在本机的会话记录，仅供参考。"
-    ));
+    message.push_str(&t(Key::QuotaDataSource, lang).replacen("{}", agent_display, 1));
     (title, message)
 }
 
 /// 组装一条可直接交给后台入账的提醒事件数据（与 CLI/MCP 同一份载荷形态）。
+/// project 占位固定写简中「本机」：留底统一存简中原词，展示与导出时按当前
+/// 语言现场翻译（见 core::i18n::translate_project）。
 pub fn quota_event_payload(
     agent: &str,
     window: &QuotaWindow,
@@ -245,7 +324,32 @@ pub fn quota_event_payload(
     tier1: u32,
     tier2: u32,
 ) -> Value {
-    let (title, message) = quota_alert_text(
+    quota_event_payload_lang(
+        agent,
+        window,
+        tier,
+        remaining,
+        now_unix,
+        tier1,
+        tier2,
+        crate::i18n::Lang::ZhCn,
+    )
+}
+
+/// 配额告警事件数据的三语版（第 2 波）：title_hint 与 message 按语言出文案，
+/// project 占位与 session_id 形态三语一致（留底与展示同一套口径）。
+#[allow(clippy::too_many_arguments)]
+pub fn quota_event_payload_lang(
+    agent: &str,
+    window: &QuotaWindow,
+    tier: QuotaTier,
+    remaining: u32,
+    now_unix: i64,
+    tier1: u32,
+    tier2: u32,
+    lang: crate::i18n::Lang,
+) -> Value {
+    let (title, message) = quota_alert_text_lang(
         crate::event::agent_display_name(agent),
         window,
         tier,
@@ -253,6 +357,7 @@ pub fn quota_event_payload(
         now_unix,
         tier1,
         tier2,
+        lang,
     );
     serde_json::json!({
         "v": crate::event::PROTOCOL_VERSION,
@@ -274,14 +379,20 @@ pub fn quota_event_payload(
 /// 只通知一次「可以继续干活了」；窗口此时已轮换或即将轮换，不再拼倒计时。
 /// 窗口称呼本身已带「额度」二字（如「每周额度」），直接接「已重置」。
 pub fn quota_reset_text(agent_display: &str, window_minutes: u32) -> (String, String) {
-    let title = format!(
-        "{agent_display} {}已重置",
-        window_display_name(window_minutes)
-    );
-    let message = format!(
-        "{}已重置回满，可以继续使用了。数据取自 {agent_display} 写在本机的会话记录，仅供参考。",
-        window_display_name(window_minutes)
-    );
+    quota_reset_text_lang(agent_display, window_minutes, crate::i18n::Lang::ZhCn)
+}
+
+/// 「额度已重置」文案的三语版（第 2 波）：简中与 [`quota_reset_text`] 逐字一致。
+pub fn quota_reset_text_lang(
+    agent_display: &str,
+    window_minutes: u32,
+    lang: crate::i18n::Lang,
+) -> (String, String) {
+    use crate::i18n::Key;
+    let display = window_display_name_lang(window_minutes, lang);
+    let head = format!("{agent_display} {display}");
+    let title = crate::i18n::t1(Key::QuotaResetDoneTitle, lang, &head);
+    let message = crate::i18n::t2(Key::QuotaResetDoneMsg, lang, &head, agent_display);
     (title, message)
 }
 
@@ -289,7 +400,18 @@ pub fn quota_reset_text(agent_display: &str, window_minutes: u32) -> (String, St
 /// 事件类型与用量告警同为 usage（普通级别通报），会话标识带 reset 前缀与
 /// 窗口短名，多个窗口同轮触发时互不合并。
 pub fn quota_reset_event_payload(agent: &str, window_minutes: u32, label: &str) -> Value {
-    let (title, message) = quota_reset_text(crate::event::agent_display_name(agent), window_minutes);
+    quota_reset_event_payload_lang(agent, window_minutes, label, crate::i18n::Lang::ZhCn)
+}
+
+/// 恢复提醒事件数据的三语版（第 2 波）。
+pub fn quota_reset_event_payload_lang(
+    agent: &str,
+    window_minutes: u32,
+    label: &str,
+    lang: crate::i18n::Lang,
+) -> Value {
+    let (title, message) =
+        quota_reset_text_lang(crate::event::agent_display_name(agent), window_minutes, lang);
     serde_json::json!({
         "v": crate::event::PROTOCOL_VERSION,
         "kind": "event",
@@ -829,6 +951,116 @@ mod tests {
         assert_eq!(window_display_name(10080), "每周额度");
         assert_eq!(window_display_name(1440), "每日额度");
         assert_eq!(window_display_name(300), "5 小时额度");
+    }
+
+    // ---------------- 配额文案三语（第 2 波） ----------------
+
+    /// 简中档三语函数与旧函数逐字一致（现状行为即简中），
+    /// 繁中/英文各出自然句式；重置时刻括注共用同一数字格式。
+    #[test]
+    fn quota_alert_text_has_three_language_variant() {
+        use crate::i18n::Lang;
+        let window = QuotaWindow {
+            label: "7d",
+            window_minutes: 10080,
+            used_percent: 93.0,
+            resets_at: NOW + 48 * 3600,
+        };
+        for lang in Lang::all() {
+            let (title, message) =
+                quota_alert_text_lang("Codex", &window, QuotaTier::First, 7, NOW, 20, 10, lang);
+            let (zh_title, zh_message) =
+                quota_alert_text("Codex", &window, QuotaTier::First, 7, NOW, 20, 10);
+            match lang {
+                Lang::ZhCn => {
+                    assert_eq!(title, zh_title);
+                    assert_eq!(message, zh_message);
+                }
+                Lang::ZhTw => {
+                    assert!(title.contains("每週額度不足 20%"), "{title}");
+                    assert!(message.contains("剩餘約 7%"), "{message}");
+                    assert!(message.contains("約 48 小時後重置"), "{message}");
+                    assert!(message.contains("資料取自 Codex"), "{message}");
+                    assert!(!message.contains('简'), "繁中不得混入简体字形");
+                }
+                Lang::En => {
+                    assert!(title.contains("Weekly quota below 20%"), "{title}");
+                    assert!(message.contains("about 7% left"), "{message}");
+                    assert!(message.contains("until reset"), "{message}");
+                    assert!(message.contains("Codex session logs"), "{message}");
+                }
+            }
+            // 三语重置时刻括注共用同一数字格式（本地时间 %m-%d %H:%M）：
+            // 取各语言句尾括注里的数字串（含连字符与冒号）比对。
+            let digits = |s: &str| {
+                s.rsplit(['（', '('])
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| c.is_ascii_digit() || *c == '-')
+                    .collect::<String>()
+            };
+            let (_, zh_message) = quota_alert_text("Codex", &window, QuotaTier::First, 7, NOW, 20, 10);
+            let (_, other) =
+                quota_alert_text_lang("Codex", &window, QuotaTier::First, 7, NOW, 20, 10, lang);
+            assert_eq!(
+                digits(&zh_message),
+                digits(&other),
+                "重置时刻的数字部分三语应一致"
+            );
+        }
+    }
+
+    /// 额度已重置文案与恢复事件载荷三语：简中逐字一致，繁中英文完整成句；
+    /// project 占位三语都写简中「本机」（留底统一存简中原词，展示现场翻译）。
+    #[test]
+    fn quota_reset_text_has_three_language_variant() {
+        use crate::i18n::Lang;
+        for lang in Lang::all() {
+            let (title, message) = quota_reset_text_lang("Codex", 10080, lang);
+            match lang {
+                Lang::ZhCn => {
+                    assert_eq!(title, "Codex 每周额度已重置");
+                    assert_eq!(
+                        message,
+                        "Codex 每周额度已重置回满，可以继续使用了。数据取自 Codex 写在本机的会话记录，仅供参考。"
+                    );
+                }
+                Lang::ZhTw => {
+                    assert_eq!(title, "Codex 每週額度已重置");
+                    assert!(message.contains("已重置回滿，可以繼續使用了"), "{message}");
+                }
+                Lang::En => {
+                    assert_eq!(title, "Codex Weekly quota has been reset");
+                    assert!(message.contains("has been refilled"), "{message}");
+                }
+            }
+            let payload = quota_reset_event_payload_lang("codex", 10080, "7d", lang);
+            assert_eq!(payload["project"], "本机");
+            assert_eq!(payload["session_id"], "adhoc-quota-reset-codex-7d");
+        }
+    }
+
+    /// 窗口称呼与倒计时档位三语：档位判定与简中版完全一致，只换文案。
+    #[test]
+    fn window_name_and_countdown_have_three_language_variant() {
+        use crate::i18n::Lang;
+        assert_eq!(window_display_name_lang(10080, Lang::ZhTw), "每週額度");
+        assert_eq!(window_display_name_lang(1440, Lang::En), "Daily quota");
+        assert_eq!(window_display_name_lang(300, Lang::En), "5-hour quota");
+        assert_eq!(window_display_name_lang(300, Lang::ZhTw), "5 小時額度");
+        assert_eq!(reset_countdown_label_lang(10080, 48 * 3600, Lang::ZhTw), "約 48 小時");
+        assert_eq!(reset_countdown_label_lang(10080, 90 * 60, Lang::En), "about 30 minutes");
+        assert_eq!(reset_countdown_label_lang(10080, -1, Lang::En), "past reset time");
+        // 简中档与旧函数逐字一致。
+        for mins in [300, 1440, 10080] {
+            for remaining in [48 * 3600, 90 * 60, -1] {
+                assert_eq!(
+                    reset_countdown_label_lang(mins, remaining, Lang::ZhCn),
+                    reset_countdown_label(mins, remaining)
+                );
+            }
+        }
     }
 
     // ---------------- 告警文案与事件载荷 ----------------

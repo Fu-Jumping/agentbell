@@ -47,6 +47,14 @@ pub fn list_chinese_voices() -> Vec<VoiceInfo> {
     imp::list_chinese_voices()
 }
 
+/// 本机已装的「程序支持的三语」朗读人声（中文简繁 + 英文，第 2 波）：
+/// 导入设置的嗓音校验用这份名单——只认中文人声会让带英文人声、语言档切到
+/// 英文的机器把导入文件里合法的嗓音误判成「本机没有」而清掉。失败返回空
+/// 列表（此时导入校验不动原值，交给播放端按现有路数退回）。
+pub fn list_supported_voices() -> Vec<VoiceInfo> {
+    imp::list_supported_voices()
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{AudioJob, VoiceInfo};
@@ -231,7 +239,7 @@ mod imp {
         let spawned = std::thread::Builder::new()
             .name("agentbell-list-voices".into())
             .spawn(move || {
-                let _ = tx.send(enumerate_chinese_voices());
+                let _ = tx.send(enumerate_voices(is_chinese_language));
             })
             .is_ok();
         if !spawned {
@@ -240,8 +248,24 @@ mod imp {
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
     }
 
-    /// 枚举本机全部朗读人声，筛出中文的（语言主标识为 04）。
-    fn enumerate_chinese_voices() -> Vec<VoiceInfo> {
+    /// 本机已装的「三语可用人声」（简中/繁中/英文，第 2 波）：导入设置的
+    /// 嗓音校验用这份名单；同样单开线程带 2 秒超时。
+    pub fn list_supported_voices() -> Vec<VoiceInfo> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("agentbell-list-voices".into())
+            .spawn(move || {
+                let _ = tx.send(enumerate_voices(is_supported_language));
+            })
+            .is_ok();
+        if !spawned {
+            return Vec::new();
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
+    }
+
+    /// 枚举本机全部朗读人声，按传入判定筛留（中文档 / 三语档共用一套枚举）。
+    fn enumerate_voices(keep: fn(&str) -> bool) -> Vec<VoiceInfo> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
@@ -276,7 +300,7 @@ mod imp {
                     .as_ref()
                     .and_then(|k| unsafe { read_string(k, w!("Language")) })
                     .unwrap_or_default();
-                if !is_chinese_language(&language) {
+                if !keep(&language) {
                     continue;
                 }
 
@@ -309,6 +333,21 @@ mod imp {
             return lang & 0xff == 0x04;
         }
         value.to_ascii_lowercase().contains("zh")
+    }
+
+    /// 语言属性判「程序支持的三语」（第 2 波）：中文（简繁都算）或英文
+    /// （0x09 主语言或带 en 字样）。导入设置的嗓音校验按这份口径——
+    /// 简中/繁中/英文人声都能过校验，其余语言仍按本机没有处理。
+    fn is_supported_language(value: &str) -> bool {
+        if is_chinese_language(value) {
+            return true;
+        }
+        let first = value.split([';', ',']).next().unwrap_or("").trim();
+        if let Ok(lang) = u32::from_str_radix(first, 16) {
+            return lang & 0xff == 0x09; // 英语主语言 0x09（409 / 809 / C09 …）
+        }
+        let lower = value.to_ascii_lowercase();
+        lower.contains("en")
     }
 
     fn beep_type(level: u8) -> MESSAGEBOX_STYLE {

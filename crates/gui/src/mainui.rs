@@ -15,6 +15,8 @@ use std::sync::Arc;
 /// 主界面列表里一条提醒的统一字段（待处理与历史两个页签同形）：编号、助手
 /// 标识与显示名、事件类型与轻重级别、标题与正文、项目名与目录、会话标识、
 /// 发生时间、重复次数，以及能否跳回对话（落点非空即可跳）。
+/// 传入的展示副本已按当前语言现场翻译（见 [`crate::win::localized_display`]）：
+/// 事件标签、占位助手名与占位项目名换新，真实目录名、品牌名与外部原文原样。
 fn row(reminder: &Reminder) -> Value {
     json!({
         "id": reminder.id,
@@ -34,15 +36,29 @@ fn row(reminder: &Reminder) -> Value {
     })
 }
 
+/// 列表行的展示副本：按当前生效语言现场翻译（第 2 波三语），与角落卡片
+/// 历史回看、CSV 导出同一套出口翻译；确认与跳回按 id 定位原始数据，不受
+/// 展示翻译影响。
+fn localized_row(state: &AppState, reminder: &Reminder) -> Value {
+    row(&crate::win::localized_display(
+        reminder,
+        state.effective_language(),
+    ))
+}
+
 // ---------------- 列表 · 待处理 ----------------
 
-/// main_pending 的实质逻辑：返回整份原始清单与当前的防窥档。防窥开着时页面
-/// 把项目名与正文替换成占位（列表顶部的「临时显示」开关归页面管，本次运行
-/// 内有效），原始数据不动，确认与跳回照常按编号定位。
+/// main_pending 的实质逻辑：返回整份展示清单（按当前语言现场翻译）与当前的
+/// 防窥档。防窥开着时页面把项目名与正文替换成占位（列表顶部的「临时显示」
+/// 开关归页面管，本次运行内有效），原始数据不动，确认与跳回照常按编号定位。
 pub fn main_pending_inner(state: &AppState) -> Value {
     let privacy = state.settings.lock().unwrap().privacy_hide_details;
     json!({
-        "items": state.pending_items().iter().map(row).collect::<Vec<_>>(),
+        "items": state
+            .pending_items()
+            .iter()
+            .map(|r| localized_row(state, r))
+            .collect::<Vec<_>>(),
         "privacy": privacy,
     })
 }
@@ -156,7 +172,12 @@ pub async fn main_history_inner(
         limit,
     );
     json!({
-        "items": items.iter().map(row).collect::<Vec<_>>(),
+        // 历史行同样按当前语言现场翻译（第 2 波三语），与角落历史回看、
+        // CSV 导出同一套出口翻译。
+        "items": items
+            .iter()
+            .map(|r| localized_row(state, r))
+            .collect::<Vec<_>>(),
         "total": total,
         "offset": offset,
         "limit": limit,
@@ -351,15 +372,16 @@ pub async fn main_agents_projects(
 
 /// 额度快照不可用时的空态（纯逻辑，测试覆盖）：supported 看本机有没有 Codex
 /// 会话目录，available 恒为否，note 按情况给一句大白话说明——界面据此显示
-/// 空态而不是报错。
-pub fn quota_unavailable(supported: bool) -> Value {
+/// 空态而不是报错。第 2 波：说明按当前语言出（三语）。
+pub fn quota_unavailable(supported: bool, lang: agentbell_core::i18n::Lang) -> Value {
+    use agentbell_core::i18n::{t, Key};
     json!({
         "supported": supported,
         "available": false,
         "note": if supported {
-            "最近的 Codex 会话文件里还没有可用的额度快照（可能久未使用或用 API Key 登录）"
+            t(Key::QuotaNoSnapshot, lang)
         } else {
-            "本机没有安装 Codex，没有额度数据可看"
+            t(Key::QuotaNoCodex, lang)
         },
         "windows": [],
     })
@@ -429,8 +451,9 @@ pub async fn main_quota_inner(state: &AppState) -> Value {
     };
     let Some(snapshot) = snapshot else {
         let supported = agentbell_core::usage::codex_sessions_dir().is_some();
-        return quota_unavailable(supported);
+        return quota_unavailable(supported, state.effective_language());
     };
+    let lang = state.effective_language();
     let states = state.quota_alerts.lock().unwrap().clone();
     let now = chrono::Utc::now().timestamp();
     let windows: Vec<Value> = snapshot
@@ -458,7 +481,8 @@ pub async fn main_quota_inner(state: &AppState) -> Value {
                 .unwrap_or_default();
             quota_window_row(
                 w.label,
-                &agentbell_core::usage::window_display_name(w.window_minutes),
+                // 窗口称呼按当前语言出（第 2 波三语）。
+                &agentbell_core::usage::window_display_name_lang(w.window_minutes, lang),
                 used,
                 remaining,
                 w.resets_at,
@@ -514,19 +538,21 @@ pub fn main_ack_all(state: tauri::State<'_, Arc<AppState>>) -> Value {
 
 /// main_open_session 的实质逻辑：按 id 找到这条提醒（正在展示的或待处理清单
 /// 里的）走既有落点链；跳成功提醒随之撤销（主界面来源，不碰角落卡片）。
-/// 返回成功或失败原因，页面直接展示给用户。
+/// 返回成功或失败原因（按当前语言，第 2 波三语），页面直接展示给用户。
 pub fn main_open_session_inner(state: &AppState, id: &str) -> Value {
+    use agentbell_core::i18n::{t, Key};
+    let lang = state.effective_language();
     // 空编号不是「没指定」：角落侧入口的「没指定编号」语义是去碰正在展示的
     // 卡片，主界面的跳回必须点名到条——空编号直接如实报错，绝不回退去碰
     // 右下角角落卡片正挂着的那条。
     if id.trim().is_empty() {
-        return json!({ "ok": false, "error": "没有指定要跳回的提醒编号" });
+        return json!({ "ok": false, "error": t(Key::JumpNoId, lang) });
     }
     let ok = crate::win::open_session_inner(state, Some(id.to_string()), UiSource::Main);
     if ok {
         json!({ "ok": true })
     } else {
-        json!({ "ok": false, "error": "没找到这条提醒，或它的落点打不开" })
+        json!({ "ok": false, "error": t(Key::JumpNotFound, lang) })
     }
 }
 
@@ -537,13 +563,15 @@ pub fn main_open_session(state: tauri::State<'_, Arc<AppState>>, id: String) -> 
 }
 
 /// main_open_history_entry 的实质逻辑：按 id 从历史留底里找回那条记录走既有
-/// 落点链。历史条目不在待处理清单里，没有撤销动作；返回成功或失败原因。
+/// 落点链。历史条目不在待处理清单里，没有撤销动作；返回成功或失败原因
+/// （按当前语言，第 2 波三语）。
 pub fn main_open_history_entry_inner(state: &AppState, id: &str) -> Value {
+    use agentbell_core::i18n::{t, Key};
     let ok = crate::win::open_history_entry_inner(state, id, UiSource::Main);
     if ok {
         json!({ "ok": true })
     } else {
-        json!({ "ok": false, "error": "历史里没找到这条记录，或它的落点打不开" })
+        json!({ "ok": false, "error": t(Key::JumpHistoryNotFound, state.effective_language()) })
     }
 }
 
@@ -630,6 +658,8 @@ mod tests {
             occurred_at: "2026-11-28T10:00:00+08:00".into(),
             duplicates: 1,
             transient: false,
+            tool_confirm: None,
+            privacy_masked: None,
         }
     }
 
@@ -691,6 +721,69 @@ mod tests {
         let out = main_pending_inner(&st);
         assert_eq!(out["privacy"], true, "防窥开着时把档位带给页面");
         assert_eq!(out["items"][0]["message"], "正文不脱敏", "原始数据不脱敏");
+    }
+
+    /// 主界面列表行三语（复核第 2 条）：待处理与历史页签的展示字段
+    /// （助手名/事件标签/标题/项目名）按当前语言现场翻译，简中档逐字不变；
+    /// 真实目录名与外部原文原样保留；跳转仍按 id 定位原始数据。
+    #[tokio::test]
+    async fn main_list_rows_translate_by_language() {
+        use crate::settings::UiLanguage;
+        let st = state();
+        // 打开出错提醒开关（默认关）：让 error 事件照常入清单与留底，
+        // 才能覆盖「异常 / 異常 / Error」标签的翻译。
+        st.settings.lock().unwrap().notify_errors = true;
+        // 造两条占位词齐全的留底（generic 助手 + 无目录 → 「通用」占位助手名、
+        // 「未命名项目」占位项目名）；needs_input 与 error 都入待处理清单。
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "generic", "event": "needs_input",
+                "session_id": "s-i18n-list", "cwd": "",
+                "title_hint": "占位清单验收",
+                "message": "外部原文说明"
+            }),
+            EventOrigin::Live,
+        );
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "error",
+                "session_id": "s-i18n-err", "cwd": "",
+                "title_hint": "占位出错验收"
+            }),
+            EventOrigin::Live,
+        );
+        for (lang, agent_word, needs_input_label, error_label, project_word) in [
+            (UiLanguage::ZhCn, "通用", "待处理", "异常", "未命名项目"),
+            (UiLanguage::ZhTw, "一般", "待處理", "異常", "未命名專案"),
+            (
+                UiLanguage::En,
+                "Generic",
+                "Needs input",
+                "Error",
+                "Unnamed project",
+            ),
+        ] {
+            st.settings.lock().unwrap().ui_language = lang;
+            // 待处理页签。
+            let out = main_pending_inner(&st);
+            let items = out["items"].as_array().unwrap();
+            assert_eq!(items.len(), 2, "{lang:?}");
+            assert_eq!(items[0]["agent_name"], agent_word, "{lang:?}");
+            assert_eq!(items[0]["event_label"], needs_input_label, "{lang:?}");
+            assert_eq!(items[0]["project"], project_word, "{lang:?}");
+            assert_eq!(items[0]["message"], "外部原文说明", "{lang:?} 外部原文不翻译");
+            assert_eq!(items[1]["event_label"], error_label, "{lang:?}");
+            // 历史页签：同一套出口翻译，最新的在前（error 条最新）。
+            let history = main_history_inner(&st, None, None, None, None, Some(0), Some(50)).await;
+            let rows = history["items"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "{lang:?} 历史页签");
+            assert_eq!(rows[0]["event_label"], error_label, "{lang:?} 历史页签");
+            assert_eq!(rows[0]["agent_name"], "WorkBuddy", "{lang:?} 品牌名不翻译");
+            assert_eq!(rows[1]["agent_name"], agent_word, "{lang:?} 历史页签");
+            assert_eq!(rows[1]["project"], project_word, "{lang:?} 历史页签");
+            // 跳转定位字段不受翻译影响（编号与会话标识原样）。
+            assert_eq!(rows[0]["session_id"], "s-i18n-err", "{lang:?} 历史页签会话标识原样");
+        }
     }
 
     // ---------------- 历史筛选与分页 ----------------
@@ -1179,20 +1272,31 @@ mod tests {
 
     // ---------------- Codex 用量快照的空态与窗口行 ----------------
 
-    /// 没装 Codex / 没有可用快照两种情况都给一句说明，windows 恒为空。
+    /// 没装 Codex / 没有可用快照两种情况都给一句说明（按当前语言三语，
+    /// 第 2 波），windows 恒为空。
     #[test]
     fn quota_unavailable_states_carry_honest_notes() {
-        let missing = quota_unavailable(false);
+        use agentbell_core::i18n::Lang;
+        let missing = quota_unavailable(false, Lang::ZhCn);
         assert_eq!(missing["supported"], false);
         assert_eq!(missing["available"], false);
         assert!(missing["note"].as_str().unwrap().contains("Codex"));
         assert!(missing["windows"].as_array().unwrap().is_empty());
 
-        let no_snapshot = quota_unavailable(true);
+        let no_snapshot = quota_unavailable(true, Lang::ZhCn);
         assert_eq!(no_snapshot["supported"], true);
         assert_eq!(no_snapshot["available"], false);
         assert!(!no_snapshot["note"].as_str().unwrap().is_empty());
         assert!(no_snapshot["windows"].as_array().unwrap().is_empty());
+
+        // 三语说明各成句且不含其它语言版本（繁中不得混入简体字形）。
+        let zh_tw_note = quota_unavailable(false, Lang::ZhTw);
+        let zh_tw = zh_tw_note["note"].as_str().unwrap();
+        assert!(zh_tw.contains("本機"), "{zh_tw}");
+        assert!(!zh_tw.contains('没'), "{zh_tw}");
+        let en_note = quota_unavailable(true, Lang::En);
+        let en = en_note["note"].as_str().unwrap();
+        assert!(en.contains("snapshot"), "{en}");
     }
 
     /// 窗口行：窗口名、显示名、已用与剩余百分比、重置时刻（原始秒数与本地

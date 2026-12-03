@@ -3,6 +3,7 @@
 mod audio;
 mod history;
 mod indicators;
+mod lang;
 mod mainui;
 mod pipe;
 mod quota;
@@ -115,7 +116,7 @@ fn main() {
             // 全屏聚焦遮罩窗口（4.7）：同样随启动创建并隐藏待命，重要提醒
             // 超时升级时盖满主屏工作区。创建失败只记流水账，不阻断启动——
             // 遮罩是可选的最后一级干预，少它不该影响提醒主链路。
-            if let Err(err) = win::create_mask_window(app.handle()) {
+            if let Err(err) = win::create_mask_window(app.handle(), &state) {
                 pipe::log(&format!("create mask window failed: {err}"));
             }
             // 提醒界面主题（形态细节 3）：启动即把当前档推给卡片/细横条、遮罩与

@@ -85,6 +85,8 @@ pub fn poll_quota_from(
     let Some(snapshot) = usage::scan_codex_quota(sessions_dir) else {
         return Vec::new();
     };
+    // 告警与恢复提醒文案按当前生效语言出（第 2 波三语）。
+    let lang = state.effective_language();
     let mut fired = Vec::new();
     {
         let mut states = state.quota_alerts.lock().unwrap();
@@ -101,10 +103,11 @@ pub fn poll_quota_from(
             // 快照不更新，恢复时机按落盘的 last_resets_at 与当前时刻比。
             if reset_notify && usage::reset_notify_due(entry, now_unix) {
                 entry.notified_reset = true;
-                fired.push(usage::quota_reset_event_payload(
+                fired.push(usage::quota_reset_event_payload_lang(
                     snapshot.agent,
                     window.window_minutes,
                     window.label,
+                    lang,
                 ));
             }
             let remaining = usage::remaining_percent(window, now_unix);
@@ -117,7 +120,7 @@ pub fn poll_quota_from(
             ) else {
                 continue;
             };
-            fired.push(usage::quota_event_payload(
+            fired.push(usage::quota_event_payload_lang(
                 snapshot.agent,
                 window,
                 tier,
@@ -125,6 +128,7 @@ pub fn poll_quota_from(
                 now_unix,
                 tier1,
                 tier2,
+                lang,
             ));
         }
     }
@@ -155,11 +159,13 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     /// 造一个测试用后台状态：设置指到临时目录，历史留底不混进真实文件。
+    /// 语言档显式锁简中：断言里的文案与系统语言无关，任何机器跑都一致。
     fn fixture(dir: &Path) -> Arc<AppState> {
         let (audio_tx, _audio_rx) = std::sync::mpsc::channel();
         let state = AppState::new(audio_tx);
         let mut settings = Settings::default();
         settings.usage_alert = true;
+        settings.ui_language = crate::settings::UiLanguage::ZhCn;
         *state.settings.lock().unwrap() = settings;
         *state.history_file.lock().unwrap() = dir.join("reminders.jsonl");
         {

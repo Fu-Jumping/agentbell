@@ -3,6 +3,7 @@
 //! 复制而不是直接引用原路径，用户挪走或删掉源文件后提醒不会突然变成哑巴；
 //! 副本保持原来的文件名，设置页直接显示，用户能认出自己选的是哪一个。
 
+use agentbell_core::i18n::{t, t1, Key, Lang};
 use std::path::{Path, PathBuf};
 
 /// 播放链路只保证这两种最稳：WAV 走 PlaySound，MP3 走 MCI。
@@ -21,27 +22,27 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// 只做检查、不搬文件：扩展名与大小在这里挡掉，错误信息直接给用户看。
-pub fn validate(path: &Path) -> Result<(), String> {
+/// 只做检查、不搬文件：扩展名与大小在这里挡掉，错误信息直接给用户看
+/// （报错按当前语言出，第 2 波三语；简中与改动前逐字一致）。
+pub fn validate(path: &Path, lang: Lang) -> Result<(), String> {
     if !ALLOWED.contains(&extension(path).as_str()) {
-        return Err("只支持 WAV 或 MP3 音频".into());
+        return Err(t(Key::SndOnlyWavMp3, lang).to_string());
     }
-    let meta = std::fs::metadata(path).map_err(|_| "读不到这个文件".to_string())?;
+    let meta = std::fs::metadata(path)
+        .map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
     if !meta.is_file() {
-        return Err("这不是一个文件".into());
+        return Err(t(Key::SndNotFile, lang).to_string());
     }
     if meta.len() == 0 {
-        return Err("这个文件是空的".into());
+        return Err(t(Key::SndEmptyFile, lang).to_string());
     }
     if meta.len() > MAX_BYTES {
-        return Err(format!(
-            "文件超过 10 MB（{:.1} MB），换一段短一点的音效吧",
-            meta.len() as f64 / 1_048_576.0
-        ));
+        let mb = format!("{:.1}", meta.len() as f64 / 1_048_576.0);
+        return Err(t1(Key::SndTooLarge, lang, &mb));
     }
     // WAV 头一眼就能验：扩展名对、内容却是别的东西（改后缀、下载不全）时直接挡掉。
     if extension(path) == "wav" && !looks_like_wav(path) {
-        return Err("这个 WAV 文件内容不完整或已损坏".into());
+        return Err(t(Key::SndWavBroken, lang).to_string());
     }
     Ok(())
 }
@@ -55,19 +56,23 @@ fn looks_like_wav(path: &Path) -> bool {
     }
 }
 
-pub fn store(src: &Path) -> Result<PathBuf, String> {
-    store_into(src, &sounds_dir())
+pub fn store(src: &Path, lang: Lang) -> Result<PathBuf, String> {
+    store_into(src, &sounds_dir(), lang)
 }
 
 /// 复制到 `dir`，并清掉该目录里旧的提示音，换几次也不会堆一堆文件。
-fn store_into(src: &Path, dir: &Path) -> Result<PathBuf, String> {
-    validate(src)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
-    let name = src.file_name().ok_or_else(|| "文件名不可用".to_string())?;
+fn store_into(src: &Path, dir: &Path, lang: Lang) -> Result<PathBuf, String> {
+    validate(src, lang)?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| t1(Key::SndMkdirFailed, lang, &e.to_string()))?;
+    let name = src
+        .file_name()
+        .ok_or_else(|| t(Key::SndBadName, lang).to_string())?;
     let target = dir.join(name);
     // 重复选同一个（副本已在目标位置）时不必复制，否则会把自己截断成空文件。
     if !same_file(src, &target) {
-        std::fs::copy(src, &target).map_err(|e| format!("复制音频失败：{e}"))?;
+        std::fs::copy(src, &target)
+            .map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
     }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -87,25 +92,27 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// 弹出系统文件选择框；用户取消返回 Ok(None)。
+/// 弹出系统文件选择框（标题、筛选器与报错按当前语言，第 2 波三语）；
+/// 用户取消返回 Ok(None)。
 #[cfg(windows)]
-pub fn pick() -> Result<Option<PathBuf>, String> {
+pub fn pick(lang: Lang) -> Result<Option<PathBuf>, String> {
     // IFileOpenDialog 要求 STA 套间。单开一个线程最省事：
     // 既满足套间要求，也不会碰到 Tauri 线程已经初始化过的 MTA。
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("agentbell-pick-sound".into())
         .spawn(move || {
-            let _ = tx.send(show_dialog());
+            let _ = tx.send(show_dialog(lang));
         })
-        .map_err(|e| format!("打不开文件选择框：{e}"))?;
-    rx.recv().map_err(|e| format!("文件选择框异常退出：{e}"))?
+        .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
+    rx.recv()
+        .map_err(|e| t1(Key::DlgPickCrashed, lang, &e.to_string()))?
 }
 
-/// 创建并配好打开对话框（过滤器、标题、必须是真实文件）。
+/// 创建并配好打开对话框（过滤器、标题、必须是真实文件；文案按当前语言）。
 /// 单独拆出来是为了能测：CLSID、接口、选项这些最容易写错的部分不用真人点开也能验证。
 #[cfg(windows)]
-fn build_dialog() -> Result<windows::Win32::UI::Shell::IFileOpenDialog, String> {
+fn build_dialog(lang: Lang) -> Result<windows::Win32::UI::Shell::IFileOpenDialog, String> {
     use windows::core::w;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -114,12 +121,17 @@ fn build_dialog() -> Result<windows::Win32::UI::Shell::IFileOpenDialog, String> 
     };
 
     let dialog: IFileOpenDialog = unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
-        .map_err(|e| format!("打不开文件选择框：{e}"))?;
+        .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
 
+    // 筛选名按语言现场翻译（HSTRING 交给本函数作用域持有）；
+    // 音频通配同时放行 WAV 与 MP3。
+    let filter_name = windows::core::HSTRING::from(t(Key::FilterAudio, lang));
     let filters = [COMDLG_FILTERSPEC {
-        pszName: w!("音频文件"),
+        pszName: windows::core::PCWSTR(filter_name.as_ptr()),
         pszSpec: w!("*.wav;*.mp3"),
     }];
+    let title = windows::core::HSTRING::from(t(Key::DlgTitlePickSound, lang));
+    let ok_label = windows::core::HSTRING::from(t(Key::DlgOkUseSound, lang));
     unsafe {
         let _ = dialog.SetFileTypes(&filters);
         if let Ok(options) = dialog.GetOptions() {
@@ -127,14 +139,14 @@ fn build_dialog() -> Result<windows::Win32::UI::Shell::IFileOpenDialog, String> 
                 options | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
             );
         }
-        let _ = dialog.SetTitle(w!("选择提示音"));
-        let _ = dialog.SetOkButtonLabel(w!("使用这个音频"));
+        let _ = dialog.SetTitle(&title);
+        let _ = dialog.SetOkButtonLabel(&ok_label);
     }
     Ok(dialog)
 }
 
 #[cfg(windows)]
-fn show_dialog() -> Result<Option<PathBuf>, String> {
+fn show_dialog(lang: Lang) -> Result<Option<PathBuf>, String> {
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
@@ -146,20 +158,24 @@ fn show_dialog() -> Result<Option<PathBuf>, String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let result = (|| -> Result<Option<PathBuf>, String> {
-            let dialog = build_dialog()?;
+            let dialog = build_dialog(lang)?;
 
             if let Err(err) = dialog.Show(None) {
                 if err.code().0 == CANCELLED {
                     return Ok(None);
                 }
-                return Err(format!("文件选择框出错：{err}"));
+                return Err(t1(Key::DlgPickShowError, lang, &err.to_string()));
             }
 
-            let item = dialog.GetResult().map_err(|e| format!("取文件失败：{e}"))?;
+            let item = dialog
+                .GetResult()
+                .map_err(|e| t1(Key::DlgGetFileFailed, lang, &e.to_string()))?;
             let raw = item
                 .GetDisplayName(SIGDN_FILESYSPATH)
-                .map_err(|e| format!("取路径失败：{e}"))?;
-            let path = raw.to_string().map_err(|_| "路径不是有效的 Unicode".to_string());
+                .map_err(|e| t1(Key::DlgGetPathFailed, lang, &e.to_string()))?;
+            let path = raw
+                .to_string()
+                .map_err(|_| t(Key::DlgPathNotUnicode, lang).to_string());
             // GetDisplayName 分配的内存归调用方释放。
             CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
             Ok(Some(PathBuf::from(path?)))
@@ -170,8 +186,8 @@ fn show_dialog() -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn pick() -> Result<Option<PathBuf>, String> {
-    Err("当前平台暂不支持在设置页选择本地音频".into())
+pub fn pick(lang: Lang) -> Result<Option<PathBuf>, String> {
+    Err(t(Key::SndPickUnsupported, lang).to_string())
 }
 
 #[cfg(test)]
@@ -199,8 +215,8 @@ mod tests {
         let dir = temp_dir("accept");
         let wav = write_file(&dir, "ding.WAV", b"RIFF\x24\x00\x00\x00WAVEfmt ");
         let mp3 = write_file(&dir, "ding.mp3", b"ID3....");
-        assert!(validate(&wav).is_ok());
-        assert!(validate(&mp3).is_ok());
+        assert!(validate(&wav, Lang::ZhCn).is_ok());
+        assert!(validate(&mp3, Lang::ZhCn).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -209,7 +225,7 @@ mod tests {
     fn rejects_fake_wav() {
         let dir = temp_dir("fake");
         let fake = write_file(&dir, "fake.wav", b"this is not a wav file at all");
-        let err = validate(&fake).unwrap_err();
+        let err = validate(&fake, Lang::ZhCn).unwrap_err();
         assert!(err.contains("损坏"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -218,7 +234,7 @@ mod tests {
     fn rejects_other_extensions() {
         let dir = temp_dir("reject");
         let txt = write_file(&dir, "notes.txt", b"hello");
-        let err = validate(&txt).unwrap_err();
+        let err = validate(&txt, Lang::ZhCn).unwrap_err();
         assert!(err.contains("WAV"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -227,8 +243,34 @@ mod tests {
     fn rejects_empty_and_missing_files() {
         let dir = temp_dir("empty");
         let empty = write_file(&dir, "empty.wav", b"");
-        assert!(validate(&empty).is_err());
-        assert!(validate(&dir.join("missing.wav")).is_err());
+        assert!(validate(&empty, Lang::ZhCn).is_err());
+        assert!(validate(&dir.join("missing.wav"), Lang::ZhCn).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 音频校验报错三语（第 2 波）：简中保留原句，繁中英文各自完整成句。
+    #[test]
+    fn validation_errors_have_three_language_variant() {
+        let dir = temp_dir("langs");
+        let fake = write_file(&dir, "fake.wav", b"not a wav");
+        let want = [
+            (Lang::ZhCn, "已损坏"),
+            (Lang::ZhTw, "已損壞"),
+            (Lang::En, "corrupted"),
+        ];
+        for (lang, word) in want {
+            let err = validate(&fake, lang).unwrap_err();
+            assert!(err.contains(word), "{lang:?}: {err}");
+        }
+        let txt = write_file(&dir, "notes.txt", b"hello");
+        for (lang, word) in [
+            (Lang::ZhCn, "只支持 WAV 或 MP3 音频"),
+            (Lang::ZhTw, "只支援 WAV 或 MP3 音訊"),
+            (Lang::En, "Only WAV or MP3 audio is supported"),
+        ] {
+            let err = validate(&txt, lang).unwrap_err();
+            assert_eq!(err, word, "{lang:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -240,14 +282,14 @@ mod tests {
         write_file(&dst_dir, "old.wav", b"old");
 
         let src = write_file(&src_dir, "ding.mp3", b"ID3-new");
-        let stored = store_into(&src, &dst_dir).unwrap();
+        let stored = store_into(&src, &dst_dir, Lang::ZhCn).unwrap();
 
         assert_eq!(stored.file_name().unwrap(), "ding.mp3");
         assert_eq!(std::fs::read(&stored).unwrap(), b"ID3-new");
         assert!(!dst_dir.join("old.wav").exists(), "旧提示音应被清理");
 
         // 再喂一次同一个副本：不能把自己复制成空文件。
-        let again = store_into(&stored, &dst_dir).unwrap();
+        let again = store_into(&stored, &dst_dir, Lang::ZhCn).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), b"ID3-new");
 
         let _ = std::fs::remove_dir_all(&src_dir);
@@ -265,7 +307,7 @@ mod tests {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let built = build_dialog();
+        let built = build_dialog(Lang::ZhCn);
         let problem = built.as_ref().err().map(|e| e.to_string());
         // 先释放 COM 对象再退出套间，顺序反过来会在 Release 时踩空。
         drop(built);

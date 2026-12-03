@@ -13,8 +13,23 @@ use crate::state::AppState;
 // 与 agentbell-cli setup 用的是同一个注册表位置、同一个值名，
 // 两边是同一个开关：谁写进去，谁删掉，互相都认。
 
+/// 开机自启失败的原因（第 2 波三语）：具体的失败情形由本模块区分，
+/// 用户可见的文案由调用方（apply_settings）按当前语言现场翻译——系统
+/// 命令返回的原始错误（stderr）是外部原文，原样透传不机翻。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutostartFailure {
+    /// 找不到后台程序文件。
+    BackendMissing,
+    /// 系统命令执行失败（带系统返回的原始错误文本）。
+    System(String),
+    /// 当前平台不支持开关自启（仅非 Windows 平台构造）。
+    #[allow(dead_code)]
+    Unsupported,
+}
+
 #[cfg(windows)]
 mod autostart {
+    use super::AutostartFailure;
     use agentbell_core::paths;
     use std::path::PathBuf;
     use std::process::Command;
@@ -40,10 +55,10 @@ mod autostart {
             .unwrap_or(false)
     }
 
-    pub fn enable() -> Result<(), String> {
+    pub fn enable() -> Result<(), AutostartFailure> {
         let exe = target_exe();
         if !exe.exists() {
-            return Err("找不到后台程序文件".into());
+            return Err(AutostartFailure::BackendMissing);
         }
         // 引号包住完整路径：用户名带空格时也能正确启动。
         let out = Command::new("reg")
@@ -59,38 +74,58 @@ mod autostart {
                 "/f",
             ])
             .output()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| AutostartFailure::System(e.to_string()))?;
         if out.status.success() {
             Ok(())
         } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            Err(AutostartFailure::System(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
         }
     }
 
-    pub fn disable() -> Result<(), String> {
+    pub fn disable() -> Result<(), AutostartFailure> {
         let out = Command::new("reg")
             .args(["delete", REG_KEY, "/v", VALUE_NAME, "/f"])
             .output()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| AutostartFailure::System(e.to_string()))?;
         // 值本来就不存在也算删除成功。
         if out.status.success() || !enabled() {
             Ok(())
         } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            Err(AutostartFailure::System(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
         }
     }
 }
 
 #[cfg(not(windows))]
 mod autostart {
+    use super::AutostartFailure;
+
     pub fn enabled() -> bool {
         false
     }
-    pub fn enable() -> Result<(), String> {
-        Err("当前平台暂不支持在设置页开关机自启，见 docs/cross-platform-plan.md".into())
+    pub fn enable() -> Result<(), AutostartFailure> {
+        Err(AutostartFailure::Unsupported)
     }
-    pub fn disable() -> Result<(), String> {
+    pub fn disable() -> Result<(), AutostartFailure> {
         Ok(())
+    }
+}
+
+/// 自启失败原因 → 当前语言的用户可见文案（纯逻辑换算，自动检查覆盖）：
+/// 系统命令的原始错误文本是外部原文，按「失败：原文」的句式拼入。
+fn autostart_error_text(
+    failure: AutostartFailure,
+    lang: agentbell_core::i18n::Lang,
+) -> String {
+    use agentbell_core::i18n::{t, t1, Key};
+    match failure {
+        AutostartFailure::BackendMissing => t(Key::AutostartBackendMissing, lang).to_string(),
+        AutostartFailure::Unsupported => t(Key::AutostartUnsupported, lang).to_string(),
+        AutostartFailure::System(raw) => t1(Key::AutostartFailed, lang, &raw),
     }
 }
 
@@ -600,6 +635,41 @@ pub enum BeepTone {
     AllCrisp,
 }
 
+/// 界面语言档（第 2 波多语言）：跟随系统语言（默认）/固定简体中文/固定
+/// 繁体中文/固定英文。三语覆盖桌面全界面与后台文案（托盘、系统通知、
+/// 配额告警、测试提醒、报错与 CSV 导出）。「跟随系统」档的探测不在本结构
+/// 的 Default 里做（Default 必须零耗时、不做系统调用），取生效语言时由
+/// `crate::lang::system_lang()` 现场解析并缓存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    /// 跟随系统语言（默认，现状行为）：老配置文件缺失本字段时同样落到本档。
+    Auto,
+    /// 固定简体中文。
+    ZhCn,
+    /// 固定繁体中文（地道台湾界面用语）。
+    ZhTw,
+    /// 固定英文。
+    En,
+}
+
+impl UiLanguage {
+    /// 解析成实际生效语言：固定档直接返回；「跟随系统」按系统显示语言
+    /// （进程内缓存）解析。这是唯一把档位变成语言的出口，托盘、通知、
+    /// 报错、导出与窗口推送都用它。settings.json 里的存盘写法由 serde 的
+    /// snake_case 直接落盘（auto / zh_cn / zh_tw / en），窗口推送的代号用
+    /// Lang::code，二者一一对应。
+    pub fn resolve(self, system: agentbell_core::i18n::Lang) -> agentbell_core::i18n::Lang {
+        use agentbell_core::i18n::Lang;
+        match self {
+            Self::Auto => system,
+            Self::ZhCn => Lang::ZhCn,
+            Self::ZhTw => Lang::ZhTw,
+            Self::En => Lang::En,
+        }
+    }
+}
+
 /// 项目目录路径的写法归一化（第 1 波「按项目目录屏蔽」）：统一小写（Windows
 /// 路径不区分大小写）、正反斜杠统一成反斜杠、合并连续斜杠并去掉尾部斜杠、
 /// 去首尾空白。同一目录在事件载荷、历史留底与设置清单里写法各异，归一化后
@@ -1015,6 +1085,10 @@ pub struct Settings {
     /// 不闪烁，全屏遮罩直接显现不做淡入缩放。对动画敏感、远程桌面掉帧的
     /// 场合用。默认关（保留全部现有动画，与现状完全一致）。
     pub reduce_motion: bool,
+    /// 界面语言档（第 2 波多语言）：跟随系统语言（默认）/固定简中/繁中/英文。
+    /// 老配置文件缺失本字段时按 serde default 自动落「跟随系统」，行为与
+    /// 未做过语言设置的老用户完全一致。
+    pub ui_language: UiLanguage,
 }
 
 /// 注意：`#[serde(default)]` 会让 serde 在**每次反序列化**时先构造一次 `Default`，
@@ -1163,6 +1237,10 @@ impl Default for Settings {
             terminal_extra_exes: Vec::new(),
             terminal_first_agents: Vec::new(),
             reduce_motion: false,
+            // 第 2 波多语言：默认「跟随系统语言」。Default 只落档位、不做系统
+            // 探测（保持零耗时与无 I/O 的既有约定，见上方注释）；探测在取生效
+            // 语言时进行并进程内缓存。
+            ui_language: UiLanguage::Auto,
         }
     }
 }
@@ -1240,25 +1318,39 @@ pub fn save_async(settings: Settings) {
 
 #[cfg(windows)]
 mod filedlg {
+    use agentbell_core::i18n::{t, t1, Key, Lang};
     use std::path::PathBuf;
     use std::sync::mpsc;
 
     /// 弹系统「另存为」框：`default_name` 是预填的文件名（含扩展名），
-    /// `default_ext` 用于用户没写后缀时自动补上。选中返回完整路径。
-    pub fn save_file(title: &str, default_name: &str, default_ext: &str) -> Result<Option<PathBuf>, String> {
+    /// `default_ext` 用于用户没写后缀时自动补上；`filter` 决定文件类型
+    /// 筛选器（JSON / CSV），名字按当前语言现场翻译——此前保存框一律挂
+    /// JSON 筛选器，导出 CSV 时用户按「CSV 文件」找不到刚存的文件，本波修正。
+    pub fn save_file(
+        lang: Lang,
+        title: &str,
+        default_name: &str,
+        default_ext: &str,
+        filter: Key,
+    ) -> Result<Option<PathBuf>, String> {
         let title = title.to_string();
         let default_name = default_name.to_string();
         let default_ext = default_ext.to_string();
-        run_in_sta(move || show_save_dialog(&title, &default_name, &default_ext))
+        run_in_sta(lang, move || {
+            show_save_dialog(lang, &title, &default_name, &default_ext, filter)
+        })
     }
 
     /// 弹系统「打开」框，只认 JSON 文件（导入设置用）。选中返回完整路径。
-    pub fn open_json(title: &str) -> Result<Option<PathBuf>, String> {
+    pub fn open_json(lang: Lang, title: &str) -> Result<Option<PathBuf>, String> {
         let title = title.to_string();
-        run_in_sta(move || show_open_dialog(&title))
+        run_in_sta(lang, move || show_open_dialog(lang, &title))
     }
 
+    /// 单开线程走单线程套间跑一次对话框；起线程与收结果两步的报错按当前
+    /// 语言出文案。
     fn run_in_sta<T: Send + 'static>(
+        lang: Lang,
         job: impl FnOnce() -> Result<Option<T>, String> + Send + 'static,
     ) -> Result<Option<T>, String> {
         let (tx, rx) = mpsc::channel();
@@ -1267,18 +1359,18 @@ mod filedlg {
             .spawn(move || {
                 let _ = tx.send(job());
             })
-            .map_err(|e| format!("打不开文件对话框：{e}"))?;
-        rx.recv().map_err(|e| format!("文件对话框异常退出：{e}"))?
+            .map_err(|e| t1(Key::DlgOpenGenericFailed, lang, &e.to_string()))?;
+        rx.recv()
+            .map_err(|e| t1(Key::DlgCrashed, lang, &e.to_string()))?
     }
 
-    fn filters_json() -> [windows::core::PCWSTR; 2] {
-        use windows::core::w;
-        // COMDLG_FILTERSPEC 的名字与通配都要活过整次调用：用有 'static 生命
-        // 期的常量字符串，与选提示音框同一写法。
-        [w!("JSON 文件"), w!("*.json")]
-    }
-
-    fn show_save_dialog(title: &str, default_name: &str, default_ext: &str) -> Result<Option<PathBuf>, String> {
+    fn show_save_dialog(
+        lang: Lang,
+        title: &str,
+        default_name: &str,
+        default_ext: &str,
+        filter: Key,
+    ) -> Result<Option<PathBuf>, String> {
         use windows::core::HSTRING;
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -1295,11 +1387,11 @@ mod filedlg {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let result = (|| -> Result<Option<PathBuf>, String> {
                 let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("打不开保存文件框：{e}"))?;
-                let [name_w, spec_w] = filters_json();
+                    .map_err(|e| t1(Key::DlgSaveFailed, lang, &e.to_string()))?;
+                let (filter_name, filter_spec) = filters_for(lang, filter);
                 let filters = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
-                    pszName: name_w,
-                    pszSpec: spec_w,
+                    pszName: windows::core::PCWSTR(filter_name.as_ptr()),
+                    pszSpec: filter_spec,
                 }];
                 let title = HSTRING::from(title);
                 let name = HSTRING::from(default_name);
@@ -1313,13 +1405,17 @@ mod filedlg {
                         if err.code().0 == CANCELLED {
                             return Ok(None);
                         }
-                        return Err(format!("保存文件框出错：{err}"));
+                        return Err(t1(Key::DlgSaveShowError, lang, &err.to_string()));
                     }
-                    let item = dialog.GetResult().map_err(|e| format!("取保存位置失败：{e}"))?;
+                    let item = dialog
+                        .GetResult()
+                        .map_err(|e| t1(Key::DlgSaveGetResultFailed, lang, &e.to_string()))?;
                     let raw = item
                         .GetDisplayName(SIGDN_FILESYSPATH)
-                        .map_err(|e| format!("取路径失败：{e}"))?;
-                    let path = raw.to_string().map_err(|_| "路径不是有效的 Unicode".to_string());
+                        .map_err(|e| t1(Key::DlgGetPathFailed, lang, &e.to_string()))?;
+                    let path = raw
+                        .to_string()
+                        .map_err(|_| t(Key::DlgPathNotUnicode, lang).to_string());
                     // GetDisplayName 分配的内存归调用方释放。
                     CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
                     Ok(Some(PathBuf::from(path?)))
@@ -1330,7 +1426,7 @@ mod filedlg {
         }
     }
 
-    fn show_open_dialog(title: &str) -> Result<Option<PathBuf>, String> {
+    fn show_open_dialog(lang: Lang, title: &str) -> Result<Option<PathBuf>, String> {
         use windows::core::HSTRING;
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -1348,11 +1444,11 @@ mod filedlg {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let result = (|| -> Result<Option<PathBuf>, String> {
                 let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("打不开选择文件框：{e}"))?;
-                let [name_w, spec_w] = filters_json();
+                    .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
+                let (filter_name, filter_spec) = filters_for(lang, Key::FilterJson);
                 let filters = [COMDLG_FILTERSPEC {
-                    pszName: name_w,
-                    pszSpec: spec_w,
+                    pszName: windows::core::PCWSTR(filter_name.as_ptr()),
+                    pszSpec: filter_spec,
                 }];
                 let title = HSTRING::from(title);
                 {
@@ -1367,13 +1463,17 @@ mod filedlg {
                         if err.code().0 == CANCELLED {
                             return Ok(None);
                         }
-                        return Err(format!("选择文件框出错：{err}"));
+                        return Err(t1(Key::DlgPickShowError, lang, &err.to_string()));
                     }
-                    let item = dialog.GetResult().map_err(|e| format!("取文件失败：{e}"))?;
+                    let item = dialog
+                        .GetResult()
+                        .map_err(|e| t1(Key::DlgGetFileFailed, lang, &e.to_string()))?;
                     let raw = item
                         .GetDisplayName(SIGDN_FILESYSPATH)
-                        .map_err(|e| format!("取路径失败：{e}"))?;
-                    let path = raw.to_string().map_err(|_| "路径不是有效的 Unicode".to_string());
+                        .map_err(|e| t1(Key::DlgGetPathFailed, lang, &e.to_string()))?;
+                    let path = raw
+                        .to_string()
+                        .map_err(|_| t(Key::DlgPathNotUnicode, lang).to_string());
                     CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
                     Ok(Some(PathBuf::from(path?)))
                 }
@@ -1382,18 +1482,38 @@ mod filedlg {
             result
         }
     }
+
+    /// 按语言与文件类型组一个筛选器（名字 + 通配）：名字按当前语言现场
+    /// 翻译（HSTRING 交给调用点持有，活得过整次对话框调用），通配固定用
+    /// windows 的 w! 常量（自带结束符）。此前保存框一律挂 JSON 筛选器，
+    /// 导出 CSV 时用户按「CSV 文件」找不到刚存的文件，本波修正。
+    fn filters_for(lang: Lang, filter: Key) -> (windows::core::HSTRING, windows::core::PCWSTR) {
+        let name = windows::core::HSTRING::from(t(filter, lang));
+        let spec = match filter {
+            Key::FilterCsv => windows::core::w!("*.csv"),
+            _ => windows::core::w!("*.json"),
+        };
+        (name, spec)
+    }
 }
 
 #[cfg(not(windows))]
 mod filedlg {
+    use agentbell_core::i18n::{t, Key, Lang};
     use std::path::PathBuf;
 
-    pub fn save_file(_title: &str, _name: &str, _ext: &str) -> Result<Option<PathBuf>, String> {
-        Err("当前平台暂不支持文件选择框，见 docs/cross-platform-plan.md".into())
+    pub fn save_file(
+        lang: Lang,
+        _title: &str,
+        _name: &str,
+        _ext: &str,
+        _filter: Key,
+    ) -> Result<Option<PathBuf>, String> {
+        Err(t(Key::DlgUnsupportedPlatform, lang).to_string())
     }
 
-    pub fn open_json(_title: &str) -> Result<Option<PathBuf>, String> {
-        Err("当前平台暂不支持文件选择框，见 docs/cross-platform-plan.md".into())
+    pub fn open_json(lang: Lang, _title: &str) -> Result<Option<PathBuf>, String> {
+        Err(t(Key::DlgUnsupportedPlatform, lang).to_string())
     }
 }
 
@@ -1420,23 +1540,25 @@ fn known_setting_keys() -> &'static std::collections::HashSet<String> {
 /// JSON 本身解析不了、内容不是配置对象、或整份文件里认不出任何一个设置
 /// 字段（空对象、全是别的软件的配置项——多半是选错了文件），都明确报
 /// 「不是 AgentBell 的设置」；字段值改乱（例如档位值对不上任何一档）报
-/// 「文件内容不是 AgentBell 的设置」。导入绝不静默退回默认，与启动读取
-/// 的兜底路数刻意不同：用户挑好了文件就是要它生效，悄悄换成默认值等于
-/// 导入了个寂寞还骗人成功。三道检查缺一不可——设置声明允许缺字段取
-/// 默认、多余字段被忽略，所以光靠解析本身拦不住「选错文件全量重置」。
-pub fn parse_imported(raw: &str) -> Result<Settings, String> {
+/// 「文件内容不是 AgentBell 的设置」。报错文案按当前语言（第 2 波三语）。
+/// 导入绝不静默退回默认，与启动读取的兜底路数刻意不同：用户挑好了文件
+/// 就是要它生效，悄悄换成默认值等于导入了个寂寞还骗人成功。三道检查
+/// 缺一不可——设置声明允许缺字段取默认、多余字段被忽略，所以光靠解析
+/// 本身拦不住「选错文件全量重置」。
+pub fn parse_imported(
+    raw: &str,
+    lang: agentbell_core::i18n::Lang,
+) -> Result<Settings, String> {
+    use agentbell_core::i18n::{t, t1, Key};
     let value: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|e| format!("这个文件不是有效的 JSON：{e}"))?;
-    let object = value.as_object().ok_or_else(|| {
-        "这个文件不是 AgentBell 的设置：内容不是一份配置对象".to_string()
-    })?;
+        .map_err(|e| t1(Key::ImportNotJson, lang, &e.to_string()))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| t(Key::ImportNotSettings, lang).to_string())?;
     if !object.keys().any(|key| known_setting_keys().contains(key)) {
-        return Err(
-            "这个文件不是 AgentBell 的设置：里面没有认出任何一项本程序的配置".to_string(),
-        );
+        return Err(t(Key::ImportNoKnownKeys, lang).to_string());
     }
-    serde_json::from_value(value)
-        .map_err(|e| format!("文件内容不是 AgentBell 的设置：{e}"))
+    serde_json::from_value(value).map_err(|e| t1(Key::ImportInvalidValue, lang, &e.to_string()))
 }
 
 /// 导入设置在落地生效前的修正（纯逻辑，供自动检查）：
@@ -1466,27 +1588,36 @@ pub fn prepare_imported(
     imported
 }
 
-/// 导出当前生效的设置：弹保存框选位置，把与数据目录 settings.json 同构的
-/// JSON 写进去（这份文件既能再导入，也能当普通设置文件手动放回数据目录用）。
-/// 用户取消返回 None；写盘失败带原因报错。
+/// 导出当前生效的设置：弹保存框选位置（对话框标题与 JSON 筛选器按当前
+/// 语言），把与数据目录 settings.json 同构的 JSON 写进去（这份文件既能再
+/// 导入，也能当普通设置文件手动放回数据目录用）。用户取消返回 None；
+/// 写盘失败带原因报错（报错按当前语言）。
 #[tauri::command]
 pub async fn export_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
+    use agentbell_core::i18n::{t, t1, Key};
+    let lang = state.effective_language();
     let snapshot = state.settings.lock().unwrap().clone();
     let json = serde_json::to_string_pretty(&snapshot)
-        .map_err(|e| format!("整理设置失败：{e}"))?;
+        .map_err(|e| t1(Key::ExportTidyFailed, lang, &e.to_string()))?;
     let name = format!(
         "agentbell-settings-{}.json",
         chrono::Local::now().format("%Y%m%d")
     );
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        filedlg::save_file("导出设置", &name, "json")
+        filedlg::save_file(
+            lang,
+            &t(Key::DlgTitleExportSettings, lang),
+            &name,
+            "json",
+            Key::FilterJson,
+        )
     })
     .await
-    .map_err(|e| format!("保存文件框异常：{e}"))??;
+    .map_err(|e| t1(Key::ExportBoxError, lang, &e.to_string()))??;
     let Some(path) = saved else {
         return Ok(None);
     };
-    std::fs::write(&path, json).map_err(|e| format!("写入文件失败：{e}"))?;
+    std::fs::write(&path, json).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
     crate::pipe::log(&format!("settings exported path={}", path.display()));
     Ok(Some(path.to_string_lossy().into_owned()))
 }
@@ -1497,18 +1628,23 @@ pub async fn export_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<O
 /// 返回生效后的完整设置供界面整页重画；用户取消返回 None。
 #[tauri::command]
 pub async fn import_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<Option<Settings>, String> {
-    let picked = tauri::async_runtime::spawn_blocking(|| filedlg::open_json("导入设置"))
+    use agentbell_core::i18n::{t, t1, Key};
+    let lang = state.effective_language();
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || {
+            filedlg::open_json(lang, &t(Key::DlgTitleImportSettings, lang))
+        })
         .await
-        .map_err(|e| format!("选择文件框异常：{e}"))??;
+        .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
     let Some(path) = picked else {
         return Ok(None);
     };
     let raw = std::fs::read_to_string(&path)
-        .map_err(|e| format!("读不了这个文件：{e}"))?;
-    let imported = parse_imported(&raw)?;
+        .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
+    let imported = parse_imported(&raw, lang)?;
     let current = state.settings.lock().unwrap().clone();
     let voices = tauri::async_runtime::spawn_blocking(|| {
-        crate::audio::list_chinese_voices()
+        crate::audio::list_supported_voices()
             .into_iter()
             .map(|v| v.id)
             .collect::<Vec<_>>()
@@ -1523,9 +1659,19 @@ pub async fn import_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<O
 
 // ---------------- 设置窗口用的命令 ----------------
 
+/// 主界面（设置窗口）读取设置：完整设置对象外加当前生效语言。多语言（第 2 波）
+/// 起页面按 effective_language 直接落到正确语言，避免先画简中再切换的闪变。
 #[tauri::command]
-pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> Settings {
-    state.settings.lock().unwrap().clone()
+pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+    let snapshot = state.settings.lock().unwrap().clone();
+    let mut value = serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "effective_language".into(),
+            serde_json::Value::String(snapshot.ui_language.resolve(crate::lang::system_lang()).code().to_string()),
+        );
+    }
+    value
 }
 
 /// 设置页「出现屏幕」行的显隐依据（2.3）：本机接了几块屏。
@@ -1858,7 +2004,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
         } else {
             autostart::disable()
         };
-        result.map_err(|e| format!("开机自动启动设置失败：{e}"))?;
+        // 失败原因按当前语言出文案（系统原文原样透传），且不改内存与磁盘。
+        let lang = state.effective_language();
+        result.map_err(|failure| autostart_error_text(failure, lang))?;
     }
 
     let position_changed = next.position != previous.position;
@@ -1892,6 +2040,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
         || next.muted_agents != previous.muted_agents
         || next.muted_projects != previous.muted_projects
         || next.muted_keywords != previous.muted_keywords;
+    // 界面语言（第 2 波多语言）变化：换托盘菜单与悬停提示、窗口标题、常驻
+    // 窗口文案，已挂着的卡片/列表/遮罩按新语言重推（apply_language 内部做）。
+    let language_changed = next.ui_language != previous.ui_language;
     *state.settings.lock().unwrap() = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state);
@@ -1913,6 +2064,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     }
     if privacy_changed {
         crate::win::main_refresh(state, "privacy");
+    }
+    if language_changed {
+        crate::win::apply_language(state);
     }
     save_async(next);
     Ok(())
@@ -1943,13 +2097,16 @@ pub fn clear_history(state: tauri::State<'_, Arc<AppState>>) -> usize {
 
 /// 设置页「导出历史记录 · CSV 表格」（第 8 波 history-export）：读全量留底
 /// （不止回看窗口的最新 200 条）生成带 UTF-8 标记的表格文件，Excel 直接双击
-/// 打开中文不乱码；弹保存框选位置后落盘。还没有任何留底时明确报错；
+/// 打开中文不乱码；表头与内容按当前语言出（第 2 波三语），保存框挂 CSV
+/// 筛选器（修复此前错挂 JSON 筛选器的问题）。还没有任何留底时明确报错；
 /// 用户取消返回 None。
 #[tauri::command]
 pub async fn export_history_csv(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
+    use agentbell_core::i18n::{t, t1, Key};
     let state = state.inner().clone();
+    let lang = state.effective_language();
     let name = format!(
         "agentbell-history-{}.csv",
         chrono::Local::now().format("%Y%m%d")
@@ -1957,17 +2114,24 @@ pub async fn export_history_csv(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let entries = state.history_all_entries();
         if entries.is_empty() {
-            return Err("还没有可导出的历史记录".into());
+            return Err(t(Key::CsvNoHistory, lang).to_string());
         }
-        let content = crate::history::history_csv(&entries);
-        let Some(target) = filedlg::save_file("导出历史记录（表格 CSV）", &name, "csv")? else {
+        let content = crate::history::history_csv(&entries, lang);
+        let Some(target) = filedlg::save_file(
+            lang,
+            &t(Key::DlgTitleExportHistoryCsv, lang),
+            &name,
+            "csv",
+            Key::FilterCsv,
+        )?
+        else {
             return Ok(None);
         };
-        std::fs::write(&target, content).map_err(|e| format!("写入文件失败：{e}"))?;
+        std::fs::write(&target, content).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
         Ok(Some(target.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|e| format!("导出异常：{e}"))?;
+    .map_err(|e| t1(Key::ExportRunError, lang, &e.to_string()))?;
     if let Ok(Some(p)) = &result {
         crate::pipe::log(&format!("history exported csv path={p}"));
     }
@@ -1975,13 +2139,15 @@ pub async fn export_history_csv(
 }
 
 /// 设置页「导出历史记录 · JSON 原始文件」（第 8 波 history-export）：把全量
-/// 留底逐行记录整理成一个 JSON 数组写盘，方便搬去别的工具或留档比对。
-/// 其余口径与 CSV 导出一致。
+/// 留底逐行记录整理成一个 JSON 数组写盘（留底原始记录不翻译），方便搬去
+/// 别的工具或留档比对。其余口径与 CSV 导出一致。
 #[tauri::command]
 pub async fn export_history_json(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
+    use agentbell_core::i18n::{t, t1, Key};
     let state = state.inner().clone();
+    let lang = state.effective_language();
     let name = format!(
         "agentbell-history-{}.json",
         chrono::Local::now().format("%Y%m%d")
@@ -1989,34 +2155,44 @@ pub async fn export_history_json(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let entries = state.history_all_entries();
         if entries.is_empty() {
-            return Err("还没有可导出的历史记录".into());
+            return Err(t(Key::CsvNoHistory, lang).to_string());
         }
         let content = crate::history::history_json(&entries);
-        let Some(target) = filedlg::save_file("导出历史记录（原始 JSON）", &name, "json")? else {
+        let Some(target) = filedlg::save_file(
+            lang,
+            &t(Key::DlgTitleExportHistoryJson, lang),
+            &name,
+            "json",
+            Key::FilterJson,
+        )?
+        else {
             return Ok(None);
         };
-        std::fs::write(&target, content).map_err(|e| format!("写入文件失败：{e}"))?;
+        std::fs::write(&target, content).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
         Ok(Some(target.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|e| format!("导出异常：{e}"))?;
+    .map_err(|e| t1(Key::ExportRunError, lang, &e.to_string()))?;
     if let Ok(Some(p)) = &result {
         crate::pipe::log(&format!("history exported json path={p}"));
     }
     result
 }
 
-/// 设置页选自定义提示音：弹系统文件框，选中的音频复制进数据目录，返回副本路径。
-/// 用户取消返回 None；其余失败（格式不支持、文件太大、复制失败）带原因给界面显示。
+/// 设置页选自定义提示音：弹系统文件框（标题、筛选器与报错按当前语言，
+/// 第 2 波三语），选中的音频复制进数据目录，返回副本路径。用户取消返回
+/// None；其余失败（格式不支持、文件太大、复制失败）带原因给界面显示。
 #[tauri::command]
-pub async fn pick_sound_file() -> Result<Option<String>, String> {
-    let picked = tauri::async_runtime::spawn_blocking(crate::sound::pick)
+pub async fn pick_sound_file(state: tauri::State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
+    use agentbell_core::i18n::{t1, Key};
+    let lang = state.effective_language();
+    let picked = tauri::async_runtime::spawn_blocking(move || crate::sound::pick(lang))
         .await
-        .map_err(|e| format!("文件选择框异常：{e}"))??;
+        .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
     let Some(src) = picked else {
         return Ok(None);
     };
-    let stored = crate::sound::store(&src)?;
+    let stored = crate::sound::store(&src, lang)?;
     crate::pipe::log(&format!("sound custom path={}", stored.display()));
     Ok(Some(stored.to_string_lossy().into_owned()))
 }
@@ -2103,16 +2279,20 @@ pub fn normalize_settings_page(page: &str) -> &str {
 
 /// 主界面上次停留的落点：窗口打开时页面先问这个，再决定显示哪个一级视图、
 /// 列表页签与分类页（三区工作台，产品决定 8）。无效值在返回前按回退档归一。
+/// 另带当前生效语言（effective_language，第 2 波）：主界面每次新建打开与
+/// 首屏加载都从这里同步语言，防止先闪简中再切语言。
 pub fn get_settings_ui_inner(state: &AppState) -> serde_json::Value {
     let (view, tab, page) = state
         .settings_win
         .lock()
         .map(|memory| (memory.view.clone(), memory.tab.clone(), memory.page.clone()))
         .unwrap_or_default();
+    let language = state.effective_language().code().to_string();
     serde_json::json!({
         "view": crate::win::normalize_main_view(&view),
         "tab": crate::win::normalize_main_tab(&tab),
         "page": normalize_settings_page(&page),
+        "effective_language": language,
     })
 }
 
@@ -3113,6 +3293,82 @@ mod tests {
             "Settings::default 不该做 I/O，耗时 {:?}",
             started.elapsed()
         );
+    }
+
+    // ---------------- 界面语言（第 2 波多语言） ----------------
+
+    /// 语言档解析（纯逻辑）：固定档直接落到对应语言；「跟随系统」档原样采纳
+    /// 传入的系统语言（探测在 crate::lang 带缓存，Default 与本解析零耗时零 I/O）。
+    #[test]
+    fn ui_language_resolves_to_effective_lang() {
+        use agentbell_core::i18n::Lang;
+        assert_eq!(UiLanguage::Auto.resolve(Lang::ZhTw), Lang::ZhTw);
+        assert_eq!(UiLanguage::Auto.resolve(Lang::En), Lang::En);
+        assert_eq!(UiLanguage::Auto.resolve(Lang::ZhCn), Lang::ZhCn);
+        // 固定档无视系统语言。
+        assert_eq!(UiLanguage::ZhCn.resolve(Lang::En), Lang::ZhCn);
+        assert_eq!(UiLanguage::ZhTw.resolve(Lang::ZhCn), Lang::ZhTw);
+        assert_eq!(UiLanguage::En.resolve(Lang::ZhTw), Lang::En);
+        // Default 只落档位、不探测。
+        assert_eq!(Settings::default().ui_language, UiLanguage::Auto);
+    }
+
+    /// 旧配置兼容与往返（第 2 波）：旧版 settings.json 没有 ui_language 字段
+    /// 照常解析并落到「跟随系统」；固定档存盘再读保持所选语言；存盘代号
+    /// 与窗口推送共用同一写法。
+    #[test]
+    fn ui_language_is_backward_compatible_and_roundtrips() {
+        // 旧版文件（没有语言字段）缺省落 Auto。
+        let old = r#"{"position":"bottom_right","sound":true,"voice":true,"voice_volume":80}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.ui_language, UiLanguage::Auto);
+        // 整份空 JSON（其余字段全默认）同样落 Auto。
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.ui_language, UiLanguage::Auto);
+        // 固定档往返 + 存盘代号（serde snake_case：auto / zh_cn / zh_tw / en，
+        // 与窗口推送用的 Lang::code 一一对应）。
+        for (code, lang) in [
+            ("auto", UiLanguage::Auto),
+            ("zh_cn", UiLanguage::ZhCn),
+            ("zh_tw", UiLanguage::ZhTw),
+            ("en", UiLanguage::En),
+        ] {
+            let settings = Settings {
+                ui_language: lang,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(&format!(r#""ui_language":"{code}""#)), "{json}");
+            let back: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.ui_language, lang);
+        }
+    }
+
+    /// 自启失败原因的三语文案（第 2 波）：缺后台文件与平台不支持两档各有
+    /// 三语句子；系统命令原文按「失败：原文」句式拼入不翻译。
+    #[test]
+    fn autostart_errors_have_three_language_variant() {
+        use agentbell_core::i18n::Lang;
+        for lang in Lang::all() {
+            let missing = autostart_error_text(AutostartFailure::BackendMissing, lang);
+            let unsupported = autostart_error_text(AutostartFailure::Unsupported, lang);
+            match lang {
+                Lang::ZhCn => {
+                    assert_eq!(missing, "找不到后台程序文件");
+                    assert!(unsupported.contains("docs/cross-platform-plan.md"));
+                }
+                Lang::ZhTw => {
+                    assert_eq!(missing, "找不到背景程式檔案");
+                    assert!(!missing.contains('后'), "繁中不得混入简体字形：{missing}");
+                }
+                Lang::En => {
+                    assert_eq!(missing, "The background executable was not found");
+                    assert!(unsupported.to_lowercase().contains("startup"), "{unsupported}");
+                }
+            }
+            let system = autostart_error_text(AutostartFailure::System("reg failed".into()), lang);
+            assert!(system.contains("reg failed"), "{lang:?}: {system}");
+        }
     }
 
     // ---------------- 按助手区分声音 / 按助手关闭提醒（3.4 / 2.7） ----------------
@@ -4628,31 +4884,33 @@ mod tests {
 
     /// 导入校验（纯逻辑）：完整设置能解析回来；JSON 写坏、字段值改乱、
     /// 根本不是 AgentBell 的设置都要明确报错——导入绝不静默退回默认
-    /// （与启动读取的兜底路数刻意不同）。
+    /// （与启动读取的兜底路数刻意不同）。报错按传入语言（简中断言原句）。
     #[test]
     fn parse_imported_accepts_valid_and_rejects_broken() {
+        use agentbell_core::i18n::Lang;
+        let lang = Lang::ZhCn;
         // 与导出同构的完整设置：能原样解析回来。
         let mut settings = Settings::default();
         settings.sound = false;
         settings.voice_volume = 55;
         settings.muted_agents = vec!["codex".into()];
         let raw = serde_json::to_string_pretty(&settings).unwrap();
-        let parsed = parse_imported(&raw).expect("导出的设置应能通过导入校验");
+        let parsed = parse_imported(&raw, lang).expect("导出的设置应能通过导入校验");
         assert!(!parsed.sound);
         assert_eq!(parsed.voice_volume, 55);
         assert_eq!(parsed.muted_agents, vec!["codex".to_string()]);
 
         // 手改档位值改乱的文件：明确报错，信息里说清是设置内容的问题。
-        let err = parse_imported(r#"{ "position": "bogus_spot" }"#).unwrap_err();
+        let err = parse_imported(r#"{ "position": "bogus_spot" }"#, lang).unwrap_err();
         assert!(err.contains("设置"), "报错应指向内容不是设置：{err}");
         assert!(!err.contains("JSON"), "语法没坏就不该报成 JSON 问题：{err}");
 
         // JSON 本身写坏：报错信息指向 JSON 问题。
-        let err = parse_imported("{ not json").unwrap_err();
+        let err = parse_imported("{ not json", lang).unwrap_err();
         assert!(err.contains("JSON"), "语法错应报 JSON 问题：{err}");
 
         // 根本不是对象（如一份纯文本）：同样明确报错。
-        assert!(parse_imported("just a note").is_err());
+        assert!(parse_imported("just a note", lang).is_err());
     }
 
     /// 选错文件的拦截（复核发现的漏洞）：设置声明允许缺字段取默认、多余
@@ -4662,29 +4920,37 @@ mod tests {
     /// 文件（手写文件带备注字段之类）照常放行。
     #[test]
     fn parse_imported_rejects_empty_and_unknown_only_objects() {
+        use agentbell_core::i18n::Lang;
+        let lang = Lang::ZhCn;
         // 全是认不出的字段：别的软件的 JSON 配置文件长这样。
-        let err = parse_imported(r#"{ "foo": 1, "bar": "baz" }"#).unwrap_err();
+        let err = parse_imported(r#"{ "foo": 1, "bar": "baz" }"#, lang).unwrap_err();
         assert!(
             err.contains("不是 AgentBell 的设置"),
             "选错文件应明确报错：{err}"
         );
         // 空对象：同样会解析成全默认，必须拦下。
-        let err = parse_imported("{}").unwrap_err();
+        let err = parse_imported("{}", lang).unwrap_err();
         assert!(
             err.contains("不是 AgentBell 的设置"),
             "空对象应明确报错：{err}"
         );
         // 数组、数字、null 这类非对象 JSON 同样拒绝。
-        assert!(parse_imported("[1,2,3]").is_err());
-        assert!(parse_imported("42").is_err());
-        assert!(parse_imported("null").is_err());
+        assert!(parse_imported("[1,2,3]", lang).is_err());
+        assert!(parse_imported("42", lang).is_err());
+        assert!(parse_imported("null", lang).is_err());
 
         // 放行边界：认出至少一个设置字段就继续按声明校验（含未知备注字段
         // 不影响）；只写一个合法字段的半份文件也能通过并带出默认值。
-        let parsed = parse_imported(r#"{ "sound": false, "note": "备注" }"#)
+        let parsed = parse_imported(r#"{ "sound": false, "note": "备注" }"#, lang)
             .expect("含已知字段的文件应放行");
         assert!(!parsed.sound);
         assert_eq!(parsed.voice_volume, 80, "缺失字段照常取默认");
+
+        // 第 2 波：报错三语——英文档的报错也说清「不是 AgentBell 的设置」。
+        let en_err = parse_imported("{}", Lang::En).unwrap_err();
+        assert!(en_err.contains("AgentBell"), "{en_err}");
+        let tw_err = parse_imported("{}", Lang::ZhTw).unwrap_err();
+        assert!(tw_err.contains("設定"), "{tw_err}");
     }
 
     /// 已知字段清单的来源守住：清单从设置声明自身序列化得来，绝不能退化

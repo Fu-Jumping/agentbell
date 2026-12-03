@@ -4342,12 +4342,14 @@ mod tests {
         );
     }
 
-    /// 三语播报拼句 + 占位项目跳过（第 4 波自动检查）：简中 / 繁中 / 英文三档
-    /// 的含项目名念法各拼一句真实项目名；三语占位项目名（简中「本机 / 未命名
-    /// 项目」、繁中「本機 / 未命名專案」、英文「This device / Unnamed project /
-    /// Local / Untitled Project」）在各语言档下都自动省略，绝不念出占位词。
+    /// 五语播报拼句 + 占位项目跳过（第 4 波自动检查，12-03 补日文、西文两档）：
+    /// 简中 / 繁中 / 英文 / 日文 / 西文五档的含项目名念法各拼一句真实项目名；
+    /// 各语言的占位项目名（简中「本机 / 未命名项目」、繁中「本機 / 未命名專案」、
+    /// 英文「This device / Unnamed project / Local / Untitled Project」、日文
+    /// 「この PC / 無題プロジェクト」、西文「Este equipo / Proyecto sin nombre」）
+    /// 在任何语言档下都自动省略，绝不念出占位词。
     #[test]
-    fn speech_placeholder_projects_skipped_in_three_languages() {
+    fn speech_placeholder_projects_skipped_in_five_languages() {
         use crate::settings::UiLanguage;
         let (st, _audio_rx) = state();
         st.settings.lock().unwrap().voice_speech_format = VoiceSpeechFormat::WithProject;
@@ -4392,6 +4394,34 @@ mod tests {
                 st.build_speech(&reminder_for_speech("completed", project, "Title")),
                 "WorkBuddy has finished in conversation \"Title\"",
                 "英文档占位项目「{project}」应省略"
+            );
+        }
+
+        // 日文档：模板换日文，日文占位词（连同简中 / 英文 / 西文写法）同样全省略。
+        st.settings.lock().unwrap().ui_language = UiLanguage::Ja;
+        assert_eq!(
+            st.build_speech(&reminder_for_speech("completed", "proj-a", "タイトル")),
+            "proj-a で WorkBuddyが完了しました。会話「タイトル」"
+        );
+        for project in ["", "本机", "この PC", "無題プロジェクト", "This device", "Este equipo"] {
+            assert_eq!(
+                st.build_speech(&reminder_for_speech("completed", project, "タイトル")),
+                "WorkBuddyが完了しました。会話「タイトル」",
+                "日文档占位项目「{project}」应省略"
+            );
+        }
+
+        // 西文档：模板换西文，西文占位词（连同简中 / 英文 / 日文写法）同样全省略。
+        st.settings.lock().unwrap().ui_language = UiLanguage::Es;
+        assert_eq!(
+            st.build_speech(&reminder_for_speech("completed", "proj-a", "Título")),
+            "WorkBuddy ha terminado en proj-a, conversación \"Título\""
+        );
+        for project in ["", "本机", "Este equipo", "Proyecto sin nombre", "This device", "この PC"] {
+            assert_eq!(
+                st.build_speech(&reminder_for_speech("completed", project, "Título")),
+                "WorkBuddy ha terminado en la conversación \"Título\"",
+                "西文档占位项目「{project}」应省略"
             );
         }
     }

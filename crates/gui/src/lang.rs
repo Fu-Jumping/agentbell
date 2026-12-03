@@ -1,7 +1,7 @@
-//! 系统显示语言探测（第 2 波多语言骨架）：把「跟随系统语言」档落到三语。
+//! 系统显示语言探测（第 2 波多语言骨架）：把「跟随系统语言」档落到具体语言。
 //!
 //! - Windows：读系统显示语言（GetUserDefaultUILanguage），繁体中文地区
-//!   （台湾/香港/澳门/繁体通用）映射繁中，其余中文映射简中，非中文映射英文；
+//!   （台湾/香港/澳门/繁体通用）映射繁中，其余中文映射简中，日语映射日文，西语
 //! - 非 Windows：读 LC_ALL / LC_MESSAGES / LANG 环境变量，同一套映射纯函数
 //!   （在 core::i18n）负责判定。
 //! 探测结果进程内缓存（OnceLock）：「跟随系统」档在每次取生效语言时直接拿
@@ -32,7 +32,7 @@ pub fn detect_system_lang() -> Lang {
     }
 }
 
-/// Windows：读系统显示语言（LANGID）映射三语。
+/// Windows：读系统显示语言（LANGID）映射到支持的语言。
 #[cfg(windows)]
 fn lang_from_windows_ui_language() -> Option<Lang> {
     use windows::Win32::Globalization::GetUserDefaultUILanguage;

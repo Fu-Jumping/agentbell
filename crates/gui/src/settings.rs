@@ -636,7 +636,7 @@ pub enum BeepTone {
 }
 
 /// 界面语言档（第 2 波多语言）：跟随系统语言（默认）/固定简体中文/固定
-/// 繁体中文/固定英文。三语覆盖桌面全界面与后台文案（托盘、系统通知、
+/// 繁体中文/固定英文/固定日文/固定西班牙文。五种语言覆盖桌面全界面与后台文案（托盘、系统通知、
 /// 配额告警、测试提醒、报错与 CSV 导出）。「跟随系统」档的探测不在本结构
 /// 的 Default 里做（Default 必须零耗时、不做系统调用），取生效语言时由
 /// `crate::lang::system_lang()` 现场解析并缓存。
@@ -2236,7 +2236,7 @@ pub fn hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Valu
     state.hotkey_status()
 }
 
-/// 设置页「嗓音」下拉的数据：本机已装的三语可用人声（简中/繁中/英文，条目
+/// 设置页「嗓音」下拉的数据：本机已装的五语可用人声（简中/繁中/英文/日文/西文，条目
 /// 带语种标识，第 4 波）——界面据此在下拉里区分语种，不再只列中文人声。
 /// 朗读接口在本机枚举，全程不联网；枚举失败返回空列表，界面据此隐藏该选项。
 #[tauri::command]
@@ -2252,8 +2252,10 @@ pub fn send_test(state: tauri::State<'_, Arc<AppState>>) {
 
 // ---------------- 设置窗口的界面状态（本次运行期间，不落盘） ----------------
 
-/// 主界面一级视图与列表页签的名单常量及回落归一化（单一事实源在 win.rs，
-/// 这里一并公开，方便主界面壳层与页面源码自动检查同处核对）。
+/// 主界面一级视图与列表页签的名单常量及回落归一化（单一事实源在 win.rs）。
+/// 正式代码一律直接走 `crate::win::…`；这里只给本模块的页面源码自动检查
+/// 转出一份，所以仅在测试构建里存在，免得正式程序里留着没人用的转出。
+#[cfg(test)]
 pub use crate::win::{
     normalize_main_tab, normalize_main_view, MAIN_DEFAULT_TAB, MAIN_DEFAULT_VIEW, MAIN_TAB_IDS,
     MAIN_VIEW_IDS,
@@ -2876,7 +2878,7 @@ mod tests {
         }
     }
 
-    // ---------------- 界面三语（第 3 波）：词典与翻译标记的源码检查 ----------------
+    // ---------------- 界面多语（第 3 波起，现为五语）：词典与翻译标记的源码检查 ----------------
 
     /// 多语词典的键清单与单个键的值共用这个取块函数：返回块头 `zh_cn: {`
     /// 之后、块尾独立一行 `    },` 之前的正文。书写约定：键值全部为
@@ -2979,7 +2981,7 @@ mod tests {
     }
 
     /// 每个绑定翻译标记（data-i18n 及其 -html / -title / -aria / -ph 变体）的
-    /// 元素都要能在词典里找到对应键，语言行放在「常规」页且恰为 4 档，
+    /// 元素都要能在词典里找到对应键，语言行放在「常规」页、是含 6 个选项的下拉框，
     /// 切语言立即生效并重建搜索清单（任务 D 的页面侧约定）。
     #[test]
     fn settings_page_every_i18n_marker_has_dict_key() {
@@ -5236,11 +5238,11 @@ mod tests {
     }
 
     /// 导入含英文 / 繁中人声的设置文件不被误清（第 4 波自动检查）：人声校验
-    /// 名单是三语（简中/繁中/英文），只要标识在本机名单里就原样保留——包括
+    /// 名单是本机认得的五语人声（简中/繁中/英文/日文/西文），只要标识在本机名单里就原样保留——包括
     /// 指向英文人声与繁中人声的标识；名单之外仍照常退回系统默认人声。
     #[test]
     fn prepare_imported_keeps_english_and_traditional_chinese_voices() {
-        // 三语名单：简中 Huihui、繁中 Hanhan/Yating 风格标识、英文 Zira/David 风格标识。
+        // 模拟的本机名单：简中 Huihui、繁中 Hanhan、英文 Zira 风格标识各一个。
         let voices = vec![
             "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0".to_string(),
             "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0".to_string(),

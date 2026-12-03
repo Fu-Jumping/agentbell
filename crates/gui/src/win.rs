@@ -2440,11 +2440,11 @@ mod tests {
         reminder
     }
 
-    /// 出口翻译三语（纯逻辑）：事件标签、占位助手名、占位项目名与占位标题
+    /// 出口翻译五语（纯逻辑）：事件标签、占位助手名、占位项目名与占位标题
     /// 按语言换新；真实对话标题与外部原文（说明）原样保留；确认/跳转用的
     /// id 与落点字段不受翻译影响。
     #[test]
-    fn localized_display_translates_placeholders_in_three_languages() {
+    fn localized_display_translates_placeholders_in_five_languages() {
         use agentbell_core::i18n::Lang;
         for lang in Lang::all() {
             let shown = localized_display(&placeholder_reminder(), lang);

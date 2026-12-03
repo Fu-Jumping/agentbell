@@ -1,3 +1,4 @@
+use agentbell_core::i18n::Lang;
 use agentbell_core::{paths, VERSION};
 use crate::i18n_cli::{tr, trf, CliKey};
 use serde_json::{json, Map, Value};
@@ -1638,6 +1639,8 @@ export function apply(ctx) {{
       cwd: cwdOf(request?.agent),
       tool_name: request?.toolName,
       message: pickText(request?.displayReason) || pickText(request?.reason),
+      // 审批理由的多语言原文原样带上，由命令行按界面语言挑一句；上面那句 message 留给旧版命令行用。
+      message_i18n: [request?.displayReason ?? null, request?.reason ?? null],
     }})
     return next()
   }})
@@ -1646,6 +1649,79 @@ export function apply(ctx) {{
         cli = cli,
         pkg = DSH_PKG,
     )
+}
+
+/// 语言标签的统一写法：不分大小写，下划线当连字符（zh_CN 与 zh-CN 视为同一种）。
+fn normalize_language_tag(tag: &str) -> String {
+    tag.trim().to_lowercase().replace('_', "-")
+}
+
+/// 一条理由里按给定的语言写法顺序取一句：字符串直接用；对象按顺序找对应的语言。
+/// 先找写法完全对得上的，再找带地区后缀的（en 对 en-US、es 对 es-419）。
+/// 语言写法给空时取对象里的第一句。空白内容不算。
+fn text_for_preferences(value: &Value, preferences: &[&str]) -> Option<String> {
+    let usable = |text: &str| (!text.trim().is_empty()).then(|| text.to_string());
+    match value {
+        Value::String(text) => usable(text),
+        Value::Object(object) => {
+            for loose in [false, true] {
+                for wanted in preferences {
+                    let wanted = normalize_language_tag(wanted);
+                    let found = object.iter().find(|(name, _)| {
+                        let tag = normalize_language_tag(name);
+                        tag == wanted || (loose && tag.starts_with(&format!("{wanted}-")))
+                    });
+                    if let Some(text) = found.and_then(|(_, value)| value.as_str()).and_then(usable) {
+                        return Some(text);
+                    }
+                }
+            }
+            if preferences.is_empty() {
+                return object.values().find_map(|value| value.as_str().and_then(usable));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// 审批理由的多语言原文 → 按界面语言挑一句，挑不到返回 None。
+///
+/// DSH 给的每条理由可能是字符串，也可能是 `{ en, zh, … }` 这样的多语言对象；
+/// 插件把它们原样放进 message_i18n（展示用的理由在前、原始理由在后）。
+/// 先看展示用的理由、再看原始理由；同一条理由里按「当前界面的语言 → 中文 → 英文 → 第一句」挑。
+pub(crate) fn pick_approval_text(values: &[Value], lang: Lang) -> Option<String> {
+    let preferences: &[&str] = match lang {
+        Lang::ZhCn => &["zh", "zh-cn", "zh-hans"],
+        Lang::ZhTw => &["zh-tw", "zh-hant", "zh-hk"],
+        Lang::En => &["en"],
+        Lang::Ja => &["ja"],
+        Lang::Es => &["es"],
+    };
+    values.iter().find_map(|value| {
+        text_for_preferences(value, preferences)
+            .or_else(|| text_for_preferences(value, &["zh", "zh-cn", "zh-hans", "en"]))
+            .or_else(|| text_for_preferences(value, &[]))
+    })
+}
+
+/// 把 DSH 审批理由换成界面语言的那一句，写回 message。
+/// 插件没带原文或一句都挑不出时不动原样，返回 false。
+pub(crate) fn apply_dsh_approval_language(payload: &mut Value, lang: Lang) -> bool {
+    let Some(values) = payload
+        .get("message_i18n")
+        .and_then(|value| value.as_array())
+        .cloned()
+    else {
+        return false;
+    };
+    match pick_approval_text(&values, lang) {
+        Some(text) => {
+            payload["message"] = Value::String(text);
+            true
+        }
+        None => false,
+    }
 }
 
 /// 跑一条外部命令并限时收集输出：pnpm 卡住时不能让 agentbell-cli 一起挂住。
@@ -1885,10 +1961,19 @@ pub fn dsh_health() -> Value {
         .as_ref()
         .map(|dir| dir.join("node_modules").join(DSH_PKG).exists())
         .unwrap_or(false);
+    // 插件是否带上了审批理由的多语言原文；旧版插件没有，审批文案只会按中文 / 英文挑。
+    let approval_i18n_ok = std::fs::read_to_string(root.join("lib").join("index.js"))
+        .map(|script| script.contains("message_i18n"))
+        .unwrap_or(false);
 
     let detail = match (&profile, package_ok, registered, linked) {
         (Some(name), true, true, true) => {
-            trf(CliKey::HealthDshRegistered, &[name, DSH_PKG])
+            let registered = trf(CliKey::HealthDshRegistered, &[name, DSH_PKG]);
+            if approval_i18n_ok {
+                registered
+            } else {
+                format!("{registered}{}", tr(CliKey::HealthDshOldPluginSuffix))
+            }
         }
         (Some(name), _, _, _) => trf(
             CliKey::HealthDshProfile,
@@ -1908,7 +1993,7 @@ pub fn dsh_health() -> Value {
     };
     json!({
         "item": trf(CliKey::ItemAgentIntegration, &["DSH"]),
-        "status": if package_ok && registered && linked {
+        "status": if package_ok && registered && linked && approval_i18n_ok {
             "pass"
         } else {
             "warn"
@@ -1965,10 +2050,58 @@ mod dsh_tests {
         assert!(js.contains("session?.header?.cwd"));
         // 多语言文案对象要转成字符串再上报。
         assert!(js.contains("pickText"));
+        // 审批理由的各语言原文要原样带上，命令行才能按界面语言挑。
+        assert!(js.contains("message_i18n: [request?.displayReason ?? null, request?.reason ?? null]"));
         // 子代理的结束不该逐条弹卡片；去重也要按会话分开记。
         assert!(js.contains("isTopLevel"));
         assert!(js.contains("header.origin === 'subagent'") || js.contains("origin === 'subagent'"));
         assert!(js.contains("lastTurnByAgent"));
+    }
+
+    /// 审批理由按界面语言挑：有当前语言就用当前语言，没有就退到中文、英文。
+    #[test]
+    fn approval_text_follows_interface_language() {
+        let values = [
+            json!({ "en": "Run the command?", "zh": "运行这条命令？", "zh-TW": "執行這個指令？" }),
+            json!("raw reason"),
+        ];
+        let pick = |lang| pick_approval_text(&values, lang);
+        assert_eq!(pick(Lang::ZhCn).as_deref(), Some("运行这条命令？"));
+        assert_eq!(pick(Lang::ZhTw).as_deref(), Some("執行這個指令？"));
+        assert_eq!(pick(Lang::En).as_deref(), Some("Run the command?"));
+        // 没有日语、西班牙语：先退中文，再退英文，都不用动后面那条原始理由。
+        assert_eq!(pick(Lang::Ja).as_deref(), Some("运行这条命令？"));
+        assert_eq!(pick(Lang::Es).as_deref(), Some("运行这条命令？"));
+        // 语言标签不分大小写、下划线与连字符等同。
+        let values = [json!({ "JA_jp": "このコマンドを実行しますか？", "es-419": "¿Ejecutar?" })];
+        assert_eq!(pick_approval_text(&values, Lang::Ja).as_deref(), Some("このコマンドを実行しますか？"));
+        assert_eq!(pick_approval_text(&values, Lang::Es).as_deref(), Some("¿Ejecutar?"));
+    }
+
+    /// 展示理由挑不出时退到后面那条；一句都用不上时原来的 message 保持不动。
+    #[test]
+    fn approval_text_falls_back_then_leaves_message_alone() {
+        let values = [json!({ "fr": "Lancer ?" }), Value::Null, json!("   ")];
+        // 只有法语：退到对象里的第一句，总比空白强。
+        assert_eq!(pick_approval_text(&values, Lang::En).as_deref(), Some("Lancer ?"));
+        assert_eq!(pick_approval_text(&[Value::Null, json!("")], Lang::En), None);
+
+        let mut payload = json!({
+            "message": "运行这条命令？",
+            "message_i18n": [{ "ja": "このコマンドを実行しますか？", "zh": "运行这条命令？" }],
+        });
+        assert!(apply_dsh_approval_language(&mut payload, Lang::Ja));
+        assert_eq!(payload["message"], "このコマンドを実行しますか？");
+
+        // 旧版插件不带原文：保持原样。
+        let mut payload = json!({ "message": "保持原样" });
+        assert!(!apply_dsh_approval_language(&mut payload, Lang::Ja));
+        assert_eq!(payload["message"], "保持原样");
+
+        // 原文一句都用不上：也保持原样。
+        let mut payload = json!({ "message": "保持原样", "message_i18n": [null, "  "] });
+        assert!(!apply_dsh_approval_language(&mut payload, Lang::En));
+        assert_eq!(payload["message"], "保持原样");
     }
 
     #[test]

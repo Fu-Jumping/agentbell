@@ -354,7 +354,7 @@ fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
         let _ = std::fs::write(file, &raw);
     }
 
-    let payload: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    let mut payload: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
     if event == "prompt" {
         if let Some(hint) = mapping::map_prompt(&payload) {
             if !hint.session_id.is_empty() {
@@ -363,6 +363,10 @@ fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
         }
         // prompt 只记标题线索，不发提醒。
         return;
+    }
+    // DSH 的审批理由带各语言原文：按界面语言挑一句顶替默认的；旧版插件没带原文时保持原样。
+    if agent == "dsh" && event == "permission" {
+        integrations::apply_dsh_approval_language(&mut payload, lang());
     }
     let cached = mapping::session_id_of(&payload)
         .as_deref()

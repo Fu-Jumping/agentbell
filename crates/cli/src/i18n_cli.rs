@@ -9,7 +9,7 @@
 //! 改某种语言的译文时，占位符要与其他语言保持一致——自动检查会逐条核对。
 
 use agentbell_core::i18n::Lang;
-use crate::lang_pref;
+use agentbell_core::lang_pref;
 
 /// 词条编号：命令行工具里每一句固定文案一项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

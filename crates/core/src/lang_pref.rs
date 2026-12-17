@@ -1,17 +1,18 @@
-//! 命令行工具「这次该用哪种语言」的判断：与桌面程序的「界面语言」是同一份设置。
+//! 「这次该用哪种界面语言」的判断：与桌面程序的「界面语言」是同一份设置。
+//! 命令行与对话接入服务（agentbell-mcp）共用这个模块。
 //!
 //! 读数据目录 settings.json 里的 ui_language（存盘写法与桌面程序的 UiLanguage 一致：
 //! auto / zh_cn / zh_tw / en / ja / es）。选「跟随系统」、文件不存在或内容读不出来时，
 //! 按系统显示语言——与桌面程序读不出设置时退回默认档（跟随系统）的结果一致，
 //! 所以命令行与托盘程序说同一种语言，且桌面程序没在运行时命令行照样能判断。
-//! 一次命令行进程只需要判一次，结果进程内复用。
+//! 一次进程只需要判一次，结果进程内复用。
 
-use agentbell_core::i18n::Lang;
+use crate::i18n::Lang;
 // 两个平台各用只在自己那边用到的转换函数，按平台引入，避免另一边报「引入未使用」。
 #[cfg(windows)]
-use agentbell_core::i18n::lang_from_langid;
+use crate::i18n::lang_from_langid;
 #[cfg(not(windows))]
-use agentbell_core::i18n::lang_from_env_value;
+use crate::i18n::lang_from_env_value;
 use std::sync::OnceLock;
 
 static RESOLVED: OnceLock<Lang> = OnceLock::new();
@@ -23,7 +24,7 @@ pub fn lang() -> Lang {
 
 fn resolve() -> Lang {
     let system = system_lang();
-    match std::fs::read_to_string(agentbell_core::paths::data_dir().join("settings.json")) {
+    match std::fs::read_to_string(crate::paths::data_dir().join("settings.json")) {
         Ok(raw) => resolve_from_settings_json(&raw, system),
         Err(_) => system,
     }

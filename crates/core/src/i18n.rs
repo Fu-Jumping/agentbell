@@ -243,6 +243,24 @@ pub enum Key {
     ToolConfirmHead,
     // ---- 设置页「试念」示例句 ----
     VoicePreview,
+    // ---- 对话接入服务（agentbell-mcp）：工具与参数描述、报错 ----
+    McpToolNotifyDesc,
+    McpToolNotifyAgent,
+    McpToolNotifyEvent,
+    McpToolNotifyTitle,
+    McpToolNotifyMessage,
+    McpToolNotifySessionId,
+    McpToolNotifyCwd,
+    McpToolStatusDesc,
+    McpToolAckDesc,
+    McpToolListPendingDesc,
+    McpToolMuteDesc,
+    McpToolMuteMinutes,
+    McpErrMissingCallName,
+    McpErrUnknownMethod,
+    McpErrUnknownTool,
+    McpErrUnsupportedEvent,
+    McpErrBackendUnreachable,
 }
 
 /// 取一条词条的五个语言版本：(简中, 繁中, 英文, 日语, 西班牙语)。
@@ -1020,6 +1038,127 @@ const fn entry(
             "AgentBell の音声テストです。これはサンプルメッセージです。",
             "Prueba de voz de AgentBell, esta es una frase de ejemplo.",
         ),
+        // ---- 对话接入服务（agentbell-mcp）----
+        // 简中列与改动前 agentbell-mcp 写死的描述逐字一致。
+        Key::McpToolNotifyDesc => (
+            "向 AgentBell 发送一条提醒（完成/待处理/异常），由后台弹出置顶卡片并语音播报。需 agentbell.exe 正在运行。",
+            "向 AgentBell 傳送一則提醒（完成／待處理／異常），由背景彈出置頂卡片並語音播報。需要 agentbell.exe 正在執行。",
+            "Send a reminder to AgentBell (completed / needs_input / error); the background app pops up an always-on-top card and announces it by voice. agentbell.exe must be running.",
+            "AgentBell に通知を送信します（完了／要対応／エラー）。バックグラウンドが最前面のカードを表示し、音声で読み上げます。agentbell.exe の起動が必要です。",
+            "Envía un recordatorio a AgentBell (completed / needs_input / error); la aplicación en segundo plano muestra una tarjeta siempre visible y lo anuncia por voz. agentbell.exe debe estar en ejecución.",
+        ),
+        Key::McpToolNotifyAgent => (
+            "智能体标识，如 codex、zcode、qoder、workbuddy、dsh",
+            "智能體識別碼，如 codex、zcode、qoder、workbuddy、dsh",
+            "Agent identifier, e.g. codex, zcode, qoder, workbuddy, dsh",
+            "エージェント識別子（例：codex、zcode、qoder、workbuddy、dsh）",
+            "Identificador del agente, p. ej. codex, zcode, qoder, workbuddy, dsh",
+        ),
+        Key::McpToolNotifyEvent => (
+            "提醒类型，默认 completed",
+            "提醒類型，預設 completed",
+            "Reminder type, defaults to completed",
+            "通知の種類（既定値は completed）",
+            "Tipo de recordatorio; por defecto completed",
+        ),
+        Key::McpToolNotifyTitle => (
+            "对话标题，建议 40 字以内",
+            "對話標題，建議 40 字以內",
+            "Conversation title, keep it within about 40 characters",
+            "会話のタイトル（40 文字以内を推奨）",
+            "Título de la conversación; se recomienda 40 caracteres o menos",
+        ),
+        Key::McpToolNotifyMessage => (
+            "补充信息，200 字以内",
+            "補充資訊，200 字以內",
+            "Additional details, up to 200 characters",
+            "補足情報（200 文字以内）",
+            "Información adicional, hasta 200 caracteres",
+        ),
+        Key::McpToolNotifySessionId => (
+            "会话 ID，用于去重",
+            "工作階段 ID，用於去重",
+            "Session ID, used for deduplication",
+            "セッション ID（重複排除に使用）",
+            "ID de sesión, se usa para evitar duplicados",
+        ),
+        Key::McpToolNotifyCwd => (
+            "项目目录",
+            "專案目錄",
+            "Project directory",
+            "プロジェクトのディレクトリ",
+            "Directorio del proyecto",
+        ),
+        Key::McpToolStatusDesc => (
+            "查询 AgentBell 后台状态：当前提醒、待处理数量、是否静音。",
+            "查詢 AgentBell 背景狀態：目前提醒、待處理數量、是否靜音。",
+            "Query the AgentBell background status: current reminder, pending count and mute state.",
+            "AgentBell のバックグラウンド状態を照会します（現在の通知、未対応件数、ミュート状態）。",
+            "Consulta el estado del servicio en segundo plano de AgentBell: recordatorio actual, pendientes y silencio.",
+        ),
+        Key::McpToolAckDesc => (
+            "确认当前提醒，关闭卡片并清空待处理计数。",
+            "確認目前提醒，關閉卡片並清空待處理計數。",
+            "Acknowledge the current reminder: closes the card and clears the pending count.",
+            "現在の通知を確認し、カードを閉じて未対応カウントをクリアします。",
+            "Confirma el recordatorio actual: cierra la tarjeta y pone el contador de pendientes a cero.",
+        ),
+        Key::McpToolListPendingDesc => (
+            "查看当前未确认的提醒摘要。",
+            "查看目前未確認的提醒摘要。",
+            "Show a summary of the reminders not yet acknowledged.",
+            "未確認の通知の概要を表示します。",
+            "Muestra un resumen de los recordatorios aún sin confirmar.",
+        ),
+        Key::McpToolMuteDesc => (
+            "静音提示音与语音指定分钟数（缺省 30 分钟）；minutes 传 0 表示取消静音。卡片仍会显示。",
+            "靜音提示音與語音指定分鐘數（預設 30 分鐘）；minutes 傳 0 表示取消靜音。卡片仍會顯示。",
+            "Mute the alert sound and voice for a number of minutes (default 30); pass 0 to unmute. The card still shows.",
+            "通知音と音声を指定した分数だけミュートします（既定 30 分）。minutes に 0 を渡すとミュート解除。カード自体は表示されます。",
+            "Silencia el sonido de alerta y la voz durante los minutos indicados (30 por defecto); pase 0 para reactivar el sonido. La tarjeta sigue apareciendo.",
+        ),
+        Key::McpToolMuteMinutes => (
+            "静音时长（分钟），0 取消静音",
+            "靜音時長（分鐘），0 取消靜音",
+            "Mute duration in minutes; 0 unmutes",
+            "ミュート時間（分）。0 で解除",
+            "Duración del silencio en minutos; 0 reactiva el sonido",
+        ),
+        Key::McpErrMissingCallName => (
+            "缺少 tools/call.name",
+            "缺少 tools/call.name",
+            "Missing tools/call.name",
+            "tools/call.name がありません",
+            "Falta tools/call.name",
+        ),
+        Key::McpErrUnknownMethod => (
+            "未知方法：{}",
+            "未知方法：{}",
+            "Unknown method: {}",
+            "不明なメソッド：{}",
+            "Método desconocido: {}",
+        ),
+        Key::McpErrUnknownTool => (
+            "未知工具：{}",
+            "未知工具：{}",
+            "Unknown tool: {}",
+            "不明なツール：{}",
+            "Herramienta desconocida: {}",
+        ),
+        Key::McpErrUnsupportedEvent => (
+            "不支持的事件类型：{}",
+            "不支援的事件類型：{}",
+            "Unsupported event type: {}",
+            "対応していないイベントの種類：{}",
+            "Tipo de evento no admitido: {}",
+        ),
+        Key::McpErrBackendUnreachable => (
+            "后台未运行或不可达：{}",
+            "背景未執行或無法連線：{}",
+            "The background app is not running or unreachable: {}",
+            "バックグラウンドが起動していないか到達できません：{}",
+            "La aplicación en segundo plano no está en ejecución o no responde: {}",
+        ),
     }
 }
 
@@ -1299,7 +1438,13 @@ mod tests {
             Key::EventNotify, Key::SpeechCompleted, Key::SpeechNeedsInput, Key::SpeechError,
             Key::SpeechUsage, Key::SpeechGeneric, Key::SpeechFmtStandard,
             Key::SpeechFmtWithProject, Key::SpeechDetailsConfirm, Key::SpeechDetailsReason,
-            Key::ToolConfirmHead, Key::VoicePreview,
+            Key::ToolConfirmHead, Key::VoicePreview, Key::McpToolNotifyDesc,
+            Key::McpToolNotifyAgent, Key::McpToolNotifyEvent, Key::McpToolNotifyTitle,
+            Key::McpToolNotifyMessage, Key::McpToolNotifySessionId, Key::McpToolNotifyCwd,
+            Key::McpToolStatusDesc, Key::McpToolAckDesc, Key::McpToolListPendingDesc,
+            Key::McpToolMuteDesc, Key::McpToolMuteMinutes, Key::McpErrMissingCallName,
+            Key::McpErrUnknownMethod, Key::McpErrUnknownTool, Key::McpErrUnsupportedEvent,
+            Key::McpErrBackendUnreachable,
         ];
         for key in keys {
             let (zh_cn, zh_tw, en, ja, es) = entry(key);

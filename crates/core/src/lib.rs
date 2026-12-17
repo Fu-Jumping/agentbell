@@ -2,6 +2,7 @@ pub mod event;
 pub mod handoff;
 pub mod i18n;
 pub mod ipc;
+pub mod lang_pref;
 pub mod mapping;
 pub mod paths;
 pub mod session;

@@ -1,6 +1,7 @@
 //! 自动检查：命令行源码里给人看的文字都必须走五语词典，不允许残留没翻译的中文。
 //!
-//! 扫描 main.rs、integrations.rs、codex_health.rs 三份源码里的字符串字面量。
+//! 扫描 main.rs、integrations.rs、codex_health.rs（命令行）与对话接入服务的
+//! main.rs（crates/mcp）四份源码里的字符串字面量。
 //! 下面几种不算漏翻：
 //! - 注释；
 //! - 测试代码；
@@ -12,6 +13,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("main.rs", include_str!("main.rs")),
     ("integrations.rs", include_str!("integrations.rs")),
     ("codex_health.rs", include_str!("codex_health.rs")),
+    (
+        "mcp/main.rs",
+        include_str!("../../../crates/mcp/src/main.rs"),
+    ),
 ];
 
 /// 写给别的程序读的内容：插件清单与市场清单里的介绍、补丁文件开头的说明。

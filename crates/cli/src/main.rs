@@ -3,7 +3,7 @@ use agentbell_core::{ipc, mapping, paths, session, usage, util};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
 use i18n_cli::{tr, trf, CliKey};
-use lang_pref::lang;
+use agentbell_core::lang_pref::lang;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 mod codex_health;
 mod i18n_cli;
 mod integrations;
-mod lang_pref;
 
 #[cfg(test)]
 mod i18n_audit;

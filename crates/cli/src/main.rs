@@ -19,6 +19,9 @@ mod i18n_audit;
 #[cfg(test)]
 mod skill_md_tests;
 
+#[cfg(test)]
+mod uninstall_app_tests;
+
 /// 技能包内嵌进程序：安装时不依赖源码目录是否存在。
 /// 中英两份：zh_cn / zh_tw 写中文那份，en / ja / es 写英文那份。
 /// 用 static 而不是 const：const 会在每个使用点内联一份字面量副本，指针比对会失效。
@@ -92,6 +95,15 @@ enum Cmd {
         agent: String,
         #[arg(long, help = tr(CliKey::HelpDryRun))]
         dry_run: bool,
+    },
+    #[command(about = tr(CliKey::HelpCmdUninstallApp))]
+    UninstallApp {
+        #[arg(long, help = tr(CliKey::HelpDryRun))]
+        dry_run: bool,
+        #[arg(long, help = tr(CliKey::HelpUninstallAppYes))]
+        yes: bool,
+        #[arg(long, help = tr(CliKey::HelpUninstallAppPurgeData))]
+        purge_data: bool,
     },
     #[command(about = tr(CliKey::HelpCmdSetup))]
     Setup {
@@ -181,6 +193,17 @@ fn main() {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
                 eprintln!("{}", trf(CliKey::ErrUninstallFailed, &[&e.to_string()]));
+                std::process::exit(1);
+            }
+        },
+        Cmd::UninstallApp {
+            dry_run,
+            yes,
+            purge_data,
+        } => match run_uninstall_app(dry_run, yes, purge_data) {
+            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+            Err(e) => {
+                eprintln!("{}", trf(CliKey::ErrUninstallFailed, &[&e]));
                 std::process::exit(1);
             }
         },
@@ -508,17 +531,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
     // 覆盖前先让旧实例正常退出，避免托盘残留与文件占用
     let target_exe = target.join(paths::daemon_exe_name());
     if !changed.is_empty() && target_exe.exists() {
-        let _ = runtime().block_on(ipc::send_command("quit", json!({})));
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            if std::fs::OpenOptions::new()
-                .append(true)
-                .open(&target_exe)
-                .is_ok()
-            {
-                break;
-            }
-        }
+        ask_daemon_to_quit_and_wait(&target_exe);
     }
 
     let mut copied = Vec::new();
@@ -919,6 +932,413 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
     Ok(out)
 }
 
+/* ---------------- uninstall-app：卸载整个软件 ---------------- */
+
+/// 卸载动作（结构化）：纯函数只产出这个清单，执行层按类型落实、输出层按类型取词条。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UninstallAppAction {
+    /// 删除开机自启登记（仅当登记指向本次要删的安装目录里的后台程序）。
+    RemoveAutostart,
+    /// 让后台退出，并等它的 exe 可写。
+    StopDaemon,
+    /// 本程序自己也在安装目录里：先改名让位，退出后由延迟命令收尾。
+    RenameSelf { to_name: String },
+    /// 删除安装目录；leftover 是需要延迟命令删除的本程序改名文件（不在安装目录运行时为 None）。
+    DeleteInstallDir { leftover: Option<String> },
+    /// 删除数据目录（--purge-data 且没有被备份拒绝时才有）。
+    DeleteDataDir,
+}
+
+/// 自启登记的三种状态：要删、指向别处保留、本来就没登记。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutostartState {
+    Remove,
+    Kept,
+    Absent,
+}
+
+/// 算计划用的输入：所有事实由调用方从磁盘/注册表读好传入，纯函数只算不碰。
+#[derive(Debug, Clone)]
+struct UninstallAppInput {
+    install_dir: PathBuf,
+    current_exe: Option<PathBuf>,
+    /// 注册表 Run 键里 AgentBell 的值；没登记为 None。
+    autostart_value: Option<String>,
+    yes: bool,
+    purge_data: bool,
+    /// 数据目录 backups/ 里是否还有接入备份。
+    has_backups: bool,
+}
+
+/// 纯函数算出的决定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UninstallAppDecision {
+    /// 带 --yes 时要执行的动作清单；不带时为空（只输出计划）。
+    actions: Vec<UninstallAppAction>,
+    autostart: AutostartState,
+    /// purge 因还有备份被拒绝。
+    purge_refused: bool,
+    /// 本程序在安装目录里、需要自我改名（与 actions 是否为空无关，供展示计划用）。
+    renames_self: bool,
+}
+
+/// 路径文本归一化：全小写、正反斜杠统一，供 Windows 上大小写不敏感的比较。
+fn norm_path_text(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase().replace('/', "\\")
+}
+
+/// child 是否位于 parent 目录里（大小写不敏感）。
+fn is_inside_dir(child: &Path, parent: &Path) -> bool {
+    norm_path_text(child).starts_with(&format!("{}\\", norm_path_text(parent)))
+}
+
+/// 自启登记的值是否指向本次要删的安装目录里的后台程序。
+/// 大小写不敏感、容忍首尾引号；空值与没登记都算不指向。
+fn autostart_points_here(value: Option<&str>, install_dir: &Path, daemon_exe: &str) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let cleaned = value.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return false;
+    }
+    let registered = Path::new(cleaned);
+    let (Some(dir), Some(name)) = (registered.parent(), registered.file_name()) else {
+        return false;
+    };
+    norm_path_text(dir) == norm_path_text(install_dir)
+        && name.to_string_lossy().to_lowercase() == daemon_exe.to_lowercase()
+}
+
+/// 算卸载计划：只依据传入的事实决定做哪些动作，不读盘、不碰注册表。
+/// 没带 --yes 时动作清单为空（只展示计划）；有备份时拒绝 purge。
+fn plan_uninstall_app(input: &UninstallAppInput) -> UninstallAppDecision {
+    let daemon = paths::daemon_exe_name();
+    let autostart = if autostart_points_here(
+        input.autostart_value.as_deref(),
+        &input.install_dir,
+        daemon,
+    ) {
+        AutostartState::Remove
+    } else {
+        match input.autostart_value.as_deref() {
+            None => AutostartState::Absent,
+            Some(value) if value.trim().trim_matches('"').trim().is_empty() => {
+                AutostartState::Absent
+            }
+            Some(_) => AutostartState::Kept,
+        }
+    };
+    let self_in_install_dir = input
+        .current_exe
+        .as_deref()
+        .map(|exe| is_inside_dir(exe, &input.install_dir))
+        .unwrap_or(false);
+    let purge_refused = input.purge_data && input.has_backups;
+
+    let mut actions: Vec<UninstallAppAction> = Vec::new();
+    if autostart == AutostartState::Remove {
+        actions.push(UninstallAppAction::RemoveAutostart);
+    }
+    actions.push(UninstallAppAction::StopDaemon);
+    if self_in_install_dir {
+        let to_name = format!("{}.old", paths::cli_exe_name());
+        actions.push(UninstallAppAction::RenameSelf {
+            to_name: to_name.clone(),
+        });
+        actions.push(UninstallAppAction::DeleteInstallDir {
+            leftover: Some(to_name),
+        });
+    } else {
+        actions.push(UninstallAppAction::DeleteInstallDir { leftover: None });
+    }
+    if input.purge_data && !purge_refused {
+        actions.push(UninstallAppAction::DeleteDataDir);
+    }
+
+    UninstallAppDecision {
+        actions: if input.yes { actions } else { Vec::new() },
+        autostart,
+        purge_refused,
+        renames_self: self_in_install_dir,
+    }
+}
+
+/// 把决定翻成给人看的计划（每条一句话）。
+fn uninstall_app_plan_lines(
+    decision: &UninstallAppDecision,
+    input: &UninstallAppInput,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    match decision.autostart {
+        AutostartState::Remove => lines.push(tr(CliKey::UaAutostartRemoved).to_string()),
+        AutostartState::Kept => lines.push(trf(
+            CliKey::UaAutostartKept,
+            &[input.autostart_value.as_deref().unwrap_or_default()],
+        )),
+        AutostartState::Absent => lines.push(tr(CliKey::UaAutostartAbsent).to_string()),
+    }
+    lines.push(tr(CliKey::UaStopDaemon).to_string());
+    if decision.renames_self {
+        let to_name = format!("{}.old", paths::cli_exe_name());
+        lines.push(trf(CliKey::UaRenameSelf, &[&to_name]));
+    }
+    lines.push(trf(
+        CliKey::UaDeleteInstallDir,
+        &[&input.install_dir.to_string_lossy()],
+    ));
+    if input.purge_data && !decision.purge_refused {
+        lines.push(trf(CliKey::UaDeleteDataDir, &[&paths::data_dir().to_string_lossy()]));
+    }
+    if decision.purge_refused {
+        lines.push(tr(CliKey::UaPurgeRefused).to_string());
+    }
+    if !input.yes {
+        lines.push(tr(CliKey::UaNeedYes).to_string());
+    }
+    lines
+}
+
+/// 从 reg query 的输出里解析 AgentBell 的值。
+/// 行形如：AgentBell    REG_SZ    C:\...\agentbell.exe（值可能含空格，取类型名之后的部分）。
+/// 值名必须整词相等，避免误读 AgentBellBackup 之类的相邻登记；没有该值返回 None。
+#[cfg(windows)]
+fn parse_autostart_value(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        let mut parts = line.splitn(2, char::is_whitespace);
+        if parts.next() != Some("AgentBell") {
+            continue;
+        }
+        let rest = parts.next().unwrap_or("");
+        if let Some(type_at) = rest.find("REG_SZ") {
+            return Some(rest[type_at + "REG_SZ".len()..].trim().to_string());
+        }
+    }
+    None
+}
+
+/// Windows 注册表 Run 键里 AgentBell 的当前值；读不到（reg 失败、没有该值）返回 None。
+#[cfg(windows)]
+fn read_autostart_value() -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "AgentBell",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_autostart_value(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 数据目录 backups/ 里是否还有各助手的接入备份（目录里有任何条目就算有）。
+fn data_dir_has_backups() -> bool {
+    std::fs::read_dir(paths::backups_dir())
+        .map(|entries| entries.filter_map(|e| e.ok()).next().is_some())
+        .unwrap_or(false)
+}
+
+/// 让运行中的后台退出，并等它的 exe 可写。setup 覆盖文件、uninstall-app 删目录共用。
+fn ask_daemon_to_quit_and_wait(target_exe: &Path) {
+    let _ = runtime().block_on(ipc::send_command("quit", json!({})));
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if std::fs::OpenOptions::new()
+            .append(true)
+            .open(target_exe)
+            .is_ok()
+        {
+            break;
+        }
+    }
+}
+
+/// Windows 下不显示窗口地拉起收尾命令：等几秒后删掉本程序改名让出的文件，
+/// 并尽量清空安装目录。当前进程退出不影响它继续执行。
+#[cfg(windows)]
+fn spawn_late_cleanup(leftover: &Path, install_dir: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW：不让 cmd.exe 闪出黑框。
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // 用 ping 计时等 3 秒：timeout 在无交互控制台的子进程里会立即退出，等不够。
+    let script = format!(
+        "ping -n 4 127.0.0.1 >nul & del /f /q \"{leftover}\" & rmdir /s /q \"{dir}\"",
+        leftover = leftover.display(),
+        dir = install_dir.display(),
+    );
+    std::process::Command::new("cmd")
+        .args(["/C", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| trf(CliKey::ErrStartProgramFailed, &["cmd.exe", &e.to_string()]))
+}
+
+/// 卸载整个软件。不带 --yes（或 --dry-run）只输出计划；带了才真正动手删。
+fn run_uninstall_app(dry_run: bool, yes: bool, purge_data: bool) -> Result<Value, String> {
+    if !cfg!(windows) {
+        // 仅支持 Windows：其他平台还没有跨平台的安装与自启登记方案。
+        return Err(tr(CliKey::ErrUninstallAppWindowsOnly).into());
+    }
+    run_uninstall_app_windows(dry_run, yes, purge_data)
+}
+
+/// 非 Windows 不会走到这里（run_uninstall_app 已先行拒绝）。
+#[cfg(not(windows))]
+fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Result<Value, String> {
+    let _ = (dry_run, yes, purge_data);
+    unreachable!("run_uninstall_app refuses on non-Windows before calling this")
+}
+
+#[cfg(windows)]
+fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Result<Value, String> {
+    let install_dir = paths::install_dir();
+    let data_dir = paths::data_dir();
+    let input = UninstallAppInput {
+        current_exe: std::env::current_exe().ok(),
+        autostart_value: read_autostart_value(),
+        has_backups: data_dir_has_backups(),
+        install_dir: install_dir.clone(),
+        yes,
+        purge_data,
+    };
+    let decision = plan_uninstall_app(&input);
+    let plan = uninstall_app_plan_lines(&decision, &input);
+
+    if dry_run || !yes {
+        let mut out = json!({
+            "ok": true,
+            "executed": false,
+            "install_dir": install_dir.to_string_lossy(),
+            "data_dir": data_dir.to_string_lossy(),
+            "plan": plan,
+            "autostart": match decision.autostart {
+                AutostartState::Remove => "remove",
+                AutostartState::Kept => "kept",
+                AutostartState::Absent => "absent",
+            },
+            "purge_refused": decision.purge_refused,
+            "purge_data": purge_data,
+        });
+        if dry_run {
+            out["dry_run"] = json!(true);
+        }
+        return Ok(out);
+    }
+
+    let mut executed: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut residual: Option<Vec<String>> = None;
+    for action in decision.actions.clone() {
+        match action {
+            UninstallAppAction::RemoveAutostart => {
+                let output = std::process::Command::new("reg")
+                    .args([
+                        "delete",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "AgentBell",
+                        "/f",
+                    ])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !output.status.success() {
+                    return Err(trf(
+                        CliKey::ErrAutostartDeleteFailed,
+                        &[&String::from_utf8_lossy(&output.stderr)],
+                    ));
+                }
+                executed.push(tr(CliKey::UaAutostartRemoved).to_string());
+            }
+            UninstallAppAction::StopDaemon => {
+                let target_exe = install_dir.join(paths::daemon_exe_name());
+                if target_exe.exists() {
+                    ask_daemon_to_quit_and_wait(&target_exe);
+                }
+                executed.push(tr(CliKey::UaStopDaemon).to_string());
+            }
+            UninstallAppAction::RenameSelf { to_name } => {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                std::fs::rename(&exe, install_dir.join(&to_name))
+                    .map_err(|e| trf(CliKey::ErrRenameSelfFailed, &[&e.to_string()]))?;
+                executed.push(trf(CliKey::UaRenameSelf, &[&to_name]));
+            }
+            UninstallAppAction::DeleteInstallDir { leftover } => {
+                if !install_dir.exists() {
+                    notes.push(tr(CliKey::UaInstallDirMissing).to_string());
+                } else if let Some(name) = leftover {
+                    // 本程序占着自己的 exe 删不掉：改名让位后由脱离当前进程的
+                    // cmd.exe 等几秒收尾。残留只能等它执行完，这里不核对结果。
+                    let old = install_dir.join(&name);
+                    spawn_late_cleanup(&old, &install_dir)?;
+                } else {
+                    let _ = std::fs::remove_dir_all(&install_dir);
+                    if install_dir.exists() {
+                        let remaining: Vec<String> = std::fs::read_dir(&install_dir)
+                            .map(|entries| {
+                                entries
+                                    .filter_map(|e| e.ok())
+                                    .map(|e| e.path().to_string_lossy().to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !remaining.is_empty() {
+                            notes.push(trf(CliKey::UaDeletePartial, &[&remaining.join(tr(CliKey::SepItems))]));
+                            residual = Some(remaining);
+                        }
+                    }
+                }
+                executed.push(trf(
+                    CliKey::UaDeleteInstallDir,
+                    &[&install_dir.to_string_lossy()],
+                ));
+            }
+            UninstallAppAction::DeleteDataDir => {
+                // 动手前再核一遍备份（算计划到执行之间间隔虽短，删数据目录必须稳）。
+                if data_dir_has_backups() {
+                    notes.push(tr(CliKey::UaPurgeRefused).to_string());
+                } else {
+                    std::fs::remove_dir_all(&data_dir).map_err(|e| {
+                        trf(CliKey::ErrDeleteDirFailed, &[
+                            &data_dir.to_string_lossy(),
+                            &e.to_string(),
+                        ])
+                    })?;
+                    executed.push(trf(CliKey::UaDeleteDataDir, &[&data_dir.to_string_lossy()]));
+                }
+            }
+        }
+    }
+
+    let mut out = json!({
+        "ok": true,
+        "executed": true,
+        "install_dir": install_dir.to_string_lossy(),
+        "data_dir": data_dir.to_string_lossy(),
+        "plan": plan,
+        "actions": executed,
+        "autostart": match decision.autostart {
+            AutostartState::Remove => "remove",
+            AutostartState::Kept => "kept",
+            AutostartState::Absent => "absent",
+        },
+        "purge_refused": decision.purge_refused,
+        "purge_data": purge_data,
+    });
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
+    if let Some(remaining) = residual {
+        out["residual"] = json!(remaining);
+    }
+    Ok(out)
+}
+
 /// WorkBuddy 接入的多维自检：注册表、启用状态、市场、hooks、CLI、MCP、Skill。
 /// 只读取本机配置，不写入任何文件。
 fn workbuddy_health(home: &Path) -> Value {
@@ -1033,7 +1453,14 @@ fn doctor() -> Value {
     let status = runtime().block_on(ipc::send_command("status", json!({})));
     items.push(match &status {
         Ok(v) => json!({"item": tr(CliKey::ItemDaemonProcess), "status": "pass", "detail": v}),
-        Err(e) => json!({"item": tr(CliKey::ItemDaemonProcess), "status": "fail", "detail": e, "fix": trf(CliKey::FixStartDaemon, &[paths::daemon_exe_name()])}),
+        // 结论给一句通顺的话（后台没在运行、怎么办）；原始报错只作补充信息，不当结论。
+        Err(e) => json!({
+            "item": tr(CliKey::ItemDaemonProcess),
+            "status": "fail",
+            "detail": trf(CliKey::DaemonDownDetail, &[paths::daemon_exe_name()]),
+            "error": e,
+            "fix": trf(CliKey::FixStartDaemon, &[paths::daemon_exe_name()]),
+        }),
     });
 
     let config = zcode_config_path();
@@ -1139,7 +1566,8 @@ fn doctor() -> Value {
             "item": trf(CliKey::ItemAgentIntegration, &["Claude Code"]),
             "status": if cc_ok {"pass"} else {"warn"},
             "detail": cc_settings.to_string_lossy(),
-            "fix": trf(CliKey::FixRunInstall, &["claudecode"]),
+            // 通过的项不需要修复建议：fix 字段只在未通过时给出。
+            "fix": if cc_ok { Value::Null } else { json!(trf(CliKey::FixRunInstall, &["claudecode"])) },
         }));
 
         let qoder_registry = home
@@ -1159,7 +1587,7 @@ fn doctor() -> Value {
             "item": trf(CliKey::ItemAgentIntegration, &["Qoder CN"]),
             "status": if qoder_ok {"pass"} else {"warn"},
             "detail": qoder_registry.to_string_lossy(),
-            "fix": trf(CliKey::FixRunInstall, &["qodercn"]),
+            "fix": if qoder_ok { Value::Null } else { json!(trf(CliKey::FixRunInstall, &["qodercn"])) },
         }));
 
         items.push(workbuddy_health(&home));
@@ -1208,7 +1636,7 @@ fn doctor() -> Value {
                     if trae_skill { tr(CliKey::WordInstalled) } else { tr(CliKey::WordNotInstalled) },
                 ],
             ),
-            "fix": trf(CliKey::FixRunInstall, &["trae"]),
+            "fix": if trae_hook_count >= 3 && trae_skill { Value::Null } else { json!(trf(CliKey::FixRunInstall, &["trae"])) },
         }));
     }
 
@@ -1260,12 +1688,22 @@ fn print_doctor(report: &Value) {
                 .map(|d| d.to_string())
                 .unwrap_or_default();
             println!("[{mark}] {name}  {detail}");
-            if let Some(fix) = item
-                .get("fix")
-                .and_then(|f| f.as_str())
-                .filter(|f| !f.is_empty())
-            {
-                println!("{}", trf(CliKey::DoctorFixLine, &[fix]));
+            // 原始报错只是补充信息，放在结论下一行；通过时这一行也不出现。
+            if let Some(error) = item.get("error") {
+                println!(
+                    "{}",
+                    trf(CliKey::DoctorErrorLine, &[&error.to_string()])
+                );
+            }
+            // 只有警告和失败才给修复建议；通过的项不再显示「修复：…」。
+            if state != "pass" {
+                if let Some(fix) = item
+                    .get("fix")
+                    .and_then(|f| f.as_str())
+                    .filter(|f| !f.is_empty())
+                {
+                    println!("{}", trf(CliKey::DoctorFixLine, &[fix]));
+                }
             }
         }
     }

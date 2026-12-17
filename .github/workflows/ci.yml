@@ -53,5 +53,9 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
+      # 桌面程序在 Linux 上编译需要这些图形界面系统库，与上面 build 任务保持一致
+      - name: Install Tauri Linux system dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
       - name: cargo test
         run: cargo test --workspace

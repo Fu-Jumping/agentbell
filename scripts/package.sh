@@ -42,24 +42,11 @@ cp target/release/agentbell target/release/agentbell-cli target/release/agentbel
 # 复制伴随文件
 cp README.md LICENSE "$stage/"
 cp -R skills "$stage/"
-# 中文首页与两份跨平台文档由文档施工另行生成，仓库里可能还没有，不存在时跳过并提醒
-if [ -f README.zh-CN.md ]; then
-    cp README.zh-CN.md "$stage/"
-else
-    echo "提醒: README.zh-CN.md 尚未生成，本次打包跳过复制"
-fi
-if [ -f docs/cross-platform.md ]; then
-    mkdir -p "$stage/docs"
-    cp docs/cross-platform.md "$stage/docs/"
-else
-    echo "提醒: docs/cross-platform.md 尚未生成，本次打包跳过复制"
-fi
-if [ -f docs/zh-CN/cross-platform.md ]; then
-    mkdir -p "$stage/docs/zh-CN"
-    cp docs/zh-CN/cross-platform.md "$stage/docs/zh-CN/"
-else
-    echo "提醒: docs/zh-CN/cross-platform.md 尚未生成，本次打包跳过复制"
-fi
+# 中文首页与两份跨平台文档（仓库里的文档配对检查保证它们成对存在）
+cp README.zh-CN.md "$stage/"
+mkdir -p "$stage/docs/zh-CN"
+cp docs/cross-platform.md "$stage/docs/"
+cp docs/zh-CN/cross-platform.md "$stage/docs/zh-CN/"
 
 # 生成安装说明（英文版 INSTALL.txt 与中文版 INSTALL.zh-CN.txt 内容一一对应）
 cat > "$stage/INSTALL.txt" <<EOF
@@ -88,8 +75,10 @@ AgentBell ${version} (${os}-${arch}) Installation Guide
 4. Self check:
    ./agentbell-cli doctor
 
-5. Uninstall the whole app:
-   ./agentbell-cli uninstall-app
+5. Uninstall:
+   agentbell-cli uninstall-app is Windows-only for now. On macOS / Linux,
+   quit the app and delete its data directory (the install directory bin/ is
+   inside it). The location is listed in README.md.
 
 6. Documentation:
    README.md (English) and README.zh-CN.md (Simplified Chinese) at the root of this package
@@ -120,8 +109,9 @@ AgentBell ${version} (${os}-${arch}) 安装说明
 4. 自检:
    ./agentbell-cli doctor
 
-5. 卸载整个软件:
-   ./agentbell-cli uninstall-app
+5. 卸载:
+   agentbell-cli uninstall-app 目前仅支持 Windows。macOS / Linux 请先退出程序，
+   再删除数据目录（安装目录 bin/ 就在里面），位置见 README.zh-CN.md。
 
 6. 说明文档:
    压缩包根目录下的 README.md（英文）和 README.zh-CN.md（简体中文）

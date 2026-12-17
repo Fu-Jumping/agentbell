@@ -37,24 +37,11 @@ foreach ($bin in 'agentbell.exe', 'agentbell-cli.exe', 'agentbell-mcp.exe') {
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'README.md') -Destination $StageDir
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'LICENSE') -Destination $StageDir
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'skills') -Destination $StageDir -Recurse
-# 中文首页与两份跨平台文档由文档施工另行生成，仓库里可能还没有，不存在时跳过并提醒
-if (Test-Path -LiteralPath (Join-Path $RepoRoot 'README.zh-CN.md')) {
-    Copy-Item -LiteralPath (Join-Path $RepoRoot 'README.zh-CN.md') -Destination $StageDir
-} else {
-    Write-Host "提醒: README.zh-CN.md 尚未生成，本次打包跳过复制"
-}
-if (Test-Path -LiteralPath (Join-Path $RepoRoot 'docs\cross-platform.md')) {
-    New-Item -ItemType Directory -Path (Join-Path $StageDir 'docs') -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $RepoRoot 'docs\cross-platform.md') -Destination (Join-Path $StageDir 'docs')
-} else {
-    Write-Host "提醒: docs\cross-platform.md 尚未生成，本次打包跳过复制"
-}
-if (Test-Path -LiteralPath (Join-Path $RepoRoot 'docs\zh-CN\cross-platform.md')) {
-    New-Item -ItemType Directory -Path (Join-Path $StageDir 'docs\zh-CN') -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $RepoRoot 'docs\zh-CN\cross-platform.md') -Destination (Join-Path $StageDir 'docs\zh-CN')
-} else {
-    Write-Host "提醒: docs\zh-CN\cross-platform.md 尚未生成，本次打包跳过复制"
-}
+# 中文首页与两份跨平台文档（仓库里的文档配对检查保证它们成对存在）
+Copy-Item -LiteralPath (Join-Path $RepoRoot 'README.zh-CN.md') -Destination $StageDir
+New-Item -ItemType Directory -Path (Join-Path $StageDir 'docs/zh-CN') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $RepoRoot 'docs\cross-platform.md') -Destination (Join-Path $StageDir 'docs')
+Copy-Item -LiteralPath (Join-Path $RepoRoot 'docs\zh-CN\cross-platform.md') -Destination (Join-Path $StageDir 'docs\zh-CN')
 
 # 生成安装说明（英文版 INSTALL.txt 与中文版 INSTALL.zh-CN.txt 内容一一对应）
 $InstallEnText = @"
@@ -81,6 +68,8 @@ AgentBell $Version (win-x64) Installation Guide
 
 5. Uninstall the whole app:
    agentbell-cli.exe uninstall-app
+   It also stops the running bridge service; files locked by AI assistants are listed
+   in the output's "residual" field - close the assistants, then delete them by hand.
 
 6. Documentation:
    README.md (English) and README.zh-CN.md (Simplified Chinese) at the root of this package
@@ -111,6 +100,8 @@ AgentBell $Version (win-x64) 安装说明
 
 5. 卸载整个软件:
    agentbell-cli.exe uninstall-app
+   会一并结束正在运行的对话接入小进程；被 AI 助手占用而删不掉的文件会列在输出的
+   residual 字段里，关闭 AI 助手后手动删除即可。
 
 6. 说明文档:
    压缩包根目录下的 README.md（英文）和 README.zh-CN.md（简体中文）

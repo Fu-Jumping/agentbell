@@ -1471,7 +1471,7 @@ pub fn anchor_and_show(
 }
 
 /// macOS / Linux：用 Tauri 的窗口 API 定位到设置选定的屏幕（跟随鼠标或主屏）。
-/// 注意：此分支未在真机上验证，行为差异（是否抢焦点）见 docs/cross-platform-plan.md。
+/// 注意：此分支未在真机上验证，行为差异（是否抢焦点）见 docs/zh-CN/cross-platform.md。
 #[cfg(not(windows))]
 pub fn anchor_and_show(
     window: &WebviewWindow,

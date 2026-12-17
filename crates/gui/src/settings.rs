@@ -3548,7 +3548,7 @@ mod tests {
             match lang {
                 Lang::ZhCn => {
                     assert_eq!(missing, "找不到后台程序文件");
-                    assert!(unsupported.contains("docs/cross-platform-plan.md"));
+                    assert!(unsupported.contains("docs/zh-CN/cross-platform.md"));
                 }
                 Lang::ZhTw => {
                     assert_eq!(missing, "找不到背景程式檔案");

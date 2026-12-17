@@ -4,7 +4,10 @@
 //! 各占一条，另补几条边界（指向本目录但带引号/大小写不同、没登记自启、
 //! 从别的目录运行）。
 
-use crate::{plan_uninstall_app, AutostartState, Cli, UninstallAppAction, UninstallAppInput};
+use crate::{
+    entries_to_delete_now, late_cleanup_script, plan_uninstall_app, AutostartState, Cli,
+    UninstallAppAction, UninstallAppInput,
+};
 #[cfg(windows)]
 use crate::parse_autostart_value;
 use clap::CommandFactory;
@@ -125,7 +128,7 @@ fn running_from_install_dir_renames_self() {
 /// 情形 3 的反面：从别的目录（如 target\release）运行时没有自我改名，直接删。
 #[test]
 fn running_elsewhere_deletes_without_rename() {
-    let exe = PathBuf::from(r"E:\project\sample\agentbell\target\release\agentbell-cli.exe");
+    let exe = PathBuf::from(r"E:\Apps\agentbell\target\release\agentbell-cli.exe");
     let decision = plan_uninstall_app(&input(Some(exe), None, true, false, false));
     assert!(
         !decision
@@ -137,6 +140,70 @@ fn running_elsewhere_deletes_without_rename() {
     assert!(decision.actions.iter().any(
         |a| matches!(a, UninstallAppAction::DeleteInstallDir { leftover: None })
     ));
+}
+
+/// StopBridges（结束对话接入小进程）总是列入计划：排在 StopDaemon 之后、删除安装目录之前。
+#[test]
+fn stop_bridges_is_scheduled_after_daemon_before_delete() {
+    let decision = plan_uninstall_app(&input(None, None, true, false, false));
+    let stop_daemon = decision
+        .actions
+        .iter()
+        .position(|a| matches!(a, UninstallAppAction::StopDaemon))
+        .expect("StopDaemon 必须在计划里");
+    let stop_bridges = decision
+        .actions
+        .iter()
+        .position(|a| matches!(a, UninstallAppAction::StopBridges))
+        .expect("StopBridges 必须在计划里");
+    let delete_dir = decision
+        .actions
+        .iter()
+        .position(|a| matches!(a, UninstallAppAction::DeleteInstallDir { .. }))
+        .expect("删除安装目录必须在计划里");
+    assert!(
+        stop_daemon < stop_bridges && stop_bridges < delete_dir,
+        "StopBridges 要排在 StopDaemon 之后、删除安装目录之前：{:?}",
+        decision.actions
+    );
+}
+
+/// 当场删除清单：只跳过本程序改名让出的收尾文件（大小写不敏感），其余条目全部要删。
+#[test]
+fn entries_to_delete_now_skips_only_leftover() {
+    let entries = vec![
+        "agentbell.exe".to_string(),
+        "agentbell-mcp.exe".to_string(),
+        "agentbell-cli.exe.old".to_string(),
+        ".agentbell-backup-zcode".to_string(),
+        "plugins".to_string(),
+    ];
+    let expect_rest = vec![
+        "agentbell.exe".to_string(),
+        "agentbell-mcp.exe".to_string(),
+        ".agentbell-backup-zcode".to_string(),
+        "plugins".to_string(),
+    ];
+    assert_eq!(entries_to_delete_now(&entries, "agentbell-cli.exe.old"), expect_rest);
+    // 大小写不同也算同一个收尾文件，照样跳过。
+    assert_eq!(entries_to_delete_now(&entries, "AGENTBELL-CLI.EXE.OLD"), expect_rest);
+}
+
+/// 收尾命令文本：两个路径都要带双引号；rmdir 不带 /s（目录非空时不强删残留）。
+#[test]
+fn late_cleanup_script_quotes_paths_and_omits_s_flag() {
+    let dir = PathBuf::from(r"C:\Users\alice\AppData\Local\Programs\AgentBell");
+    let leftover = dir.join("agentbell-cli.exe.old");
+    let script = late_cleanup_script(&leftover, &dir);
+    assert!(
+        script.contains(&format!("del /f /q \"{}\"", leftover.display())),
+        "del 的路径必须带双引号：{script}"
+    );
+    assert!(
+        script.contains(&format!("rmdir /q \"{}\"", dir.display())),
+        "rmdir 的路径必须带双引号：{script}"
+    );
+    assert!(!script.contains("rmdir /s"), "rmdir 不得带 /s：{script}");
 }
 
 /// 情形 4：不带 --yes 时动作清单为空（只出计划），带了 --yes 才列动作。

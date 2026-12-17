@@ -1431,7 +1431,7 @@ fn dsh_desktop_store() -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let home = home_dir()?;
+        let home = home_dir().ok()?;
         #[cfg(target_os = "macos")]
         let candidates = vec![
             home.join("Library").join("Application Support").join("dsh-tauri"),

@@ -82,7 +82,7 @@ agentbell-cli setup
 ### 卸载
 
 - 卸载某个智能体的接入：`agentbell-cli uninstall --agent <名字>`。若安装前有备份，会把该助手的配置整体还原回安装前的样子（详见下文「接入安全网」）。
-- 卸载整个软件（后台托盘程序、命令行工具与对话接入服务一起移除）：`agentbell-cli uninstall-app`。不带参数时只输出将要执行的计划，并提示加 `--yes` 才会真正执行；`--dry-run` 同样只看计划。加 `--purge-data` 把数据目录一并删除；若数据目录里还留着各助手的配置备份，会拒绝删除并提示先逐个执行 `agentbell-cli uninstall --agent <名字>`。开机自启登记只有在它指向本次要删的安装目录时才会移除。仅支持 Windows。
+- 卸载整个软件（后台托盘程序、命令行工具与对话接入服务一起移除）：`agentbell-cli uninstall-app`。不带参数时只输出将要执行的计划，并提示加 `--yes` 才会真正执行；`--dry-run` 同样只看计划。加 `--purge-data` 把数据目录一并删除；若数据目录里还留着各助手的配置备份，会拒绝删除并提示先逐个执行 `agentbell-cli uninstall --agent <名字>`。卸载时会一并结束正在运行的对话接入小进程；因被占用而删不掉的文件会列在输出的 `residual` 字段里，关闭正在使用 AgentBell 的 AI 助手后手动删除即可。开机自启登记只有在它指向本次要删的安装目录时才会移除。仅支持 Windows。
 
 ## 接入各智能体
 

@@ -563,6 +563,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
         return Err(tr(CliKey::ErrNoInstallableExe).into());
     }
 
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut autostart = false;
     #[cfg(windows)]
     if !no_autostart {
@@ -594,7 +595,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
     }
     #[cfg(not(windows))]
     {
-        // macOS（launchd）/Linux（桌面自启动文件）的开机自启见 docs/cross-platform-plan.md，
+        // macOS（launchd）/Linux（桌面自启动文件）的开机自启见 docs/zh-CN/cross-platform.md，
         // 当前版本需要用户自行把 agentbell 加入登录项。
         let _ = no_autostart;
     }
@@ -941,6 +942,8 @@ enum UninstallAppAction {
     RemoveAutostart,
     /// 让后台退出，并等它的 exe 可写。
     StopDaemon,
+    /// 结束对话接入小进程：它可能一直占着安装目录里的文件。
+    StopBridges,
     /// 本程序自己也在安装目录里：先改名让位，退出后由延迟命令收尾。
     RenameSelf { to_name: String },
     /// 删除安装目录；leftover 是需要延迟命令删除的本程序改名文件（不在安装目录运行时为 None）。
@@ -1041,6 +1044,7 @@ fn plan_uninstall_app(input: &UninstallAppInput) -> UninstallAppDecision {
         actions.push(UninstallAppAction::RemoveAutostart);
     }
     actions.push(UninstallAppAction::StopDaemon);
+    actions.push(UninstallAppAction::StopBridges);
     if self_in_install_dir {
         let to_name = format!("{}.old", paths::cli_exe_name());
         actions.push(UninstallAppAction::RenameSelf {
@@ -1065,6 +1069,8 @@ fn plan_uninstall_app(input: &UninstallAppInput) -> UninstallAppDecision {
 }
 
 /// 把决定翻成给人看的计划（每条一句话）。
+// 非 Windows 平台在动手前就返回「仅支持 Windows」，走不到这里。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn uninstall_app_plan_lines(
     decision: &UninstallAppDecision,
     input: &UninstallAppInput,
@@ -1079,6 +1085,7 @@ fn uninstall_app_plan_lines(
         AutostartState::Absent => lines.push(tr(CliKey::UaAutostartAbsent).to_string()),
     }
     lines.push(tr(CliKey::UaStopDaemon).to_string());
+    lines.push(tr(CliKey::UaStopBridges).to_string());
     if decision.renames_self {
         let to_name = format!("{}.old", paths::cli_exe_name());
         lines.push(trf(CliKey::UaRenameSelf, &[&to_name]));
@@ -1137,6 +1144,8 @@ fn read_autostart_value() -> Option<String> {
 }
 
 /// 数据目录 backups/ 里是否还有各助手的接入备份（目录里有任何条目就算有）。
+// 非 Windows 平台在动手前就返回「仅支持 Windows」，走不到这里。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn data_dir_has_backups() -> bool {
     std::fs::read_dir(paths::backups_dir())
         .map(|entries| entries.filter_map(|e| e.ok()).next().is_some())
@@ -1158,25 +1167,64 @@ fn ask_daemon_to_quit_and_wait(target_exe: &Path) {
     }
 }
 
+/// Windows 进程创建标志：不显示子进程窗口（不让 cmd.exe / taskkill 闪出黑框）。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 收尾命令文本（纯函数）：等 3 秒后删掉本程序改名让出的文件，再把安装目录移除。
+/// rmdir 不带 /s：目录里若还有删不掉的残留（已当场如实报告），不强删，留给用户手动处理。
+/// 用 ping 计时等 3 秒：timeout 在无交互控制台的子进程里会立即退出，等不够。
+fn late_cleanup_script(leftover: &Path, install_dir: &Path) -> String {
+    format!(
+        "ping -n 4 127.0.0.1 >nul & del /f /q \"{leftover}\" & rmdir /q \"{dir}\"",
+        leftover = leftover.display(),
+        dir = install_dir.display(),
+    )
+}
+
+/// 当场要删的目录条目（纯函数）：除收尾文件 leftover_name 以外的全部
+/// （包括更新时让位的 *.old 旧文件；Windows 文件名大小写不敏感）。
+fn entries_to_delete_now(entry_names: &[String], leftover_name: &str) -> Vec<String> {
+    let leftover_lower = leftover_name.to_lowercase();
+    entry_names
+        .iter()
+        .filter(|entry| entry.to_lowercase() != leftover_lower)
+        .cloned()
+        .collect()
+}
+
 /// Windows 下不显示窗口地拉起收尾命令：等几秒后删掉本程序改名让出的文件，
-/// 并尽量清空安装目录。当前进程退出不影响它继续执行。
+/// 再移除已清空的安装目录。当前进程退出不影响它继续执行。
 #[cfg(windows)]
 fn spawn_late_cleanup(leftover: &Path, install_dir: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    // CREATE_NO_WINDOW：不让 cmd.exe 闪出黑框。
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // 用 ping 计时等 3 秒：timeout 在无交互控制台的子进程里会立即退出，等不够。
-    let script = format!(
-        "ping -n 4 127.0.0.1 >nul & del /f /q \"{leftover}\" & rmdir /s /q \"{dir}\"",
-        leftover = leftover.display(),
-        dir = install_dir.display(),
-    );
+    let script = late_cleanup_script(leftover, install_dir);
+    // 用 raw_arg 原样传整段脚本：普通传参会给脚本整体再加一层引号、并把里面的引号
+    // 转义成 \"，cmd.exe 不认这种转义，会报「文件名、目录名或卷标语法不正确」。
     std::process::Command::new("cmd")
-        .args(["/C", &script])
+        .raw_arg("/C")
+        .raw_arg(&script)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|e| trf(CliKey::ErrStartProgramFailed, &["cmd.exe", &e.to_string()]))
+}
+
+/// 强制结束指定映像名的进程（taskkill /F /IM），不显示窗口；失败原样返回，
+/// 由调用方决定要不要当作错误（进程本来就没在运行时报找不到，属正常）。
+#[cfg(windows)]
+fn kill_process_by_image(image_name: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", image_name])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
 }
 
 /// 卸载整个软件。不带 --yes（或 --dry-run）只输出计划；带了才真正动手删。
@@ -1262,6 +1310,14 @@ fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Resu
                 }
                 executed.push(tr(CliKey::UaStopDaemon).to_string());
             }
+            UninstallAppAction::StopBridges => {
+                // 对话接入小进程由各 AI 助手拉起，会一直占着安装目录里的文件：
+                // 装了它才结束；没在运行时 taskkill 会报找不到，属正常，不当作错误。
+                if install_dir.join(paths::mcp_exe_name()).exists() {
+                    let _ = kill_process_by_image(paths::mcp_exe_name());
+                }
+                executed.push(tr(CliKey::UaStopBridges).to_string());
+            }
             UninstallAppAction::RenameSelf { to_name } => {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 std::fs::rename(&exe, install_dir.join(&to_name))
@@ -1272,8 +1328,36 @@ fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Resu
                 if !install_dir.exists() {
                     notes.push(tr(CliKey::UaInstallDirMissing).to_string());
                 } else if let Some(name) = leftover {
-                    // 本程序占着自己的 exe 删不掉：改名让位后由脱离当前进程的
-                    // cmd.exe 等几秒收尾。残留只能等它执行完，这里不核对结果。
+                    // 本程序占着自己的 exe 删不掉：先当场删掉目录里其他全部条目，
+                    // 删不掉的如实报告；改名让位出的本文件由脱离当前进程的
+                    // cmd.exe 等几秒收尾（rmdir 不带 /s，残留不会被强删）。
+                    let entry_names: Vec<String> = std::fs::read_dir(&install_dir)
+                        .map(|entries| {
+                            entries
+                                .filter_map(|e| e.ok())
+                                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut residual_now: Vec<String> = Vec::new();
+                    for entry in entries_to_delete_now(&entry_names, &name) {
+                        let path = install_dir.join(&entry);
+                        let deleted = if path.is_dir() {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_file(&path)
+                        };
+                        if deleted.is_err() {
+                            residual_now.push(path.to_string_lossy().to_string());
+                        }
+                    }
+                    if !residual_now.is_empty() {
+                        notes.push(trf(
+                            CliKey::UaDeletePartial,
+                            &[&residual_now.join(tr(CliKey::SepItems))],
+                        ));
+                        residual = Some(residual_now);
+                    }
                     let old = install_dir.join(&name);
                     spawn_late_cleanup(&old, &install_dir)?;
                 } else {

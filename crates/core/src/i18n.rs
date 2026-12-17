@@ -740,11 +740,11 @@ const fn entry(
             "La ruta no es Unicode válido",
         ),
         Key::DlgUnsupportedPlatform => (
-            "当前平台暂不支持文件选择框，见 docs/cross-platform-plan.md",
-            "目前平台暫不支援檔案選擇框，見 docs/cross-platform-plan.md",
-            "The file dialog is not supported on this platform, see docs/cross-platform-plan.md",
-            "このプラットフォームではファイルダイアログ未対応です（docs/cross-platform-plan.md を参照）",
-            "El cuadro de archivo no es compatible en esta plataforma; consulta docs/cross-platform-plan.md",
+            "当前平台暂不支持文件选择框，见 docs/zh-CN/cross-platform.md",
+            "目前平台暫不支援檔案選擇框，見 docs/zh-CN/cross-platform.md",
+            "The file dialog is not supported on this platform, see docs/cross-platform.md",
+            "このプラットフォームではファイルダイアログ未対応です（docs/cross-platform.md を参照）",
+            "El cuadro de archivo no es compatible en esta plataforma; consulta docs/cross-platform.md",
         ),
         Key::DlgTitleExportSettings => (
             "导出设置",
@@ -881,11 +881,11 @@ const fn entry(
             "No se encontró el ejecutable en segundo plano",
         ),
         Key::AutostartUnsupported => (
-            "当前平台暂不支持在设置页开关机自启，见 docs/cross-platform-plan.md",
-            "目前平台暫不支援在設定頁開關開機啟動，見 docs/cross-platform-plan.md",
-            "Toggling launch at startup is not supported on this platform, see docs/cross-platform-plan.md",
-            "このプラットフォームでは設定画面からの自動起動切替に未対応です（docs/cross-platform-plan.md を参照）",
-            "Esta plataforma no admite cambiar el inicio automático desde ajustes; consulta docs/cross-platform-plan.md",
+            "当前平台暂不支持在设置页开关机自启，见 docs/zh-CN/cross-platform.md",
+            "目前平台暫不支援在設定頁開關開機啟動，見 docs/zh-CN/cross-platform.md",
+            "Toggling launch at startup is not supported on this platform, see docs/cross-platform.md",
+            "このプラットフォームでは設定画面からの自動起動切替に未対応です（docs/cross-platform.md を参照）",
+            "Esta plataforma no admite cambiar el inicio automático desde ajustes; consulta docs/cross-platform.md",
         ),
         // ---- CSV 导出表头 ----
         Key::CsvTime => (

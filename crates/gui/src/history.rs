@@ -342,7 +342,7 @@ mod tests {
             project: "测试项目".into(),
             session_id: "hist-session".into(),
             session_short: "hist".into(),
-            cwd: r"E:\project".into(),
+            cwd: r"E:\Work".into(),
             handoff: "session".into(),
             message: String::new(),
             occurred_at: at.into(),

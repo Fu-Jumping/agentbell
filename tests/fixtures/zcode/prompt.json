@@ -1,6 +1,6 @@
 {
   "session_id": "019f-demo-prompt-0001",
-  "transcript_path": "C:\\Users\\fzp\\.zcode\\projects\\E--work-demo\\019f-demo-prompt-0001.jsonl",
+  "transcript_path": "C:\\Users\\alice\\.zcode\\projects\\E--work-demo\\019f-demo-prompt-0001.jsonl",
   "cwd": "E:\\work\\demo",
   "hook_event_name": "UserPromptSubmit",
   "prompt": "帮我把登录模块重构一下，顺便补上测试"

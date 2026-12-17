@@ -1,5 +1,5 @@
 param(
-    [string]$Out = "E:\project\code\agentbell\tests\ui\win-shot.png"
+    [string]$Out = (Join-Path $PSScriptRoot 'win-shot.png')
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing

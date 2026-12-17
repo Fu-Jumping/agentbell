@@ -1,6 +1,6 @@
 {
   "session_id": "cc-demo-0002",
-  "transcript_path": "C:\\Users\\fzp\\.claude\\projects\\demo\\cc-demo-0002.jsonl",
+  "transcript_path": "C:\\Users\\alice\\.claude\\projects\\demo\\cc-demo-0002.jsonl",
   "cwd": "E:\\work\\demo",
   "hook_event_name": "Notification",
   "message": "Claude needs your permission to use Bash"

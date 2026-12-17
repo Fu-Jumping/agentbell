@@ -128,8 +128,8 @@ fn normalize_path(input: &str) -> String {
     out.trim_end_matches('\\').to_string()
 }
 
-/// 把标题里的 MSYS 风格路径段（Git Bash 的 `/e/project/…`）换成 Windows 形态
-/// `E:\project\…`。Git Bash 的默认提示符把工作目录以这种写法写进窗口标题，
+/// 把标题里的 MSYS 风格路径段（Git Bash 的 `/e/work/…`）换成 Windows 形态
+/// `E:\work\…`。Git Bash 的默认提示符把工作目录以这种写法写进窗口标题，
 /// 不转换的话完整路径匹配会对不上。只认「斜杠 + 单个字母 + 斜杠」开头、
 /// 前面是标题开头 / 空白 / 冒号 / `;` / `(` 的段，避免把网址里的 `/a/` 之类
 /// 误当盘符。换不动就原样返回（两种形态的标题都会被完整路径匹配试一遍）。
@@ -329,13 +329,13 @@ mod tests {
         ));
         assert!(is_known_terminal_process(r"C:\Windows\system32\cmd.exe"));
         assert!(is_known_terminal_process(r"C:\Program Files\Git\usr\bin\mintty.exe"));
-        assert!(is_known_terminal_process(r"E:\software\Microsoft VS Code\Code.exe"));
+        assert!(is_known_terminal_process(r"E:\Apps\Microsoft VS Code\Code.exe"));
         assert!(is_known_terminal_process(r"E:\...\Trae CN\Trae CN.exe"));
         // 大小写差异要吃下（枚举时已转小写，这里再兜一层）。
         assert!(is_known_terminal_process(r"C:\TOOLS\Alacritty.EXE"));
         // 非终端进程一律不算。
         assert!(!is_known_terminal_process(r"C:\Windows\explorer.exe"));
-        assert!(!is_known_terminal_process(r"E:\software\develop\ai\zcode\ZCode.exe"));
+        assert!(!is_known_terminal_process(r"E:\Apps\ZCode\ZCode.exe"));
         assert!(!is_known_terminal_process(""));
         assert!(!is_known_terminal_process("cmd")); // 缺 .exe 后缀不算
     }
@@ -356,9 +356,9 @@ mod tests {
 
     #[test]
     fn normalize_path_unifies_case_and_slashes() {
-        assert_eq!(normalize_path(r"E:\Project\Demo"), r"e:\project\demo");
-        assert_eq!(normalize_path("e:/project/demo/"), r"e:\project\demo");
-        assert_eq!(normalize_path(r#""E:\Project\Demo""#), r"e:\project\demo");
+        assert_eq!(normalize_path(r"E:\Work\Demo"), r"e:\work\demo");
+        assert_eq!(normalize_path("e:/work/demo/"), r"e:\work\demo");
+        assert_eq!(normalize_path(r#""E:\Work\Demo""#), r"e:\work\demo");
         assert_eq!(normalize_path("  "), "");
     }
 
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn folder_name_takes_last_segment_and_rejects_single_char() {
-        assert_eq!(folder_name(r"E:\project\code\agentbell"), "agentbell");
+        assert_eq!(folder_name(r"E:\Work\agentbell"), "agentbell");
         assert_eq!(folder_name("e:/proj/中文项目/"), "中文项目");
         assert_eq!(folder_name(r"C:\"), "", "只有盘符没有文件夹名");
         assert_eq!(folder_name(r"E:\x"), "", "单字符文件夹名不参与匹配");
@@ -389,27 +389,27 @@ mod tests {
 
     #[test]
     fn exact_path_matches_across_slash_case_and_msys_forms() {
-        const CWD: &str = r"E:\project\code\agentbell";
+        const CWD: &str = r"E:\Work\agentbell";
         // Windows 风格完整路径（PowerShell 定制标题常见）。
         assert_eq!(
-            match_window(&probe("E:/project/code/agentbell - pwsh", "pwsh.exe"), CWD),
+            match_window(&probe("E:/Work/agentbell - pwsh", "pwsh.exe"), CWD),
             Some(MatchTier::ExactPath)
         );
         // Git Bash 的 MSYS 风格标题。
         assert_eq!(
-            match_window(&probe("MINGW64:/e/project/code/agentbell", "mintty.exe"), CWD),
+            match_window(&probe("MINGW64:/e/work/agentbell", "mintty.exe"), CWD),
             Some(MatchTier::ExactPath)
         );
         // 目录收尾多一个斜杠也能对上。
         assert_eq!(
-            match_window(&probe(r"e:\project\code\agentbell\", "windowsterminal.exe"), CWD),
+            match_window(&probe(r"e:\work\agentbell\", "windowsterminal.exe"), CWD),
             Some(MatchTier::ExactPath)
         );
     }
 
     #[test]
     fn folder_name_matches_ide_window_titles() {
-        const CWD: &str = r"E:\project\code\agentbell";
+        const CWD: &str = r"E:\Work\agentbell";
         // VS Code 系窗口标题的默认形态：「文件名 - 文件夹名 - Visual Studio Code」。
         assert_eq!(
             match_window(
@@ -545,7 +545,7 @@ mod tests {
         ));
         assert!(is_known_terminal_process(r"C:\Users\me\AppData\Local\warp\warp.exe"));
         // 结尾必须是整段名字：`myidea64.exe` 不能因为以 `idea64.exe` 结尾就算成 IDEA。
-        assert!(!is_known_terminal_process(r"E:\software\myidea64.exe"));
+        assert!(!is_known_terminal_process(r"E:\Apps\myidea64.exe"));
     }
 
     #[test]
@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn strict_rules_exclude_unknown_process_windows() {
-        const CWD: &str = r"E:\project\code\agentbell";
+        const CWD: &str = r"E:\Work\agentbell";
         let loose = MatchRules::default();
         let mut strict = MatchRules::default();
         strict.strict = true;

@@ -6,6 +6,12 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+description = "Native desktop alerts for AI coding assistants on Windows: pop-up cards, sounds and voice when an agent finishes, needs input or fails."
+authors = ["AgentBell Contributors"]
+repository = "https://github.com/Fu-Jumping/agentbell"
+homepage = "https://github.com/Fu-Jumping/agentbell"
+keywords = ["agent", "notification", "desktop", "windows", "ai-assistants", "voice"]
+categories = ["command-line-utilities", "gui"]
 
 [workspace.dependencies]
 agentbell-core = { path = "crates/core" }

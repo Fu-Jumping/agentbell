@@ -5,7 +5,7 @@ param(
     [int]$CapY = 465,
     [int]$CapW = 460,
     [int]$CapH = 340,
-    [string]$Out = "E:\project\code\agentbell\tests\ui\live-list5.png",
+    [string]$Out = (Join-Path $PSScriptRoot 'live-list5.png'),
     [switch]$TriggerList
 )
 
@@ -29,7 +29,7 @@ Write-Host ("orig cursor: {0},{1}" -f $orig.X, $orig.Y)
 Start-Sleep -Milliseconds 400
 
 if ($TriggerList) {
-    & 'C:\Users\fzp\AppData\Local\Programs\AgentBell\agentbell-cli.exe' list | Out-Null
+    & (Join-Path $env:LOCALAPPDATA 'Programs\AgentBell\agentbell-cli.exe') list | Out-Null
     Start-Sleep -Seconds 2
 }
 

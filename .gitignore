@@ -4,3 +4,9 @@ dist/
 *.agentbell-backup-*
 .DS_Store
 Thumbs.db
+/.zcode/
+/.v2c/
+/.video_agent/
+/.workbuddy/
+/internal-docs/
+/crates/gui/gen/schemas/

@@ -1,8 +1,8 @@
 {
   "hook_event_name": "Stop",
   "session_id": "a6b0c4d1-fa1e-4c9a-acf2-123adc0b98b6",
-  "transcript_path": "C:\\Users\\fzp\\.workbuddy\\projects\\e-project-code-LifeManager-restructure\\a6b0c4d1.jsonl",
-  "cwd": "e:\\project\\code\\LifeManager-restructure",
+  "transcript_path": "C:\\Users\\alice\\.workbuddy\\projects\\e-project-code-sample-project\\a6b0c4d1.jsonl",
+  "cwd": "e:\\project\\code\\sample-project",
   "stop_hook_active": false,
   "last_assistant_message": "429 您的使用量已超出频率限制，将在 2026-11-12 12:35:07 UTC+8 重置，您也可以切换其他模型继续使用。"
 }

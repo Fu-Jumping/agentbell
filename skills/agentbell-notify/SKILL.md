@@ -50,7 +50,7 @@ WorkBuddy 与 ZCode 接入时会登记 `agentbell` MCP 服务。WorkBuddy 中工
 ```powershell
 & "$env:LOCALAPPDATA\Programs\AgentBell\agentbell-cli.exe" notify `
   --agent workbuddy --event completed --title "构建完成" `
-  --cwd "E:\project\code\agentbell"
+  --cwd "E:\Work\demo"
 ```
 
 或把 `%LOCALAPPDATA%\Programs\AgentBell` 加入 PATH 后直接调用 `agentbell-cli`；macOS / Linux 用数据目录下的 `agentbell-cli`。

@@ -115,7 +115,7 @@ pub fn trae_direct_launch(registered: &str, cwd: &str) -> Option<(String, String
 /// 深链打开项目时，ZCode 宿主对外部链接可能弹「打开外部链接工作区？」确认框；
 /// 它官方的开目录开关（资源管理器右键「在ZCode中打开」登记的就是这条命令）
 /// 直达不弹框，优先走它。开关需要 ZCode 本体的安装路径——系统登记处里链接
-/// 规则的命令行形如 `"E:\software\develop\ai\zcode\ZCode.exe" -- "%1"`，
+/// 规则的命令行形如 `"E:\Apps\ZCode\ZCode.exe" -- "%1"`，
 /// 从中取出程序本体即可。这里只做解析与拼装，登记文本由调用方从注册表读入。
 ///
 /// 解析不出程序路径（登记为空、格式不认识），或路径里有引号会把参数串截断时，
@@ -304,14 +304,14 @@ mod tests {
 
     #[test]
     fn zcode_direct_launch_parses_registered_command() {
-        // 本机注册表 HKCR\zcode\shell\open\command 的真实值。
+        // 注册表 HKCR\zcode\shell\open\command 形态的示例值（同真实登记的引号写法）。
         let (program, args) = zcode_direct_launch(
-            r#""E:\software\develop\ai\zcode\ZCode.exe" -- "%1""#,
-            "E:\\project\\code\\agentbell",
+            r#""E:\Apps\ZCode\ZCode.exe" -- "%1""#,
+            "E:\\Work\\agentbell",
         )
         .unwrap();
-        assert_eq!(program, "E:\\software\\develop\\ai\\zcode\\ZCode.exe");
-        assert_eq!(args, r#"--open-workspace "E:\project\code\agentbell""#);
+        assert_eq!(program, "E:\\Apps\\ZCode\\ZCode.exe");
+        assert_eq!(args, r#"--open-workspace "E:\Work\agentbell""#);
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn trae_reaches_workspace_only() {
         // Trae CN 的 URI 路由没有会话级地址，有 cwd 时落点是工作区（按钮「打开项目」）。
-        let got = resolve("trae", "6afa6483a6785b02f190d3e9", "E:\\project\\code\\agentbell");
+        let got = resolve("trae", "6afa6483a6785b02f190d3e9", "E:\\Work\\agentbell");
         assert_eq!(
             got,
             Some(Handoff::Workspace("trae-cn://trae.ai-ide/open".into()))
@@ -351,14 +351,14 @@ mod tests {
 
     #[test]
     fn trae_direct_launch_passes_cwd_to_registered_program() {
-        // 本机注册表 HKCR\trae-cn\shell\open\command 的真实值。
+        // 注册表 HKCR\trae-cn\shell\open\command 形态的示例值（同真实登记的引号写法）。
         let (program, args) = trae_direct_launch(
-            r#""E:\software\develop\ai\Trae CN\Trae CN.exe" "--open-url" "--" "%1""#,
-            "E:\\project\\code\\agentbell",
+            r#""E:\Apps\Trae CN\Trae CN.exe" "--open-url" "--" "%1""#,
+            "E:\\Work\\agentbell",
         )
         .unwrap();
-        assert_eq!(program, r"E:\software\develop\ai\Trae CN\Trae CN.exe");
-        assert_eq!(args, r#"--reuse-window "E:\project\code\agentbell""#);
+        assert_eq!(program, r"E:\Apps\Trae CN\Trae CN.exe");
+        assert_eq!(args, r#"--reuse-window "E:\Work\agentbell""#);
     }
 
     #[test]

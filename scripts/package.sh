@@ -42,10 +42,60 @@ cp target/release/agentbell target/release/agentbell-cli target/release/agentbel
 # 复制伴随文件
 cp README.md LICENSE "$stage/"
 cp -R skills "$stage/"
-cp docs/cross-platform-plan.md "$stage/"
+# 中文首页与两份跨平台文档由文档施工另行生成，仓库里可能还没有，不存在时跳过并提醒
+if [ -f README.zh-CN.md ]; then
+    cp README.zh-CN.md "$stage/"
+else
+    echo "提醒: README.zh-CN.md 尚未生成，本次打包跳过复制"
+fi
+if [ -f docs/cross-platform.md ]; then
+    mkdir -p "$stage/docs"
+    cp docs/cross-platform.md "$stage/docs/"
+else
+    echo "提醒: docs/cross-platform.md 尚未生成，本次打包跳过复制"
+fi
+if [ -f docs/zh-CN/cross-platform.md ]; then
+    mkdir -p "$stage/docs/zh-CN"
+    cp docs/zh-CN/cross-platform.md "$stage/docs/zh-CN/"
+else
+    echo "提醒: docs/zh-CN/cross-platform.md 尚未生成，本次打包跳过复制"
+fi
 
-# 生成安装说明
+# 生成安装说明（英文版 INSTALL.txt 与中文版 INSTALL.zh-CN.txt 内容一一对应）
 cat > "$stage/INSTALL.txt" <<EOF
+AgentBell ${version} (${os}-${arch}) Installation Guide
+=======================================================
+
+1. Install:
+   ./agentbell-cli setup
+   Note: macOS / Linux do not support automatic autostart registration yet.
+   Add agentbell to your login autostart manually (LaunchAgent on macOS,
+   XDG Autostart on Linux). See docs/cross-platform.md and
+   docs/zh-CN/cross-platform.md for details.
+
+2. Start the desktop app:
+   After the setup above, launch agentbell from the install directory.
+
+3. Connect your AI assistant (pick any one):
+   ./agentbell-cli install --agent zcode
+   ./agentbell-cli install --agent claudecode
+   ./agentbell-cli install --agent qodercn
+   ./agentbell-cli install --agent workbuddy
+   ./agentbell-cli install --agent codex
+   ./agentbell-cli install --agent trae
+   ./agentbell-cli install --agent dsh
+
+4. Self check:
+   ./agentbell-cli doctor
+
+5. Uninstall the whole app:
+   ./agentbell-cli uninstall-app
+
+6. Documentation:
+   README.md (English) and README.zh-CN.md (Simplified Chinese) at the root of this package
+EOF
+
+cat > "$stage/INSTALL.zh-CN.txt" <<EOF
 AgentBell ${version} (${os}-${arch}) 安装说明
 =============================================
 
@@ -53,7 +103,7 @@ AgentBell ${version} (${os}-${arch}) 安装说明
    ./agentbell-cli setup
    注意: macOS / Linux 暂不支持自动注册开机自启，需自行将 agentbell 加入登录
    自启动（macOS 用 LaunchAgent，Linux 用 XDG Autostart），
-   具体做法参考 docs/cross-platform-plan.md。
+   具体做法参考 docs/cross-platform.md 与 docs/zh-CN/cross-platform.md。
 
 2. 启动桌面程序:
    完成上面的 setup 后，从安装目录启动 agentbell。
@@ -64,10 +114,17 @@ AgentBell ${version} (${os}-${arch}) 安装说明
    ./agentbell-cli install --agent qodercn
    ./agentbell-cli install --agent workbuddy
    ./agentbell-cli install --agent codex
+   ./agentbell-cli install --agent trae
    ./agentbell-cli install --agent dsh
 
 4. 自检:
    ./agentbell-cli doctor
+
+5. 卸载整个软件:
+   ./agentbell-cli uninstall-app
+
+6. 说明文档:
+   压缩包根目录下的 README.md（英文）和 README.zh-CN.md（简体中文）
 EOF
 
 # 打成 tar.gz 压缩包

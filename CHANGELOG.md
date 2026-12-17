@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to AgentBell are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
+
+First public release. AgentBell tells you — with a pop-up card, a sound and a voice announcement — when an AI coding assistant finishes a task, waits for your confirmation or runs into an error, so you can step away from the terminal without losing track of it. Windows is fully supported today; the macOS and Linux code paths are in place and pending on-device verification (see `docs/cross-platform.md`).
+
+The **Changed** section records decisions that were revised in the run-up to this first release.
+
+### Added
+
+- **Tray app (`agentbell.exe`)**: always-on-top notification cards in the bottom-right corner that never steal focus, color-coded by level (green check = task completed, amber flag = waiting for your confirmation, red cross = run error). Auto-dismissing cards show a countdown bar; cards that need your attention stay until handled.
+- **Per-level sounds with custom audio**: distinct sound effects for completed / needs-input / error; you can pick your own WAV / MP3 in Settings — it is copied into the local data folder, so the original file can be deleted afterwards.
+- **Voice announcements**: reminder content is spoken aloud, and the speaking voice is selected to match the interface language (Simplified Chinese / Traditional Chinese / English / Japanese / Spanish).
+- **Duplicate suppression**: repeated triggers within 5 seconds collapse into one card with a counter; completion events additionally use a content fingerprint, so a host re-delivering the same final result about a minute later does not ring again (a new task round is unaffected).
+- **Error alerts silent by default**: run errors pop no card and play no sound unless you turn "pop a card on errors" on in Settings, so routine command failures and tool retries stay quiet.
+- **Priority queueing**: while a needs-confirmation card is on screen, ordinary completion cards wait their turn.
+- **Click-to-return buttons**: the card's button pulls the matching assistant back to the right place — WorkBuddy, Codex and Qoder to that conversation, ZCode to its project workspace, Trae brings its running window to the front, DSH raises its desktop window — and degrades step by step (window → deep link → project folder) based on per-assistant routing verified against each host. Deep links are only built from session identifiers that pass a character whitelist, with synthetic identifiers excluded.
+- **Pending and history management**: the tray icon, the floating capsule, a global hotkey or `agentbell-cli list` opens the main window's List → Pending tab for one-by-one or one-click acknowledge; history supports filtering by assistant / project / level / keyword, paging, export, and a privacy mode that hides project names and message text.
+- **Timed mute and meeting mode** from the tray menu or the Overview control strip (mute 30 min / 1 h / 3 h; meeting mode 30 min / 1 h / 2 h), restoring automatically when the time is up.
+- **Main window (three-zone workbench)**: Overview (run controls, urgent pending items, local Codex quota snapshot, active assistants and projects), List (Pending / History / By assistant & project) and Settings (11 categories with search). A resizable, maximizable frameless window; Ctrl+F jumps into settings search; the theme follows system / dark / light across all windows; cards position correctly on multi-monitor setups with mixed scaling.
+- **Five interface languages** — 简体中文 / 繁體中文 / English / 日本語 / Español — defaulting to "follow system language", switchable in Settings without restart. The tray menus, system notifications, voice phrasing, exports, the main window, and the CLI all follow the same setting; agent-supplied text (titles, summaries, errors, real project paths) is kept as-is and never machine-translated. Japanese and Spanish translations are machine-first-pass, not yet reviewed by native speakers.
+- **Command-line tool `agentbell-cli`** with subcommands: `hook`, `notify`, `install`, `uninstall`, `uninstall-app`, `setup`, `doctor`, `status`, `usage`, `ack`, `ack-one`, `list`, `open`, `mute`, `unmute`, `quit`. Help and messages follow the interface language; `--json` output keeps field names and pass/warn/fail values in English.
+- **One-command integration for seven assistants**: `agentbell-cli install --agent zcode|claudecode|qodercn|workbuddy|codex|trae|dsh`, with `--dry-run` preview; remove one with `agentbell-cli uninstall --agent <name>`.
+- **Integration safety net**: every assistant configuration file is backed up before `install` touches it (under the data folder's `backups/<assistant>/`); `uninstall` restores the original in one step. Forwarding is purely additive — existing notification hooks are preserved and run alongside AgentBell's, never overwritten (Codex's single-slot `notify` field is deliberately left untouched; AgentBell forwards via plugin hooks instead).
+- **Integration self-check `doctor`**: backend process, install folder, per-assistant integration state, backup safety net, Codex plugin files — each item pass/warn/fail with a concrete fix suggestion; `--json` for scripts.
+- **MCP service (`agentbell-mcp`)**: a stdio JSON-RPC service exposing `notify` / `status` / `ack` / `list_pending` / `mute` to any MCP client; registered automatically by `install --agent zcode` / `install --agent workbuddy`.
+- **Whole-app uninstall**: `agentbell-cli uninstall-app` shows a plan first (only `--yes` executes; `--dry-run` plans too), politely stops a running background app, removes the install folder including leftover `.old` and `.agentbell-backup-*` copies, and only deletes the autostart registry value when it actually points at this install folder. `--purge-data` removes the data folder but refuses while assistant-config backups remain, so each assistant can still be restored with `uninstall --agent <name>` first.
+- **Skill package `agentbell-notify`**: instructions an assistant reads so it learns to notify proactively; installed automatically with the ZCode / Claude Code / Trae / WorkBuddy integrations.
+- **WSL support**: assistants inside WSL can call the Windows-side `agentbell-cli.exe` through WSL interop (verified locally), or drop event files into the data folder's `spool` directory for delivery at the background app's next start.
+- **Cross-platform groundwork (macOS / Linux)**: per-platform data folders, Unix-socket transport, single-instance lock files, and per-platform sound and speech commands (`afplay` / `say` on macOS, `canberra-gtk-play` / `espeak-ng` on Linux). Pending on-device verification; see `docs/cross-platform.md`.
+- **Packaging scripts**: `scripts/package.ps1` (Windows) and `scripts/package.sh` (macOS / Linux) build a release and stage `dist/` archives with the executables and companion files.
+- **Documentation**: README and the cross-platform guide in English and Simplified Chinese, a contributing guide in both languages, this changelog, and a security policy.
+
+### Changed
+
+- Interface-language detection lives in the shared library (`agentbell-core`), so the tray app, the CLI and the MCP service all resolve one and the same "interface language" setting.
+- The MCP service's tool descriptions, parameter descriptions and error messages come from the shared five-language dictionary and follow the interface language, instead of being fixed Simplified Chinese; its reported server name and version are unchanged.
+- Skill instructions ship as two files — `skills/agentbell-notify/SKILL.md` (English) and `skills/agentbell-notify/SKILL.zh-CN.md` (Simplified Chinese), embedded at compile time; integration writes the copy matching the interface language (zh_cn / zh_tw → Chinese, en / ja / es → English).
+
+[Unreleased]: https://github.com/Fu-Jumping/agentbell/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Fu-Jumping/agentbell/releases/tag/v0.1.0

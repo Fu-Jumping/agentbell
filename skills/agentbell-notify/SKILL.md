@@ -1,83 +1,83 @@
 ---
 name: agentbell-notify
-description: 任务完成、需要用户确认或执行出错时，通过本机 AgentBell 发出强提醒（置顶卡片 + 提示音 + 中文语音）。也用于静音、查询状态、确认待处理提醒。适用于 WorkBuddy、ZCode、Claude Code、Codex、Qoder、Trae、DSH 等智能体。用户抱怨「智能体干完活我不知道」时优先使用。
+description: Sends a strong local alert (always-on-top card + sound + Chinese voice) through AgentBell when a task completes, needs user confirmation, or fails. Also used for muting, checking status, and acknowledging pending alerts. Applies to agents such as WorkBuddy, ZCode, Claude Code, Codex, Qoder, Trae and DSH. Prefer this when the user complains "the agent finished and I didn't know".
 ---
 
-# AgentBell 强提醒
+# AgentBell Strong Alerts
 
-## 先判断：需要主动调用吗
+## First, decide: do you need to call it proactively?
 
-接入完成后，**绝大多数事件由 hooks 自动上报**，不需要你手动发提醒。只有以下三种情况才主动调用：
+Once installed, **the vast majority of events are reported automatically by hooks**; you don't need to send alerts by hand. Only call proactively in these three cases:
 
-1. 用户明确要求「提醒我」「结束后喊我」「别让我一直盯着」。
-2. 用户说「先别打扰我」「安静一会儿」→ 用 `mute`，而不是自己憋着不发。
-3. 用户问「还有几条没处理」「现在什么状态」→ 用 `status` / `list_pending` / `ack`。
+1. The user explicitly asks to be reminded: "remind me", "tell me when you're done", "stop making me keep watching".
+2. The user says "don't disturb me for now" or "keep it quiet for a while" → use `mute` instead of silently withholding alerts.
+3. The user asks "how many are still unhandled" or "what's the current status" → use `status` / `list_pending` / `ack`.
 
-不要对每个小步骤都发提醒；同一会话同一结果不要重复发送。
+Don't send an alert for every small step, and never resend the same result within the same session.
 
-## 方式一：MCP 工具
+## Option 1: MCP tools
 
-WorkBuddy 与 ZCode 接入时会登记 `agentbell` MCP 服务。WorkBuddy 中工具名形如 `mcp__agentbell__<工具>`；若未直接可见，用工具搜索找到它。
+Installing into WorkBuddy and ZCode registers an `agentbell` MCP service. In WorkBuddy the tool names look like `mcp__agentbell__<tool>`; if it isn't directly visible, find it with tool search.
 
-| 工具 | 作用 | 参数 |
+| Tool | What it does | Parameters |
 | --- | --- | --- |
-| `notify` | 发一条提醒，由后台弹卡片并语音播报 | `title`（必填）、`event`、`agent`、`message`、`session_id`、`cwd` |
-| `status` | 当前提醒、待处理数量、是否静音 | 无 |
-| `ack` | 确认当前提醒，关闭卡片并清空待处理计数 | 无 |
-| `list_pending` | 未确认提醒清单 | 无 |
-| `mute` | 静音 N 分钟（0 取消）；卡片照常显示，只是不出声 | `minutes` |
+| `notify` | Sends an alert; the daemon pops up a card and reads it aloud | `title` (required), `event`, `agent`, `message`, `session_id`, `cwd` |
+| `status` | Current alert, pending count, whether muted | none |
+| `ack` | Acknowledges the current alert, closes the card and clears the pending count | none |
+| `list_pending` | List of unacknowledged alerts | none |
+| `mute` | Mute for N minutes (0 cancels); cards still show, they just stay silent | `minutes` |
 
-`notify` 示例：
+Example of `notify`:
 
 ```json
 {
   "agent": "workbuddy",
   "event": "completed",
-  "title": "重构登录模块",
-  "message": "已修改 12 个文件，测试通过",
-  "cwd": "E:\\project\\code\\agentbell"
+  "title": "Refactor the login module",
+  "message": "Changed 12 files, tests pass",
+  "cwd": "E:\\Work\\demo"
 }
 ```
 
-- `event`：`completed`（已完成）/ `needs_input`（待确认）/ `error`（异常）/ `notify`（一般提醒）。
-- `error` 默认被后台静默（用户设置里「运行出错时弹卡片」关闭时）：照常接收但不会弹卡片、出声。不要把普通命令失败当成需要提醒用户的事，优先用 `completed` / `needs_input`。
-- `agent` 按当前宿主填写：`workbuddy` / `zcode` / `claudecode` / `codex` / `qodercn` / `trae` / `dsh`。
-- `title` 用 40 字以内的对话摘要，不要粘贴完整提示词或大段代码。
-- `session_id` 优先复用当前会话 ID：既用于去重，也是卡片「打开对话」跳回具体会话的依据（仅 WorkBuddy / Codex / Qoder CN 支持会话级跳转，其余最高到项目）。填错或省略，按钮会退化成「打开项目」或「打开目录」。不要编造，拿不到就留空。
+- `event`: `completed` (task done) / `needs_input` (waiting for confirmation) / `error` (something failed) / `notify` (general notice).
+- `error` is silenced by default by the daemon (when "show a card when a run fails" is off in the user's settings): it is still received but pops no card and makes no sound. Don't treat ordinary command failures as something worth alerting the user about; prefer `completed` / `needs_input`.
+- `agent`: fill in the current host: `workbuddy` / `zcode` / `claudecode` / `codex` / `qodercn` / `trae` / `dsh`.
+- `title`: a summary of the conversation in at most 40 characters; don't paste the full prompt or large chunks of code.
+- `session_id`: reuse the current session ID when possible: it is used for deduplication and is what the card's "open conversation" button uses to jump back to the exact session (only WorkBuddy / Codex / Qoder CN support session-level jumps; the rest go up to the project at most). If it is wrong or omitted, the button degrades to "open project" or "open folder". Don't invent one; leave it empty if you can't get it.
 
-## 方式二：命令行
+## Option 2: command line
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\AgentBell\agentbell-cli.exe" notify `
-  --agent workbuddy --event completed --title "构建完成" `
+  --agent workbuddy --event completed --title "Build finished" `
   --cwd "E:\Work\demo"
 ```
 
-或把 `%LOCALAPPDATA%\Programs\AgentBell` 加入 PATH 后直接调用 `agentbell-cli`；macOS / Linux 用数据目录下的 `agentbell-cli`。
+Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux use the `agentbell-cli` in the data directory.
 
-后台未运行时事件写入 spool，后台启动后自动补发，不会阻塞智能体。
+While the daemon isn't running, events are written to the spool and flushed automatically once it starts; the agent is never blocked.
 
-## WorkBuddy 专属说明
+## WorkBuddy specifics
 
-- 接入：`agentbell-cli install --agent workbuddy`；卸载：`agentbell-cli uninstall --agent workbuddy`。
-- 安装内容：本地插件市场 `agentbell-local`（6 个 hook 事件）、`~/.workbuddy/mcp.json` 的 stdio MCP 服务、用户级技能包 `~/.workbuddy/skills/agentbell-notify`。
-- 首次启用 MCP 需在 WorkBuddy 连接器面板对 `agentbell` 点「信任」，之后新建会话生效；hooks 无需信任。
-- hook 覆盖：`UserPromptSubmit`（记录对话标题）、`Stop`（完成）、`StopFailure` 与 `PostToolUseFailure`（异常）、`Notification` 与 `PermissionRequest`（等待确认）。
-- 自检：`agentbell-cli doctor --json`，查看 `WorkBuddy 接入` 项的 `checks` 数组，7 项全为 `true` 即完整接入。
-- 卸载会同步移除插件、市场登记、MCP 登记与技能包，不触碰其他 MCP 服务。
+- Install: `agentbell-cli install --agent workbuddy`; uninstall: `agentbell-cli uninstall --agent workbuddy`.
+- What gets installed: the local plugin marketplace `agentbell-local` (6 hook events), a stdio MCP service in `~/.workbuddy/mcp.json`, and the user-level skill pack `~/.workbuddy/skills/agentbell-notify`.
+- The first time, the MCP service must be enabled by clicking "Trust" on `agentbell` in WorkBuddy's connector panel; it takes effect in newly created sessions. Hooks need no trust.
+- Hooks covered: `UserPromptSubmit` (records the conversation title), `Stop` (completion), `StopFailure` and `PostToolUseFailure` (failures), `Notification` and `PermissionRequest` (waiting for confirmation).
+- Self-check: `agentbell-cli doctor --json`; look at the `checks` array of the "WorkBuddy integration" item — all 7 entries `true` means fully installed.
+- Uninstalling also removes the plugin, the marketplace registration, the MCP registration and the skill pack; other MCP services are not touched.
 
-## Trae 专属说明
+## Trae specifics
 
-- 接入：`agentbell-cli install --agent trae`；卸载：`agentbell-cli uninstall --agent trae`。
-- 安装内容：`~/.trae-cn/hooks.json`（`UserPromptSubmit` / `Stop` / `Notification` 三个事件）与用户级技能包 `~/.trae-cn/skills/agentbell-notify`。只增删托管条目，保留用户已有 hooks。
-- 当前会话 ID 在 Trae 注入的环境变量 `TRAE_CHAT_SESSION_ID` 中；主动调用 `notify` 时带上它用于去重。
-- Trae 的 URI 路由没有「按本地会话 ID 打开会话」的地址，卡片最高只能到「打开项目」；hook 负载里的工作区在 `workspace_roots` 中，AgentBell 会自动取第一个作为项目目录。
-- 不要同时用 `--agent claudecode` 接入：Trae 会合并执行 Claude Code 的全局 hooks，两边都装会导致每个事件触发两次、弹两张卡片。
-- 自检：`agentbell-cli doctor --json` 的「Trae 接入」项应为 `pass`（3 个托管 hook + 技能包）。
+- Install: `agentbell-cli install --agent trae`; uninstall: `agentbell-cli uninstall --agent trae`.
+- What gets installed: `~/.trae-cn/hooks.json` (the three events `UserPromptSubmit` / `Stop` / `Notification`) and the user-level skill pack `~/.trae-cn/skills/agentbell-notify`. Only managed entries are added or removed; the user's existing hooks are preserved.
+- The current session ID is in the environment variable `TRAE_CHAT_SESSION_ID` injected by Trae; pass it along when calling `notify` proactively, for deduplication.
+- Trae's URI routing has no address for opening a session by local session ID, so the card can go up to "open project" at most; the workspace in the hook payload is in `workspace_roots`, and AgentBell automatically takes the first entry as the project directory.
+- Do not also install with `--agent claudecode`: Trae merges in and runs Claude Code's global hooks, so installing both makes every event fire twice and pop two cards.
+- Self-check: the "Trae integration" item of `agentbell-cli doctor --json` should be `pass` (3 managed hooks + the skill pack).
 
-## 注意
+## Caveats
 
-- 卡片默认置顶但不抢焦点，用户可点「知道了」确认。
-- `needs_input` 常驻直到用户确认；`completed` 约 8 秒后自动收起；工具执行失败属临时红色提醒，8 秒自动收起但计入待处理数——前提是用户在设置里打开了「运行出错时弹卡片」（默认关闭）。
-- 同一事件 5 秒内重复触发会合并，并显示累计次数；「已完成」另按最终回复内容做 10 分钟指纹去重，防止宿主 idle 通知或重复 hook 在结束后再次弹卡。新一轮任务有不同最终回复，不会被合并。
-- 后台由 `agentbell.exe` 提供；若 `agentbell-cli status` 报不可达，提示用户启动 AgentBell。
+- Cards stay on top by default but don't steal focus; the user can acknowledge with "Got it".
+- `needs_input` stays until the user acknowledges it; `completed` auto-dismisses after about 8 seconds; tool failures are a temporary red alert that auto-dismisses after 8 seconds but still counts toward the pending number — provided the user has turned on "show a card when a run fails" in settings (off by default).
+- Repeated triggers of the same event within 5 seconds are merged and show a cumulative count; "completed" is additionally deduplicated for 10 minutes by fingerprinting the final reply, so host idle notices or duplicate hooks don't pop another card after the run ends. A new round of work has a different final reply and won't be merged.
+- The daemon is provided by `agentbell.exe`; if `agentbell-cli status` reports it unreachable, tell the user to start AgentBell.

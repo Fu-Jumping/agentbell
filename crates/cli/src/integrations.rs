@@ -585,7 +585,7 @@ pub fn install_claudecode(dry_run: bool) -> Result<Value, String> {
     j.write_json(&settings, &cfg)?;
     j.change(trf(CliKey::ChangeWrittenPath, &[&settings.display().to_string()]));
 
-    j.write_str(&skill_target, crate::SKILL_MD)?;
+    j.write_str(&skill_target, crate::skill_markdown())?;
     j.change(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.claude/skills"]));
     j.change(tr(CliKey::ChangeNewSessionClaude));
     Ok(j.finish())
@@ -750,7 +750,7 @@ pub fn install_trae(dry_run: bool) -> Result<Value, String> {
     j.write_json(&hooks_path, &cfg)?;
     j.change(trf(CliKey::ChangeWrittenPath, &[&hooks_path.display().to_string()]));
 
-    j.write_str(&skill_target, crate::SKILL_MD)?;
+    j.write_str(&skill_target, crate::skill_markdown())?;
     j.change(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.trae-cn/skills"]));
     j.change(tr(CliKey::ChangeTraeEnableHint));
     j.change(tr(CliKey::ChangeTraeNoHooksPage));
@@ -1101,7 +1101,7 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
     ));
 
     let skill_target = wb_skill_dir()?.join(WB_SKILL_NAME).join("SKILL.md");
-    j.write_str(&skill_target, crate::SKILL_MD)?;
+    j.write_str(&skill_target, crate::skill_markdown())?;
     j.change(trf(CliKey::ChangeSkillWritten, &[WB_SKILL_NAME, "~/.workbuddy/skills"]));
     wb_register_mcp(&mut j)?;
 

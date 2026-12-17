@@ -1,4 +1,5 @@
 use agentbell_core::event::{agent_display_name, Event};
+use agentbell_core::i18n::Lang;
 use agentbell_core::{ipc, mapping, paths, session, usage, util};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
@@ -15,8 +16,27 @@ mod integrations;
 #[cfg(test)]
 mod i18n_audit;
 
+#[cfg(test)]
+mod skill_md_tests;
+
 /// 技能包内嵌进程序：安装时不依赖源码目录是否存在。
-const SKILL_MD: &str = include_str!("../../../skills/agentbell-notify/SKILL.md");
+/// 中英两份：zh_cn / zh_tw 写中文那份，en / ja / es 写英文那份。
+/// 用 static 而不是 const：const 会在每个使用点内联一份字面量副本，指针比对会失效。
+static SKILL_MD_ZH: &str = include_str!("../../../skills/agentbell-notify/SKILL.zh-CN.md");
+static SKILL_MD_EN: &str = include_str!("../../../skills/agentbell-notify/SKILL.md");
+
+/// 纯函数：语言 → 该写入的技能说明（中文或英文），只做映射，不读盘不碰注册表。
+fn skill_markdown_for(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn | Lang::ZhTw => SKILL_MD_ZH,
+        Lang::En | Lang::Ja | Lang::Es => SKILL_MD_EN,
+    }
+}
+
+/// 薄封装：按本次运行语言取技能说明（语言怎么定见 lang_pref）。
+fn skill_markdown() -> &'static str {
+    skill_markdown_for(lang())
+}
 
 /// 帮助与说明文字按本次运行的语言取词（语言怎么定见 lang_pref）。
 /// 命令行解析库自带的样架字样（Usage / Commands / Options / Print help）是英文，不在词典里。
@@ -742,7 +762,8 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         let target = skill_dir.join("agentbell-notify").join("SKILL.md");
         std::fs::create_dir_all(target.parent().unwrap_or(&skill_dir))
             .map_err(|e| trf(CliKey::ErrCreateSkillDirFailed, &[&e.to_string()]))?;
-        std::fs::write(&target, SKILL_MD).map_err(|e| trf(CliKey::ErrWriteSkillFailed, &[&e.to_string()]))?;
+        std::fs::write(&target, skill_markdown())
+            .map_err(|e| trf(CliKey::ErrWriteSkillFailed, &[&e.to_string()]))?;
         skill_installed = true;
         changes.push(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.zcode/skills"]).into());
     }

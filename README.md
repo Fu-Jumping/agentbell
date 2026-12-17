@@ -1,365 +1,388 @@
+English | [简体中文](./README.zh-CN.md)
+
+The Chinese translation may occasionally lag behind; this English version is authoritative.
+
 # AgentBell
 
-AI 编程助手干完活，屏幕右下角弹一张卡片告诉你——不用一直盯着终端等它。
+When your AI coding assistant finishes its work, a card pops up in the bottom-right corner of your screen — no need to keep staring at the terminal waiting for it.
 
-![AgentBell 提醒卡片示例](tests/artifacts/card.png)
+![AgentBell notification card example](tests/artifacts/card.png)
 
-## English Summary
+## What Problem It Solves
 
-AgentBell is an open-source desktop reminder tool that bridges AI coding assistants and their human users. When an assistant finishes a task, waits for your confirmation, or hits an error, AgentBell pops up an always-on-top notification card in the bottom-right corner of the screen — without stealing focus — and backs it with a sound and a voice announcement (the voice follows the interface language). Assistants forward these events through hooks or MCP, so you can walk away from the terminal and get told the moment your attention is needed. It ships as four pieces (a tray app, a CLI, an MCP service and a skill package), currently fully working on Windows, with macOS and Linux support ready and pending on-device verification, licensed under MIT.
+Many people now use AI coding assistants (AI tools that write and edit code for you in a terminal or editor, such as ZCode, Claude Code, and Codex). After handing a task to one, you usually switch to another window and get on with other things — but when the assistant finishes, pauses to ask you to confirm an operation, or runs into an error, the interface often shows nothing attention-grabbing. You switch back minutes later only to find it has been sitting there waiting all along; time just drains away.
 
-## 它解决什么问题
+AgentBell fills in exactly this "call the human" step: the moment something happens, a small always-on-top card pops up in the bottom-right corner of the screen (it floats above every window but never steals focus from the one you are typing in — whatever you are doing is untouched), plays a sound, and reads the reminder aloud. You can hear it even when you are away from the desk, and the card is the first thing you see when you switch back.
 
-现在很多人用 AI 编程助手（就是在终端或编辑器里替你写代码、改代码的 AI，比如 ZCode、Claude Code、Codex）。让它干活之后，你通常会切到别的窗口去忙别的——但助手干完活、停下来等你确认某个操作、或者出了错的时候，界面上往往没有任何醒目的提示。等你几分钟后切回来，才发现它早就停在那儿干等，时间就这么浪费掉了。
+## Features
 
-AgentBell 补上的就是"喊人"这个环节：助手一有动静，屏幕右下角弹出一张置顶小卡片（一直浮在所有窗口最上面，但不会抢走你正在打字的窗口的焦点，你手上的活完全不受影响），同时播放提示音，并用语音把提醒内容念出来。人不在电脑前也能听见，切回来一眼就能看到卡片。
+- **Always-on-top cards, color-coded by severity**: task completed (green check), needs your confirmation (amber flag), error (red cross) — one glance tells you how urgent it is.
+- **Never steals focus**: you can keep typing, watching a video, or sitting in a meeting when the card pops up; nothing is disturbed.
+- **Graded sounds**: completion, confirmation, and error each use a different sound effect, so the sound alone tells you how big the matter is; you can also use your own audio (pick a WAV / MP3 once on the settings page — it is copied to this machine automatically, so deleting the original does no harm).
+- **Voice announcements**: the reminder content is read aloud, so the message reaches you even when you have left the screen; the speaking voice is chosen to match the interface language (Simplified Chinese / Traditional Chinese / English / Japanese / Spanish).
+- **Duplicate reminders are merged**: if the same event fires repeatedly within 5 seconds, only one card pops up with a cumulative count; "completed" events additionally go through content fingerprinting, so the same final result re-sent by the host 60 seconds later does not ring again (a new task round is unaffected).
+- **Error alerts are silent by default**: while coding, failed commands and tool retries are normal working state, so these "error" reminders do not pop a card or make a sound by default, and intermediate errors will not flood the screen; turn on "pop a card on errors" in settings whenever you want them back.
+- **Auto-dismiss with a countdown**: cards that dismiss themselves have a thin progress bar at the bottom that runs out and then the card goes away; cards that need your confirmation have no bar and stay until handled.
+- **Cards show the key information up front**: when confirmation is needed, the tool and command awaiting your approval are shown; on error, the reason is shown — no need to switch back to the terminal.
+- **One click back to the conversation**: the card's "Open conversation" button pulls the matching agent straight onto that session — WorkBuddy, Codex and Qoder can land on the exact conversation, ZCode on the project, Trae brings an already-running window to the front (button "Back to Trae"), DSH brings its desktop window to the front (button "Open DSH"), and the remaining agents fall back to opening the project folder; targets are tiered automatically by capability, and when one path fails the next tier down is tried, so a click never does nothing.
+- **Important reminders hold back minor ones**: while a "needs confirmation" card is still on screen, an ordinary "task completed" card queues up and only pops after the important one has been dealt with.
+- **Pending and history in one place**: when several reminders are waiting for you, clicking the tray icon, the floating capsule, the global hotkey, or running `agentbell-cli list` opens the main window on the "List → Pending" tab, where you can confirm them one by one, jump back to the conversation, or confirm all at once; the tray's "History" opens the main window on the "List → History" tab. The small corner card in the bottom-right only handles popping a single new reminder and "show the last one", independently of the main window.
+- **Scheduled mute and meeting mode**: the tray menu or the overview control bar offers mute for 30 minutes / 1 hour / 3 hours (or `agentbell-cli mute`), plus meeting mode for 30 minutes / 1 hour / 2 hours, restoring automatically when the timer runs out; cards still pop up, they just stay silent.
+- **Main window (a three-area workspace)**: opened from the tray menu's "Main window" item (the old "Settings" menu item was renamed; you can also go straight there with the command line `agentbell-cli open`). It is a normal desktop window that resizes freely and maximizes (default 960×680, minimum 800×560); the window title and top-left brand show only "AgentBell", with no system title bar — the title bar is drawn by the app itself and blends into the interface (drag by the top, double-click to maximize, minimize / maximize / close in the top-right). The far left is the top-level navigation "Overview / List / Settings":
+  - **Overview**: a run-control bar at the top (shows running/paused plus the remaining time of active mute, meeting mode, scheduled do-not-disturb and night whisper; offers pause/resume, a mute flyout, meeting-mode flyouts for 30 minutes / 1 hour / 2 hours, send a test reminder, and show the last reminder), an urgent pending glance (latest 5 items), Codex remaining quota (Codex only, for now), and active assistants and projects; when you switch to Overview, the run-status block in the bottom-left collapses automatically.
+  - **List**: three tabs — "Pending", "History", and "By assistant and project" — supporting confirming pending items one by one or all at once, filtering history by assistant / project / severity / keyword with paginated loading, exporting a table / raw file and clearing it, and expanding groups by assistant and project; with privacy shield mode on, the list likewise hides project names and body text, and offers "show temporarily / hide again" buttons at the top (effective for this run only).
+  - **Settings**: expands a second-level sidebar that keeps the search box and all 11 categories (General, Alert style, Resident indicator, Alert scope, Do not disturb, Sounds, Voice announcements, Assistants and projects, Click and jump, Hotkeys, History and backup), plus the bottom bar "Send test reminder" and "Restore defaults" (the original "Settings" option under "General → Tray left-click" has been renamed "Main window"); the "List" and "Settings" views keep a "Run status" block in the bottom-left, with one-click pause, mute, or a jump straight to "Pending".
+  - Every settings change is saved automatically and takes effect immediately (cards already on screen move over the moment you change their position); pressing Ctrl+F in any view switches to Settings and focuses the search box (↑↓ to pick a result, Enter to jump); arrow keys switch options within an option group; the window remembers its last size, position, view, tab, and settings category for this run, and returns to the default home page "Overview" after a restart.
+- **Single instance**: accidentally launching it twice never produces a second copy of the program.
+- **Theme sync and multi-monitor placement**: when you switch "Alert theme" (follow system / dark / light) in settings, the main window together with the corner card, the thin bar, the fullscreen mask, and the floating capsule change color instantly; positions are computed correctly across monitors with different scale factors.
+- **Multilingual**: Simplified Chinese / 繁體中文 / English / 日本語 / Español — five languages, defaulting to "follow system language" (auto), decided by the Windows display language (Traditional Chinese regions such as Taiwan / Hong Kong / Macau are recognized as 繁體中文, other Chinese locales as Simplified Chinese, Japanese systems as 日本語, Spanish systems as Español, everything else as English); users upgrading from older versions follow the system language the same way. You can lock a language any time in the dropdown at "Settings → General → Interface language" (follow system / 简体中文 / 繁體中文 / English / 日本語 / Español, with each language name always shown in its own native writing), and the change takes effect immediately without a restart. All five desktop windows (main window, corner card and thin bar, fullscreen mask, floating capsule, edge-glow title), the tray menu, Windows system notifications, settings search, exported table headers and the file picker, voice announcement wording and voice selection all follow the language together; Traditional Chinese uses Taiwan's common interface wording (設定／通知／確認／儲存／資料夾) rather than a character-by-character conversion of Simplified Chinese; the Japanese and Spanish translations are machine-translated first drafts and have not yet been reviewed line by line by native speakers. Original text coming from the assistants (conversation titles, summaries, error messages, real project folder names, brand names) is always kept verbatim and never translated. The command-line tool `agentbell-cli` (the small program you run in a terminal) likewise supports all five languages for its help text, result messages, and errors, and follows the same "interface language" setting (the Windows display language when set to "follow system"; the next command picks up the change, no restart needed) — in `--json` and other machine-readable results only the human-facing text changes, while field names and the pass / warn / fail values stay in English. DSH approval reminders also show their reason in the interface language — when DSH supplies the reason in several languages, the matching sentence is picked; if none matches, it falls back to the Chinese or English original, with no machine translation, and DSH plugins connected before this upgrade must be re-connected once to take effect. The fixed headings in the CLI help (`Usage:` / `Commands:` / `Options:`) remain in English, and error text returned by Windows itself follows the system language; the CLI's Japanese and Spanish translations are machine-translated first drafts too. The conversation bridge service `agentbell-mcp` (see "How It Works" and "MCP Tools" below) also localizes its tool descriptions and error text — it reads the interface language once at startup, so after changing the language, restarting that service makes it take effect.
+- **Tray menu** (the tray is the row of resident small icons next to the clock in the bottom-right corner of the screen): send test reminder / show last reminder / pending list / history / mute (30 minutes / 1 hour / 3 hours / pause-resume / cancel mute) / meeting mode (30 minutes / 1 hour / 2 hours / off) / main window / quit AgentBell; a left-click on the icon keeps the default "smart switch" (opens the main window's "List → Pending" when 2 or more reminders are pending, otherwise shows the last reminder in the corner).
 
-## 功能特性
+## How It Works
 
-- **置顶卡片，按级别着色**：任务完成（绿色对勾）、需要你确认（琥珀色旗标）、运行出错（红色叉），一眼分清轻重缓急。
-- **不抢焦点**：卡片弹出时你正在输入、看视频、开会都不受影响。
-- **提示音分级**：完成、待确认、异常使用不同的音效，听声音就知道事情大小；也可以换用自己的音频（设置页选一次 WAV / MP3，会自动复制到本机，原文件删了也不影响）。
-- **语音播报**：把提醒内容读出来，离开屏幕也能收到消息；朗读人声随界面语言挑选（简中 / 繁中 / 英文 / 日文 / 西文）。
-- **重复提醒合并**：同一件事 5 秒内反复触发只弹一次卡片并显示累计次数；对「已完成」再做内容指纹去重，宿主 60 秒后补发的同一份最终结果也不会再响一次（新一轮任务不受影响）。
-- **出错提醒默认静默**：写代码时命令失败、工具重试属于工作常态，这类"运行出错"提醒默认不弹卡片、不出声，也不会把过程性报错刷成一片；需要时在设置里打开"运行出错时弹卡片"即可恢复。
-- **自动收起有倒计时**：会自动消失的卡片底部有一条细进度条，走到头就收起；需要你确认的卡片没有进度条，会一直留着。
-- **卡片直接给出关键信息**：待确认时显示要确认的工具和命令，出错时显示错误原因，不用切回终端。
-- **点一下就回到对话**：卡片上的「打开对话」直接把对应智能体拉到那条会话上——WorkBuddy、Codex 与 Qoder 能定位到具体对话，ZCode 能定位到项目，Trae 会把已在运行的窗口带到前台（按钮「回到 Trae」），DSH 会把桌面窗口带到前台（按钮「打开 DSH」），其余智能体退化为打开项目目录；按能力自动分级，打不开就往下一档退，不会点了没反应。
-- **重要提醒压住次要提醒**：屏幕上还挂着一条"需要确认"的卡片时，普通的"任务完成"会先排队，等重要的处理完再弹出。
-- **待处理与历史集中管理**：攒了好几条等你处理的提醒时，点托盘图标、悬浮胶囊、全局快捷键或运行 `agentbell-cli list` 会直接打开主界面的「列表 → 待处理」页签，逐条确认、跳回对话或一键全部确认；托盘「历史提醒」打开主界面的「列表 → 历史记录」页签。右下角角落小卡片只负责弹单条新提醒与「显示最后一条」，与主界面互不干扰。
-- **定时静音与会议模式**：托盘菜单或主界面概览控制条可选静音 30 分钟 / 1 小时 / 3 小时（或 `agentbell-cli mute`），以及会议模式 30 分钟 / 1 小时 / 2 小时，到时自动恢复；卡片照常弹出，只是不出声。
-- **主界面（三区工作台）**：托盘菜单点「主界面」打开（原「设置」菜单项已改名；也可用命令行 `agentbell-cli open` 直达），是一个可自由缩放、可最大化的标准桌面窗口（默认 960×680，最小 800×560），窗口标题与左上角品牌只显示「AgentBell」，不带系统标题栏——标题栏由程序自绘、与界面连成一体（按住顶部拖动、双击最大化，右上角是最小化 / 最大化 / 关闭）。最左侧是一级导航「概览 / 列表 / 设置」：
-  - **概览**：顶部运行控制条（显示运行中/已暂停及生效中的静音、会议模式、定时免打扰、夜间轻声剩余时长，提供暂停/恢复、静音浮层、会议模式 30 分钟 / 1 小时 / 2 小时浮层、发送测试提醒、看最后一条）、紧急待处理速览（最新 5 条）、Codex 剩余额度（目前只支持 Codex）以及活跃助手与项目；切到概览时左下角运行状态块自动收起。
-  - **列表**：包含「待处理」「历史记录」「按助手与项目」三个页签，支持待处理逐条/全部确认、历史记录按助手/项目/级别/关键词筛选与分页加载、导出表格/原始文件与清空、按助手与项目分组展开查看；开启防窥模式时列表同样隐藏项目名与正文，并在顶部提供「临时显示 / 重新隐藏」按钮（本次运行内有效）。
-  - **设置**：展开二级侧边栏，原样保留搜索框和 11 个分类（常规、提醒样式、常驻指示、提醒范围、免打扰、提示音、语音播报、助手与项目、点击与回跳、快捷键、历史与备份），以及底栏「发送测试提醒」「恢复默认设置」（「常规 → 托盘左键」里的原「设置」档已改名「主界面」）；「列表」与「设置」视图左下角保留「运行状态」块，可一键暂停、静音或直切「待处理」。
-  - 所有设置更改自动保存并立即生效（换位置时已挂着的卡片会立刻挪过去）；任意视图按 Ctrl+F 自动切到设置并聚焦搜索框（↑↓ 选结果、回车直达）；选项组里可用方向键换档；本次运行期间记住上次的大小、位置、视图、页签与设置分类，程序重启后回到默认首页「概览」。
-- **单实例运行**：不小心重复启动也不会开出多个程序。
-- **主题联动与多屏定位**：在设置里切换「提醒界面主题」（跟随系统 / 深色 / 浅色）时，主界面与右下角小卡片、细横条、遮罩、悬浮胶囊一起即时换色；多显示器不同缩放比例下自动正确定位。
-- **多语言支持**：简体中文 / 繁體中文 / English / 日本語 / Español 五语，默认「跟随系统语言」（auto）——按 Windows 显示语言自动判断（繁体中文地区如台湾 / 香港 / 澳门认成繁體中文，其余中文认成简体中文，日语系统认成日本語，西班牙语系统认成 Español，其他语言认成英文），老用户升级后同样自动跟随；在「设置 → 常规 → 界面语言」的下拉框里可随时手动锁定（跟随系统 / 简体中文 / 繁體中文 / English / 日本語 / Español，语言名始终保持各自的母语写法），改完不用重启立即生效。桌面全部五扇窗口（主界面、角落卡片与细横条、全屏遮罩、悬浮胶囊、边缘光晕标题）、托盘菜单、Windows 系统通知、设置搜索、导出表格列名与文件选择框、语音播报话术与朗读人声挑选一起随语言联动；繁体中文采用台湾常用界面用语（設定／通知／確認／儲存／資料夾），不是简体字逐字转换；日语、西班牙语两套译文由机器初翻，尚未经母语者逐条校对。外部助手发来的原文（对话标题、摘要、报错、真实项目目录名、品牌专名）一律原样保留不做翻译。命令行工具 `agentbell-cli`（在终端里敲命令用的小程序）的帮助说明、结果提示与报错同样支持五种语言，并跟随这里的「界面语言」设置（选「跟随系统」时按 Windows 显示语言；改完下一条命令就生效，不用重启程序），`--json` 这类给程序读的结果只有给人看的文字会变，字段名与通过 / 警告 / 不通过的取值保持英文不变；DSH 审批提醒的理由也按界面语言显示——DSH 同时给出多种语言的理由原文时挑对应的一句，没有就退回中文或英文原文，不做机器翻译，升级前接入的 DSH 插件要重新接入一次才生效。命令行帮助里 `Usage:` / `Commands:` / `Options:` 这类固定格式标题仍是英文，Windows 自己返回的报错原文随系统语言；命令行的日语、西班牙语译文同样是机器初翻。真机点验步骤见 [docs/精简说明与多语言点验清单.md](docs/精简说明与多语言点验清单.md)。
-- **托盘菜单**（托盘：屏幕右下角时钟旁边那一排常驻小图标）：发送测试提醒 / 显示最后一条 / 待处理列表 / 历史提醒 / 静音（30 分钟 / 1 小时 / 3 小时 / 暂停恢复 / 取消静音）/ 会议模式（30 分钟 / 1 小时 / 2 小时 / 关闭）/ 主界面 / 退出 AgentBell；左键点图标默认保持「智能切换」（待处理达到 2 条及以上时打开主界面「列表 → 待处理」，否则在角落显示最后一条）。
+AgentBell is made of four parts, each with its own job once installed:
 
-## 工作原理
-
-AgentBell 由四个部分组成，装好后各司其职：
-
-| 组成部分 | 是什么 | 干什么 |
+| Component | What it is | What it does |
 | --- | --- | --- |
-| `agentbell`（后台托盘程序） | 常驻在屏幕右下角托盘里的主程序 | 接收提醒、弹卡片、放提示音、语音播报、维护托盘菜单 |
-| `agentbell-cli`（命令行工具） | 在终端里敲命令用的小工具 | 一条命令接入/卸载各个智能体，也用于自检和手动发提醒 |
-| `agentbell-mcp`（接口服务） | MCP 服务。MCP（Model Context Protocol）是一种让 AI 助手连接外部工具的标准接口，助手可以像调用自带功能一样调用它 | 给支持 MCP 的智能体提供 notify / status / ack / list_pending 四个工具 |
-| `agentbell-notify`（技能包） | 一份写给 AI 助手看的说明书，告诉它什么时候、怎么调用提醒 | ZCode、Claude Code 接入时自动安装，让助手"学会"主动提醒 |
+| `agentbell` (background tray app) | The main program resident in the tray at the bottom-right of the screen | Receives reminders, pops cards, plays sounds, announces by voice, maintains the tray menu |
+| `agentbell-cli` (command-line tool) | The small tool you run in a terminal | Connects/disconnects each assistant with one command; also used for self-checks and manual reminders |
+| `agentbell-mcp` (bridge service) | An MCP service. MCP (Model Context Protocol) is a standard interface that lets AI assistants connect to external tools, so an assistant can call them like built-in features | Provides the five tools notify / status / ack / list_pending / mute to MCP-capable assistants |
+| `agentbell-notify` (skill package) | An instruction sheet written for AI assistants, telling them when and how to raise a reminder (it comes in Chinese and English editions; the one matching the interface language is written in at connect time — Chinese editions for Simplified and Traditional Chinese, the English edition for English, Japanese, and Spanish) | Installed automatically when connecting ZCode and Claude Code, teaching the assistant to remind you proactively |
 
-各智能体并不是自己直接弹卡片，而是通过 **hook 触发点**（智能体在关键时机——比如回答结束、需要审批、出错——自动调用外部程序的机制）把事件转发给 `agentbell-cli hook`，由它转成标准格式交给后台程序。整个过程都在你自己的电脑上完成，不需要联网，也没有任何服务器。
+The assistants do not pop the cards themselves; instead they forward events through **hook triggers** (a mechanism where the assistant automatically calls an external program at key moments — such as finishing an answer, needing approval, or hitting an error) to `agentbell-cli hook`, which converts them into a standard format for the background app. Everything happens on your own computer — no network access and no servers involved. The `--event` values accepted by `agentbell-cli hook` are `prompt` / `stop` / `permission` / `error` / `notify`: `prompt` only records the conversation title and raises no reminder, while the other four map to completed, needs-confirmation, error, and ordinary notification respectively (per-assistant mappings in "Connecting the Assistants").
 
-## 安装与使用
+## Installation and Usage
 
-### 从源码构建
+### Building from Source
 
-需要先安装 Rust 工具链（Rust 是这个程序使用的编程语言，工具链是官方提供的编译与构建整套工具，从 https://rustup.rs 一键安装）。
+Prerequisites:
+
+- A **stable Rust toolchain** (Rust is the programming language this app is written in; the toolchain is the official all-in-one set of compiler and build tools), installed with one command via [rustup](https://rustup.rs).
+- **On Windows, the MSVC build components**: Visual Studio 2022 (or Build Tools for Visual Studio) with the "Desktop development with C++" workload.
+- The **WebView2 runtime** (the browser engine the tray app needs to run): preinstalled on Windows 11; on Windows 10, install Microsoft's [Evergreen runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is missing. Building or using only the command-line tool and the bridge service does not need it.
 
 ```bash
-git clone <本仓库地址>
+git clone https://github.com/Fu-Jumping/agentbell
 cd agentbell
 cargo build --release
 ```
 
-构建完成后，把程序安装到当前用户目录并注册开机自启（仅 Windows；macOS / Linux 的安装方式见 docs/cross-platform-plan.md）：
+After building, install the program into your user directory and register autostart (Windows only; for macOS / Linux see [docs/cross-platform.md](docs/cross-platform.md)):
 
 ```bash
 agentbell-cli setup
 ```
 
-不想开机自启就加一个开关：`agentbell-cli setup --no-autostart`。
+Add one switch if you do not want autostart: `agentbell-cli setup --no-autostart`.
 
-之后启动后台程序：Windows 下运行 `agentbell.exe`，macOS / Linux 下运行 `agentbell`。看到托盘里出现 AgentBell 图标，就说明它在待命了。可以先从托盘菜单点"发送测试提醒"试试效果。
+`setup` installs the program into `%LOCALAPPDATA%\Programs\AgentBell` (a per-user install, no administrator needed), with data under `%LOCALAPPDATA%\AgentBell` (see "Data on Disk and Privacy" below). To produce a distributable zip (containing the three programs, bilingual documentation, and install instructions), run `scripts/package.ps1` (Windows) or `scripts/package.sh` (macOS / Linux) — the script runs `cargo build --release` first, so the Rust toolchain is still required; proper one-click installers remain on the roadmap.
 
-## 接入各智能体
+Then start the background app: run `agentbell.exe` on Windows, `agentbell` on macOS / Linux. Once the AgentBell icon appears in the tray, it is on standby. Try "Send test reminder" from the tray menu to see the effect.
 
-一条命令完成接入，`<名字>` 换成下表中的智能体标识：
+### Uninstalling
+
+- Uninstall one assistant's integration: `agentbell-cli uninstall --agent <name>`. If a pre-install backup exists, that assistant's configuration is restored wholesale to its pre-install state (see "Integration safety net" below).
+- Uninstall the whole app (removing the background tray app, the command-line tool, and the bridge service together): `agentbell-cli uninstall-app`. Without arguments it only prints the plan and hints that `--yes` is needed to actually execute; `--dry-run` likewise only shows the plan. Add `--purge-data` to delete the data directory as well; if the data directory still holds assistants' configuration backups, it refuses and prompts you to run `agentbell-cli uninstall --agent <name>` for each assistant first. The autostart registry entry is removed only when it points into the install directory being deleted. Windows only.
+
+## Connecting the Assistants
+
+One command connects an assistant; replace `<name>` with the agent identifier from the table:
 
 ```bash
-agentbell-cli install --agent <名字>
+agentbell-cli install --agent <name>
 ```
 
-| 智能体 | `--agent` 取值 | 说明 |
+| Assistant | `--agent` value | Notes |
 | --- | --- | --- |
-| ZCode | `zcode` | 接入时自动安装技能包 agentbell-notify，并自动登记 MCP 服务 |
-| Claude Code | `claudecode` | 接入时自动安装技能包 agentbell-notify |
-| Qoder（国内版） | `qodercn` | 实验性支持：插件 hooks（6 个事件） |
-| WorkBuddy | `workbuddy` | 完整支持：插件 hooks（6 个事件）+ MCP 服务 + 用户级技能包 |
-| Codex | `codex` | 本地插件 Hooks；支持 `CODEX_HOME`，真实事件及会话跳转需在本机验收 |
-| Trae | `trae` | Trae CN（`~/.trae-cn`）：全局 hooks + 用户级技能包 |
-| DSH | `dsh` | 完整接入：Cordis 插件（2 个事件）+ 官方 `dsh plugin add` 自动登记；跳转只能到桌面窗口 |
+| ZCode | `zcode` | Automatically installs the agentbell-notify skill package and registers the MCP service |
+| Claude Code | `claudecode` | Automatically installs the agentbell-notify skill package |
+| Qoder (China edition) | `qodercn` | Experimental support: plugin hooks (6 events) |
+| WorkBuddy | `workbuddy` | Full support: plugin hooks (6 events) + MCP service + user-level skill package |
+| Codex | `codex` | Local plugin hooks; honors `CODEX_HOME`; real events and session jump need on-device verification |
+| Trae | `trae` | Trae CN (`~/.trae-cn`): global hooks + user-level skill package |
+| DSH | `dsh` | Full integration: Cordis plugin (2 events) + automatic registration via the official `dsh plugin add`; jumping can only reach the desktop window |
 
-- 想先看看会改动哪些文件、不动手落盘，加 `--dry-run` 预览：`agentbell-cli install --agent workbuddy --dry-run`。
-- 卸载某个智能体的接入：`agentbell-cli uninstall --agent <名字>`。
+- To preview which files would change without writing anything, add `--dry-run`: `agentbell-cli install --agent workbuddy --dry-run`.
+- Uninstall one assistant's integration: `agentbell-cli uninstall --agent <name>`.
+- Qoder (China edition) and Trae also accept the aliases `qoder` and `trae-cn` respectively, with the same effect as the table values.
 
-### 接入安全网（备份、还原与链式转发）
+### Integration Safety Net (Backup, Restore, and Chained Forwarding)
 
-**AgentBell 的转发程序永远静默，绝不影响智能体决策。**这是接入的明确承诺：hook 触发点里的 AgentBell 转发程序只读取事件、弹出提醒——不修改、不拦截、不代替你批准或拒绝任何操作，也不改写助手的任何回复内容；它就算运行失败，也不影响智能体本身干活。
+**AgentBell's forwarding program is always silent and never influences the assistant's decisions.** This is the explicit promise of the integration: the forwarding program inside the hook trigger only reads the event and pops the reminder — it does not modify, intercept, or approve/reject anything in your place, nor does it rewrite any of the assistant's replies; even if it fails to run, the assistant keeps working as usual.
 
-- **安装前自动备份**：`install` 改动任何助手配置文件之前，先把原文件完整复制到 AgentBell 数据目录（Windows 为 `%LOCALAPPDATA%\AgentBell\backups\<助手名>\`，文件名与原配置相同）。同一个文件重复安装只覆盖保留最近一次备份，不会越积越多；`--dry-run` 预览不产生备份。
-- **卸载一键还原**：`uninstall` 时若存在安装前备份，会把配置文件整体还原回安装前的样子，并在输出里说明还原了哪些文件。注意：你在安装之后自己对配置做的手工修改也会一并回到安装前状态。没有备份（或备份对应的目录已被删除）时退回精确移除——只删除 AgentBell 自己登记的条目，不动其他配置。还原成功后备份随之清掉；`doctor` 自检里有「接入安全网（备份还原）」一项，随时可查备份是否存在、能否还原。
-- **链式转发，不覆盖你原有的通知**：接入只增删 AgentBell 自己带托管标记的条目。配置里已有你自己的通知 hook / 通知程序时原样保留，AgentBell 的调用追加在后面，两边都会触发。Claude Code、Trae、ZCode 的 hooks 是数组，天然支持追加；Qoder、WorkBuddy、Codex、DSH 走插件接入，插件之间本来就并存，不存在覆盖。唯一的结构限制在 Codex 的 `notify` 字段——它只能放一个通知程序、放不下第二个；AgentBell 不占用这个字段，改走插件 hooks 转发，你的 `notify` 照常工作，`doctor` 自检里也会注明这一点。
+- **Automatic backup before install**: before `install` touches any assistant configuration file, it copies the original file in full into AgentBell's data directory (on Windows `%LOCALAPPDATA%\AgentBell\backups\<assistant>\`, with the same file name as the original). Repeated installs of the same file keep only the most recent backup instead of piling up; a `--dry-run` preview creates no backup.
+- **One-click restore on uninstall**: if a pre-install backup exists when you run `uninstall`, the configuration file is restored wholesale to its pre-install state, and the output lists which files were restored. Note: manual edits you made to the configuration after installing are also reverted to the pre-install state. When there is no backup (or the directory holding it was deleted), it falls back to precise removal — deleting only the entries AgentBell itself registered, leaving other configuration untouched. A successful restore clears the backup; the `doctor` self-check has an "Integration safety net (backup & restore)" item where you can check any time whether a backup exists and can be restored.
+- **Chained forwarding, never overwriting your existing notifications**: connecting only adds or removes entries that carry AgentBell's own managed markers. If your configuration already has your own notification hook / notifier, it is kept as is and AgentBell's call is appended after it, so both fire. The hooks of Claude Code, Trae, and ZCode are arrays and naturally support appending; Qoder, WorkBuddy, Codex, and DSH connect through plugins, and plugins coexist by design, so there is nothing to overwrite. The only structural limitation is Codex's `notify` field — it holds a single notifier and cannot take a second one; AgentBell does not occupy that field and forwards via plugin hooks instead, so your `notify` keeps working, and the `doctor` self-check notes this as well.
 
-### WSL（Windows 内置的 Linux 子系统）场景
+### WSL (Windows Subsystem for Linux) Scenarios
 
-AgentBell 的后台跑在 Windows 侧；WSL 里的助手想收到提醒，有两条现成路子：
+AgentBell's background app runs on the Windows side. For an assistant inside WSL to receive reminders, there are two ready-made routes:
 
-1. **互操作调用 Windows 侧的 `agentbell-cli.exe`（推荐，已在本机 WSL 实测）**。WSL 默认可以直接运行 Windows 程序：路径写成 `/mnt/<盘符>/...` 形式，参数原样传递；程序内部解析的是 Windows 侧的环境（用户名、数据目录、通信通道），所以能直接连上 Windows 后台。实测两种用法都通——管道喂数据的 hook 模式，与查询后台状态的 `status`：
+1. **Interop: call the Windows-side `agentbell-cli.exe` (recommended, verified in WSL on this machine)**. WSL can run Windows programs directly by default: write the path as `/mnt/<drive letter>/...`, pass arguments unchanged; inside, the program resolves the Windows-side environment (user name, data directory, communication channel), so it connects straight to the Windows background. Both usages below were verified to work — the hook mode that feeds data through a pipe, and `status`, which queries the background:
 
    ```bash
-   # 在 WSL 终端里（路径按实际安装位置调整）
+   # In a WSL terminal (adjust the path to your actual install location)
    echo '{"session_id":"wsl-demo"}' | /mnt/c/Users/<用户名>/AppData/Local/Programs/AgentBell/agentbell-cli.exe hook --agent claudecode --event stop
    /mnt/c/Users/<用户名>/AppData/Local/Programs/AgentBell/agentbell-cli.exe status
    ```
 
-   常用参数都不涉及路径，直接可用；要用 `--cwd` 这类带路径的参数时，先用 `wslpath -w <WSL 路径>` 把它转成 Windows 形式再传。注意：`install` 子命令只处理 Windows 侧的助手配置，WSL 里的助手要靠手工把上面的 hook 命令写进它的配置；另外若从 Windows 的 Git Bash 里调 `wsl.exe`，它会把 `/mnt/...` 形式的参数改写成本机路径，路径参数请加引号包住或改在 WSL 终端里执行。若你的 WSL 关闭了互操作（无法直接运行 Windows 程序），用路子 2。
+   Common arguments involve no paths and work as is; when you need a path-bearing argument such as `--cwd`, first convert it with `wslpath -w <WSL path>` before passing it. Note: the `install` subcommand only handles Windows-side assistant configuration — an assistant inside WSL needs the hook command above written into its configuration by hand; also, when calling `wsl.exe` from Windows' Git Bash, it rewrites `/mnt/...`-style arguments into native paths, so quote path arguments or run them in a WSL terminal instead. If your WSL has interop disabled (cannot run Windows programs), use route 2.
 
-2. **把事件文件直接写进积压目录（后台下次启动时补发）**。Windows 的积压目录 `%LOCALAPPDATA%\AgentBell\spool` 从 WSL 里就是 `/mnt/c/Users/<用户名>/AppData/Local/AgentBell/spool`（目录可达、可写已实测）。把一条事件 JSON 写进该目录即可，格式与命令行工具落盘的积压事件一致：`v`（固定 1）、`kind`（固定 "event"）、`id`（任意唯一串）、`source`、`agent`、`event`（completed / needs_input / error / notify）、`occurred_at`（ISO 时间），可选 `session_id`、`title_hint`、`message`、`transient`。与路子 1 的差别：后台只在启动时读取积压目录，写入时如果后台正在运行，要等它下次启动才会弹卡；且太久之前的普通完成类事件会被按过期丢弃、待确认类保留。「写文件 → 重启后台 → 补发弹卡」的端到端连通待真机验证。
+2. **Write the event file directly into the spool directory (replayed when the background app next starts)**. From WSL, Windows' spool directory `%LOCALAPPDATA%\AgentBell\spool` is `/mnt/c/Users/<用户名>/AppData/Local/AgentBell/spool` (directory reachability and writability verified on this machine). Write one event JSON into that directory, in the same format as the spooled events the CLI writes: `v` (fixed 1), `kind` (fixed "event"), `id` (any unique string), `source`, `agent`, `event` (completed / needs_input / error / notify), `occurred_at` (ISO time), and optionally `session_id`, `title_hint`, `message`, `transient`. Compared with route 1: the background app reads the spool directory only at startup, so if it is running when you write, the card only pops at its next start; and ordinary completion-type events that are too old are dropped as expired while confirmation-type ones are kept. The end-to-end path "write file → restart background → replayed card" is still pending on-device verification.
 
-### Codex 接入与验证边界
+### Codex Integration and Verification Boundaries
 
-- 安装和卸载优先读取 `CODEX_HOME/config.toml`，未设置或为空时读取 `~/.codex/config.toml`；保留现有 `notify` 和其他非受管配置，不自动批准 Hooks 信任。
-- 受管市场省略 `policy.authentication`，不再写入宿主拒绝的 `NONE`。在本机 Codex CLI `0.169.0-alpha.11.1` 的隔离核查中，省略该字段时宿主采用 `ON_INSTALL`；其他版本仍需实际验证。
-- AgentBell 安装命令生成受管文件和启用配置，但不代替 Codex 的插件安装。随后运行 `codex plugin add agentbell@agentbell-local`，并确认宿主列举结果位于 `installed` 且 `enabled: true`，不能把仅出现在 `available` 当作已安装。卸载时先运行 `codex plugin remove agentbell@agentbell-local`，再运行 `agentbell-cli uninstall --agent codex`，以免留下宿主缓存。
-- Codex 插件目录复制的是执行安装命令的 CLI 本身，避免从旧安装目录取到不同副本。请使用已更新的 CLI 运行安装；此操作不会替换系统安装目录内的旧 CLI。
-- `agentbell-cli doctor --json` 校验 TOML、插件启用配置、显式关闭的功能开关、市场策略、插件清单、三类 Hook 命令和 CLI 文件是否存在。`pass` 只表示这些本地文件检查通过，JSON 中始终标明 `validation_scope: "local_files"`、`runtime_verified: false`，不证明宿主已加载、Hooks 已获信任或事件已经送达。
-- 使用 `codex plugin list --marketplace agentbell-local --available --json` 检查宿主能否识别插件；列举成功后仍需分别验收真实任务完成、审批提醒和点击返回同一会话。手工发送测试提醒不能代替这些验收。
-- 标注"实验性支持"的智能体，其官方对接方式还在变动中，接入后建议先用托盘菜单里的"发送测试提醒"和一次真实任务各验证一遍。
+- Install and uninstall read `CODEX_HOME/config.toml` first, falling back to `~/.codex/config.toml` when unset or empty; existing `notify` and other non-managed configuration is preserved, and Hooks trust is never approved automatically.
+- The managed marketplace omits `policy.authentication`, no longer writing the `NONE` value the host rejects. In an isolated check against Codex CLI `0.169.0-alpha.11.1` on this machine, omitting the field made the host adopt `ON_INSTALL`; other versions still need real verification.
+- AgentBell's install command generates the managed files and enablement configuration, but does not replace Codex's plugin installation. Then run `codex plugin add agentbell@agentbell-local`, and confirm the host's listing shows it under `installed` with `enabled: true` — appearing only under `available` does not count as installed. On uninstall, run `codex plugin remove agentbell@agentbell-local` first, then `agentbell-cli uninstall --agent codex`, to avoid leaving host cache behind.
+- The Codex plugin directory receives a copy of the very CLI that ran the install command, avoiding a different copy fetched from an old install directory. Run installs with an up-to-date CLI; this operation does not replace the old CLI inside the system install directory.
+- `agentbell-cli doctor --json` checks the TOML, the plugin enablement configuration, explicitly disabled feature switches, the marketplace policy, the plugin manifest, the three hook commands, and the CLI file's existence. `pass` only means these local file checks passed; the JSON always marks `validation_scope: "local_files"` and `runtime_verified: false` — it does not prove the host has loaded the plugin, the hooks are trusted, or events are actually delivered.
+- Use `codex plugin list --marketplace agentbell-local --available --json` to check whether the host recognizes the plugin; even after a successful listing you should still verify, separately, a real task completing, an approval reminder, and the click returning to the same session. A manually sent test reminder cannot substitute for these verifications.
+- For assistants marked "experimental support", their official integration methods are still in flux; after connecting, verify both with the tray menu's "Send test reminder" and with one real task.
 
-### 点开对话的落点
+### Where Clicking "Open Conversation" Lands
 
-卡片上的跳转按钮会按智能体的能力自动选目标，打不开就往下一档退：
+The card's jump button picks its target automatically according to each agent's capability, falling back one tier when a path fails:
 
-| 智能体 | 点击后落到哪 | 依据 |
+| Agent | Where a click lands | Basis |
 | --- | --- | --- |
-| WorkBuddy | 该条对话 | `workbuddy://chat/{会话 ID}`，hook 上报的 `session_id` 与本地会话表主键同源（Windows 实测） |
-| Codex | 该条线程 | `codex://threads/{线程 ID}`，官方声明的深链；ID 同源性待在真机核对 |
-| ZCode | 项目工作区 | 优先走它官方的开目录开关 `--open-workspace <目录>`（资源管理器右键「在ZCode中打开」登记的就是这条命令，直达不弹框；ZCode 安装路径从系统登记处现读，读不到或程序已卸载再退回深链）。深链 `zcode://workspace/open?path=` 是它唯一对外的链接路径，白名单式的，只认 workspace / payment / share / oauth 四类；会话 ID 与 `session.id` 已实证同源，缺的只是会话级路由（见下） |
-| Qoder（国内版） | 该条对话 | `qoder-cn://chat/open?sessionId=`，Qoder CN 0.5.12 本机实测可切到目标会话；hook 上报的 `session_id` 与界面会话同源。IDE 风格的 `qoder-cn://aicoding.aicoding-deeplink/...` 会被宿主拒绝，不要使用 |
-| Trae | 已在运行的 Trae 窗口（未运行时打开项目） | 优先把现有窗口带到前台：Agent 窗口没有工作区，传目录给 `--reuse-window` 会另开 IDE 窗口（实测）；没有 Trae 窗口时才以项目目录启动。URI 路由表里没有「按本地会话 ID 打开会话」的地址，`/teleport_session` 只接受云分享码 |
-| DSH | DSH 桌面窗口（停在上次的位置） | 先按进程名找到主窗口自己抬高（`SetForegroundWindow`，失败补 `SwitchToThisWindow`，确认成了前台才算成功），抬不起来再退官方深链 `dsh://open`（桌面端 `deep_link.rs` 用精确相等判断这个字符串，命中就 unminimize → show → focus；带参数的 URL 一律忽略，所以不拼会话 ID） |
-| Claude Code / 其他 | 项目目录 | 暂无会话级路由；Claude Code 桌面端的会话 ID 与 CLI `session_id` 是否同源尚未验证，先不猜 |
+| WorkBuddy | That conversation | `workbuddy://chat/{session ID}`; the `session_id` reported by hooks shares its origin with the local session table's primary key (verified on Windows) |
+| Codex | That thread | `codex://threads/{thread ID}`, the officially declared deep link; ID same-origin still to be verified on a real machine |
+| ZCode | The project workspace | Prefers its official open-folder switch `--open-workspace <dir>` (the same command registered by the Explorer right-click "Open in ZCode" entry — goes straight there without a dialog; the ZCode install path is read live from the system registry, falling back to the deep link when not found or the app is uninstalled). The deep link `zcode://workspace/open?path=` is its only outbound link scheme, whitelist-style, accepting only the four kinds workspace / payment / share / oauth; the session ID and `session.id` are proven same-origin — what is missing is only session-level routing (see below) |
+| Qoder (China edition) | That conversation | `qoder-cn://chat/open?sessionId=`, verified on this machine with Qoder CN 0.5.12 to switch to the target session; the hook-reported `session_id` shares its origin with the UI session. The IDE-style `qoder-cn://aicoding.aicoding-deeplink/...` is rejected by the host — do not use it |
+| Trae | An already-running Trae window (opens the project when not running) | Prefers bringing the existing window to the front: Agent windows have no workspace, so passing a directory to `--reuse-window` opens a separate IDE window instead (verified); only when no Trae window exists does it launch with the project directory. The URI route table has no address for "open a session by local session ID", and `/teleport_session` only accepts cloud share codes |
+| DSH | The DSH desktop window (staying where it last was) | First finds the main window by process name and raises it itself (`SetForegroundWindow`, falling back to `SwitchToThisWindow` on failure, counting as success only when foreground is confirmed); if raising fails, falls back to the official deep link `dsh://open` (the desktop's `deep_link.rs` matches this exact string, and on a hit does unminimize → show → focus; URLs with parameters are ignored entirely, so no session ID is appended) |
+| Claude Code / others | The project folder | No session-level routing yet; whether Claude Code desktop's session ID shares its origin with the CLI `session_id` is unverified, so we do not guess |
 
-深链打不开（协议未注册、启动失败）时自动退到打开项目目录。但有一种失败我们识别不了：**URL 语法合法、进程也起来了，只是不在宿主的路由白名单里**——宿主会静默丢弃，调用方拿到的仍是"启动成功"。所以这张表只登记逐条实查过确实存在的路由，不按产品风格推测；猜错的结果是"点了没反应"，比降级到目录更难排查。
+When a deep link fails to open (scheme not registered, launch failure), it automatically falls back to opening the project folder. But there is one failure mode we cannot detect: **the URL is syntactically valid and the process starts, only the address is not in the host's route whitelist** — the host silently drops it, and the caller still sees "launched successfully". So this table only registers routes verified to exist one by one; we do not extrapolate from product style. A wrong guess produces "clicked, nothing happened", which is much harder to troubleshoot than falling back to the folder.
 
-会话 ID 会在拼进 URL 前做合法性校验：MCP `notify` 允许智能体自填 `session_id`，形如 `adhoc-…` 的临时标识会被直接降级，路径分隔符、空格、百分号等也一律拒绝，避免拼出畸形 URL 或越权路径。字符集限定为字母数字与 `-` `_`，是因为各家 ID 形态不统一（WorkBuddy、Codex 是纯 UUID，ZCode 是 `sess_<uuid>`）。
+Session IDs are validated for legitimacy before being spliced into a URL: MCP `notify` lets agents supply their own `session_id`, and ad-hoc identifiers shaped like `adhoc-…` are demoted outright; path separators, spaces, percent signs and the like are rejected across the board, to avoid malformed URLs or unauthorized paths. The character set is limited to letters, digits, `-` and `_` because the agents' ID shapes differ (WorkBuddy and Codex use plain UUIDs, ZCode uses `sess_<uuid>`).
 
-#### 为什么 ZCode 只到工作区
+#### Why ZCode Only Reaches the Workspace
 
-2026-11 逐项查过，结论是**数据齐了，缺投递地址**：
+Checked item by item in 2026-11; the conclusion is **the data is all there, only the delivery address is missing**:
 
-| 检查 | 结果 |
+| Check | Result |
 | --- | --- |
-| 会话 ID 是否同源 | 是。hook 传来的 `sess_d2e73c54-…` 与 `~/.zcode/cli/db/db.sqlite` 的 `session.id` 逐字符相同，`cwd` 也与 `session.directory` 一致 |
-| 深链路由 | 白名单只有 `workspace/open`、`payment/callback`、`share/import`、`oauth/callback`，无会话级 |
-| 不匹配的 URL | `handleDeepLink` 直接返回 false，宿主不报错、不记日志、不切窗口 |
-| 启动参数 | 只有 `--open-workspace=<路径>`（单实例另有 `openWorkspacePath`） |
-| 渲染层 | 标签页按工作区组织（`activateTabByPath`），没有 `/session/{id}` 这类可寻址地址 |
+| Session ID same origin? | Yes. The hook's `sess_d2e73c54-…` matches `session.id` in `~/.zcode/cli/db/db.sqlite` character for character, and `cwd` matches `session.directory` |
+| Deep-link routes | The whitelist has only `workspace/open`, `payment/callback`, `share/import`, `oauth/callback` — no session-level route |
+| Mismatched URLs | `handleDeepLink` returns false directly; the host does not error, log, or switch windows |
+| Launch arguments | Only `--open-workspace=<path>` (single instance additionally has `openWorkspacePath`) |
+| Render layer | Tabs are organized by workspace (`activateTabByPath`); there is no addressable address like `/session/{id}` |
 
-所以点击落点是"切到该项目的工作区标签页"，进去停在哪条会话由 ZCode 自己的标签恢复决定，我们无法指定。上游哪天加一条会话路由，`crates/core/src/handoff.rs` 里补一个 match 分支即可，校验逻辑已经能接受 `sess_` 形态。
+So the click lands on "switch to that project's workspace tab", and where inside it you end up is decided by ZCode's own tab restoration — we cannot specify it. If upstream adds a session route someday, one more match arm in `crates/core/src/handoff.rs` is enough; the validation logic already accepts the `sess_` shape.
 
-打开方式上有一层取舍（2026-11-16 定）：深链打开外部路径时宿主可能弹"打开外部链接工作区？"确认框，多一次点击；所以卡片点击优先用它的官方开目录开关 `--open-workspace <目录>`，直达不弹框。安装路径从系统登记处（`HKCR\zcode\shell\open\command`）现读，不写死；读不到登记或程序已卸载时退回深链，深链再失败才是目录兜底。ZCode 有单实例机制，已在运行时新进程会把参数转发给运行中的窗口并聚焦，不需要我们自己处理"已在运行"的情况。按会话精确续聊的替代路（命令行 `--resume sess_xxx`）呈现为终端全屏文字界面，与桌面窗口落差大，暂不作为卡片跳转的目标；深链与直达开关的真机效果都还没点过一次（避免切走正在使用的页签），待自然触达时观察。
+There is one trade-off in how it opens (decided 2026-11-16): when a deep link opens an external path, the host may pop a "Open external-link workspace?" confirmation, costing one extra click; so the card's click prefers the official open-folder switch `--open-workspace <dir>`, going straight there with no dialog. The install path is read live from the system registry (`HKCR\zcode\shell\open\command`), never hard-coded; when the registry entry is missing or the app is uninstalled, it falls back to the deep link, and only after the deep link fails does the folder serve as the final fallback. ZCode has a single-instance mechanism — when already running, a new process forwards its arguments to the running window and focuses it, so we do not need to handle the "already running" case ourselves. The alternative for resuming a specific conversation (the command-line `--resume sess_xxx`) renders as a fullscreen terminal text interface, too far from the desktop window to serve as the card's jump target for now; the real-machine effects of both the deep link and the direct switch have not been clicked even once yet (to avoid yanking away the tab in use) and will be observed when naturally reached.
 
-### Qoder（国内版）接入说明
+### Qoder (China Edition) Integration Notes
 
-`agentbell-cli install --agent qodercn` 把 AgentBell 作为本地插件写入 `~/.qoder-cn/plugins/cache/local/agentbell/<版本>/`，并在 `installed_plugins_v2.json` 与 `settings.json` 登记启用。覆盖 6 个事件：
+`agentbell-cli install --agent qodercn` installs AgentBell as a local plugin under `~/.qoder-cn/plugins/cache/local/agentbell/<version>/` and registers enablement in `installed_plugins_v2.json` and `settings.json`. It covers 6 events:
 
-| 事件 | 映射 | 说明 |
+| Event | Mapping | Notes |
 | --- | --- | --- |
-| `UserPromptSubmit` | 记录对话标题 | hook 的 `session_id` 与界面会话同源 |
-| `Stop` | 已完成 | 正常结束一轮时触发（本机历史日志已见成功记录） |
-| `StopFailure` / `PostToolUseFailure` | 异常 | 临时卡片；`StopFailure` 的 payload 带 `error` / `last_assistant_message` |
-| `PermissionRequest` / `Notification` | 需要确认 | `Notification` 的 `permission_prompt` 对应工具确认，`elicitation_dialog` 对应表单对话框；`auth_success` 与每轮结束的 `idle_prompt`（与 Stop 重复）直接丢弃，其余通知降级为普通提醒 |
+| `UserPromptSubmit` | Records the conversation title | The hook's `session_id` shares its origin with the UI session |
+| `Stop` | Completed | Fires when a round ends normally (success records already seen in this machine's history logs) |
+| `StopFailure` / `PostToolUseFailure` | Error | Temporary card; `StopFailure`'s payload carries `error` / `last_assistant_message` |
+| `PermissionRequest` / `Notification` | Needs confirmation | `Notification`'s `permission_prompt` corresponds to tool confirmation, `elicitation_dialog` to form dialogs; `auth_success` and the end-of-round `idle_prompt` (duplicating Stop) are dropped outright, and remaining notifications are demoted to ordinary reminders |
 
-几处版本相关的注意点：
+A few version-related cautions:
 
-- 审批提醒目前以 `Notification(permission_prompt)` 为主要来源；`PermissionRequest` 已注册，但本机尚未实际触发过，等一次真实审批确认。
-- 深链 `qoder-cn://chat/open?sessionId=` 按 Qoder CN **0.5.12** 实测；升级 Qoder 后建议点一次卡片回归，若路由变了改 `handoff.rs` 即可。
-- 插件目录结构与登记文件是 Qoder 的内部格式，升级后若接入失效，重新执行 `install --agent qodercn`；卸载用 `uninstall --agent qodercn`。
+- Approval reminders currently come mainly from `Notification(permission_prompt)`; `PermissionRequest` is registered but has never actually fired on this machine yet, pending one real approval.
+- The deep link `qoder-cn://chat/open?sessionId=` is verified against Qoder CN **0.5.12**; after upgrading Qoder, click a card once as a regression check, and if the route changed, editing `handoff.rs` suffices.
+- The plugin directory layout and registration files are Qoder's internal formats; if the integration stops working after an upgrade, run `install --agent qodercn` again; uninstall with `uninstall --agent qodercn`.
 
-### Trae 接入说明
+### Trae Integration Notes
 
-`agentbell-cli install --agent trae` 写入两处（只增删自己的条目，保留其他配置）：
+`agentbell-cli install --agent trae` writes to two places (only adding or removing its own entries, preserving other configuration):
 
-| 落点 | 内容 |
+| Destination | Content |
 | --- | --- |
-| `~/.trae-cn/hooks.json` | 全局 hooks，声明 `UserPromptSubmit` / `Stop` / `Notification` 三个事件 |
-| `~/.trae-cn/skills/agentbell-notify/SKILL.md` | 用户级技能包，让智能体学会主动发提醒 |
+| `~/.trae-cn/hooks.json` | Global hooks, declaring the three events `UserPromptSubmit` / `Stop` / `Notification` |
+| `~/.trae-cn/skills/agentbell-notify/SKILL.md` | User-level skill package, teaching the agent to raise reminders proactively |
 
-事件映射：
+Event mapping:
 
-| Trae 事件 | AgentBell | 说明 |
+| Trae event | AgentBell | Notes |
 | --- | --- | --- |
-| `UserPromptSubmit` | 记录对话标题 | Trae 用 `workspace_roots`（工作区，可能为数组）与 `text_content`（提示词）；同时兼容 `cwd` / `prompt`，不弹卡片 |
-| `Stop` | 已完成 | payload 带 `workspace_roots` / `last_assistant_message`；`stop_hook_active=true` 时忽略，避免把「被 Hook 要求继续」误报为完成 |
-| `Notification`（`permission_prompt` / `tool_confirm` / `ask_user_question` / `browser_interaction` / `document_review`） | 需要确认 | 工具调用、提问、浏览器交互或文档审阅等待用户处理，常驻到用户确认 |
-| `Notification`（`idle_prompt`） | 丢弃 | Trae 在任务完成时也会发这条（文案就是「Agent has completed the task」），与 `Stop` 的完成卡片重复 |
-| `Notification`（其他类型） | 普通提醒 | 临时卡片，自动收起 |
+| `UserPromptSubmit` | Records the conversation title | Trae uses `workspace_roots` (workspaces, possibly an array) and `text_content` (the prompt); `cwd` / `prompt` are also accepted; no card pops |
+| `Stop` | Completed | Payload carries `workspace_roots` / `last_assistant_message`; ignored when `stop_hook_active=true`, avoiding misreporting "the Hook asked to continue" as completion |
+| `Notification` (`permission_prompt` / `tool_confirm` / `ask_user_question` / `browser_interaction` / `document_review`) | Needs confirmation | A tool call, a question, a browser interaction, or a document review waiting on the user; stays until the user confirms |
+| `Notification` (`idle_prompt`) | Dropped | Trae also sends this when a task completes (the text is literally "Agent has completed the task"), duplicating `Stop`'s completion card |
+| `Notification` (other kinds) | Ordinary reminder | Temporary card, dismisses itself |
 
-几点限制与注意：
+A few limitations and cautions:
 
-- **点击回到 Trae 窗口**：Trae CN 的 URI 路由表只有 `/open`（聚焦）、`/side-chat`（新建侧边对话）、`/teleport_session`（云分享码）等，没有「按本地 `session_id` 打开已有会话」的地址。卡片按钮显示「回到 Trae」，点击时优先把已在运行的 Trae 窗口带到前台（按窗口标题匹配项目目录，找不到就取最近活跃的那个）——Trae 的 Agent 窗口没有工作区，传 `<项目目录>` 给 `--reuse-window` 无法复用它，只会另开一个 IDE 窗口（实测）。没有 Trae 窗口时才以项目目录启动本体；启动失败再走深链聚焦，最后退到打开目录。
-- **不要同时接入 Claude Code**：Trae 会合并执行 `~/.claude/settings.json` 里的 hooks（官方行为）。若两边都装了 AgentBell，每个事件会触发两次、弹两张卡片。二选一即可；Trae 接入优先用 `--agent trae`。
-- **hook 运行方式**：Trae 首次执行 hook 时会询问沙箱运行还是本地自动运行；要让 AgentBell 连上本机后台，需要允许本地自动运行。若 `hooks.json` 是手工写入的，还需在 `设置 > Hooks` 里确认全局 Hook 已启用；配置在会话启动时形成快照，改完请新建会话。**如果设置里根本没有 Hooks 页，说明当前 Trae 账号/版本未开放该功能（`iCubeApp.hooks.enable` 由远端配置控制），此时 hooks 不会执行，AgentBell 只能等 Trae 放开灰度。**
-- hook 命令通过 stdin 接收 JSON、stdout 保持为空，`Stop` 不会被阻断；后台未运行时事件写入 spool，不阻塞会话。
-- 自检：`agentbell-cli doctor --json` 里「Trae 接入」项应为 `pass`（3 个托管 hook + 技能包）；卸载用 `uninstall --agent trae`，会移除托管 hook 条目与技能目录，不动其他 hooks。
+- **Clicking back to the Trae window**: Trae CN's URI route table only has `/open` (focus), `/side-chat` (new side conversation), `/teleport_session` (cloud share code) and the like — there is no address for "open an existing session by local `session_id`". The card's button reads "Back to Trae"; clicking it first brings an already-running Trae window to the front (matching the project directory against window titles, taking the most recently active one if none matches) — Trae's Agent windows have no workspace, so passing `<project directory>` to `--reuse-window` cannot reuse it and merely opens another IDE window (verified). Only when no Trae window exists does it launch the app itself with the project directory; on launch failure it tries the deep link to focus, and finally falls back to opening the directory.
+- **Do not connect Claude Code at the same time**: Trae merges and executes the hooks in `~/.claude/settings.json` (official behavior). With AgentBell installed on both sides, every event fires twice and two cards pop. Pick one or the other; prefer `--agent trae` for Trae.
+- **How hooks run**: the first time Trae executes a hook it asks whether to run sandboxed or locally and automatically; for AgentBell to reach this machine's background app, allow local automatic running. If `hooks.json` was written by hand, you must also confirm the global Hook is enabled under `Settings > Hooks`; the configuration is snapshotted when a session starts, so start a new session after changing it. **If there is no Hooks page in Settings at all, the feature is not open to your current Trae account/version (`iCubeApp.hooks.enable` is controlled by remote configuration); in that case the hooks never run, and AgentBell can only wait for Trae to open the rollout.**
+- The hook command receives JSON on stdin and keeps stdout empty, so `Stop` is never blocked; when the background app is not running, events go into the spool and never stall the session.
+- Self-check: in `agentbell-cli doctor --json`, the "Trae integration" item should read `pass` (3 managed hooks + skill package); uninstall with `uninstall --agent trae`, which removes the managed hook entries and the skill directory and touches no other hooks.
 
-### DSH 接入说明
+### DSH Integration Notes
 
-`agentbell-cli install --agent dsh` 做三步：
+`agentbell-cli install --agent dsh` does three things:
 
-| 步骤 | 内容 |
+| Step | Content |
 | --- | --- |
-| 生成插件包 | `%LOCALAPPDATA%\AgentBell\plugins\dsh\`：`package.json`（带 `dsh.bundle.patch` 与 `engines.dsh`）、包内 `cordis.patch.yml`、`lib/index.js` |
-| 登记到 profile | 自动执行 `dsh plugin --profile <当前 profile> add link:<插件包目录>`。这是 DSH 官方的插件入口（转发给 profile 里的 pnpm），成功后会把包名写进 `dsh.profile.bundles` |
-| 重启生效 | 插件在 harness 启动时加载，装完要重启 DSH（桌面端会自己重启 harness）；`agentbell-cli doctor` 的「DSH 接入」项应显示通过；插件还是旧版（不带各语言的审批理由原文）时该项降为「警告」并提示重新接入 |
+| Generate the plugin package | `%LOCALAPPDATA%\AgentBell\plugins\dsh\`: `package.json` (with `dsh.bundle.patch` and `engines.dsh`), an in-package `cordis.patch.yml`, and `lib/index.js` |
+| Register into the profile | Automatically runs `dsh plugin --profile <current profile> add link:<plugin package directory>`. This is DSH's official plugin entry point (forwarded to the pnpm inside the profile); on success the package name is written into `dsh.profile.bundles` |
+| Restart to take effect | The plugin loads when the harness starts, so restart DSH after installing (the desktop side restarts the harness itself); `agentbell-cli doctor`'s "DSH integration" item should show pass; when the plugin is still the old version (without the per-language approval reason originals), the item downgrades to "warning" with a re-connect hint |
 
-profile 的选择顺序：命令行显式指定 > 桌面端记住的当前 profile（`%APPDATA%\dsh-tauri\.store.dat` 里的 `setting.active_profile`）> 最近改动过的 profile。早先版本写死优先 `tauri`，而桌面端实际跑的可能是 `core-021` 这类自建 profile，装错等于没装。找不到 `dsh` 命令时只生成插件包，并把要执行的命令原样打印出来。
+Profile selection order: explicit command-line specification > the current profile remembered by the desktop side (`setting.active_profile` in `%APPDATA%\dsh-tauri\.store.dat`) > the most recently modified profile. Earlier versions hard-coded `tauri` as the preference, while the desktop side may actually be running a self-built profile such as `core-021` — installing into the wrong profile equals not installing at all. When the `dsh` command cannot be found, only the plugin package is generated and the command to run is printed verbatim.
 
-事件映射（对照 `@deepseek-ai/dsh-agent` 与 `dsh-user-approval` 的类型声明）：
+Event mapping (checked against the type declarations of `@deepseek-ai/dsh-agent` and `dsh-user-approval`):
 
-| DSH 事件 | AgentBell | 说明 |
+| DSH event | AgentBell | Notes |
 | --- | --- | --- |
-| `agent/turn-stopping` | 已完成 | 一轮结束时触发；带 `agent.id`（即会话 ID）与 `agent.session.header.cwd` |
-| `approval/request` | 需要确认 | waterfall 事件，插件把 `next()` 接下去，不改变审批结果 |
+| `agent/turn-stopping` | Completed | Fires at the end of a round; carries `agent.id` (the session ID) and `agent.session.header.cwd` |
+| `approval/request` | Needs confirmation | A waterfall event; the plugin simply calls `next()` through and does not change the approval outcome |
 
-审批理由的语言：插件上报 `approval/request` 时，除了一句默认理由，还把 DSH 给出的各语言理由原文原样带上（`message_i18n`，展示用的理由在前、原始理由在后）；`agentbell-cli hook` 收到后按 AgentBell 的「界面语言」挑一句显示——先看展示用的理由、再看原始理由，同一条里按「界面语言 → 中文 → 英文 → 第一句」挑，语言标签不分大小写、下划线与连字符等同（`en` 能对上 `en-US`，`es` 能对上 `es-419`）。旧版插件不带原文时行为与之前完全一致，`doctor` 的「DSH 接入」项会认出旧版插件并提示重新接入。
+The language of approval reasons: when the plugin reports `approval/request`, besides one default reason it also carries DSH's per-language reason originals verbatim (`message_i18n`, the display reason first, the original reasons after); on receipt, `agentbell-cli hook` picks one to display according to AgentBell's "interface language" — the display reason first, then the original reasons, choosing within one entry by "interface language → Chinese → English → the first sentence", with language labels compared case-insensitively and treating underscores and hyphens as equal (`en` matches `en-US`, `es` matches `es-419`). When an old plugin carries no originals, behavior is exactly as before, and `doctor`'s "DSH integration" item recognizes the old plugin and hints at re-connecting.
 
-几处踩过的坑：
+A few pitfalls learned the hard way:
 
-- 注入的服务名是 `agents`（复数）。写 `agent` 会让插件永远 pending，`apply` 根本不执行。
-- 插件清单必须有 `dsh.bundle.patch`，否则 `dsh plugin add` 只把它当普通依赖，不会进 `dsh.profile.bundles`，也就不会挂载。
-- `peerDependencies` 里写 `@deepseek-ai/dsh-*` 会被兼容性闸门判为不匹配并静默禁用；改用 `engines.dsh` 声明下限。
-- 不要直接改 `<profile>/cordis.yml`：每次启动都会被重写成 `[]`。扩展点有两种，插件包内自带的 `cordis.patch.yml`（免改 profile）和 profile 自己的 `cordis.patch.yml`。
-- 这台机器上权限预设是 `danger-full-access / approval: never`，审批请求基本不会触发；此时「需要确认」卡片自然也不会出现，不是接入失败。
+- The injected service name is `agents` (plural). Writing `agent` leaves the plugin pending forever and `apply` never executes.
+- The plugin manifest must have `dsh.bundle.patch`; otherwise `dsh plugin add` treats it as an ordinary dependency, it never enters `dsh.profile.bundles`, and so is never mounted.
+- Declaring `@deepseek-ai/dsh-*` in `peerDependencies` gets judged incompatible by the compatibility gate and silently disabled; declare the lower bound with `engines.dsh` instead.
+- Do not edit `<profile>/cordis.yml` directly: it is rewritten to `[]` at every startup. There are two extension points: the plugin package's own `cordis.patch.yml` (no profile edit needed) and the profile's own `cordis.patch.yml`.
+- On this machine the permission preset was `danger-full-access / approval: never`, so approval requests essentially never fire; in that case "needs confirmation" cards naturally never appear either — that is not an integration failure.
 
-**跳转边界**：DSH 桌面端（0.31.7）只注册了 `dsh://open` 一条深链，作用是「把窗口带到前台」，不接受任何参数；`dsh://open/<会话 ID>` 不会报错，只会被完全忽略（比降级更难排查）。Web UI（`http://127.0.0.1:3080`）也没有 `?session=` 之类路由——它没有前端路由，会话选择是内存里的 UI 状态，服务端也没有「打开 / 聚焦会话」的接口；应用内部的「按会话定位」只出现在两处：点系统通知（Tauri 事件 `dsh://notification-clicked` 带 sessionId）和外壳注入的 `window.__DSH_NAVIGATION__`，两者外部都投递不进去。
+**Jump boundaries**: the DSH desktop app (0.31.7) registers only one deep link, `dsh://open`, whose effect is "bring the window to the front", accepting no parameters; `dsh://open/<session ID>` does not error, it is simply ignored entirely (even harder to troubleshoot than a fallback). The web UI (`http://127.0.0.1:3080`) has no `?session=`-style routes either — it has no frontend routing, session selection is in-memory UI state, and the server has no "open / focus session" endpoint; inside the app, "locate by session" exists in exactly two places: clicking the system notification (the Tauri event `dsh://notification-clicked`, carrying a sessionId) and the shell-injected `window.__DSH_NAVIGATION__` — neither is reachable from outside.
 
-所以卡片按钮是「打开 DSH」，落到窗口。点击时先按进程名找到 DSH 主窗口自己抬高（`SetForegroundWindow` 失败再补 `SwitchToThisWindow`，并确认确实成了前台窗口），抬不起来或还没启动才走 `dsh://open` 深链（兼冷启动），最后才是打开项目目录。加这一层是因为 Windows 的前台锁定会静默吞掉跨进程的 `SetForegroundWindow`——实测直接调用返回 `false`，只发深链会「点了没反应」。
+So the card's button is "Open DSH" and lands on the window. On click, it first finds the DSH main window by process name and raises it itself (`SetForegroundWindow`, falling back to `SwitchToThisWindow` on failure, and confirming it truly became the foreground window); only when raising fails or the app has not started does it use the `dsh://open` deep link (which doubles as cold start), and opening the project folder is the final fallback. This extra layer exists because Windows' foreground lock silently swallows cross-process `SetForegroundWindow` calls — verified: a direct call returns `false`, and sending only the deep link produces "clicked, nothing happened".
 
-想做**直达某条对话**需要 DSH 上游补一个入口，两条路都已探明：①桌面壳给深链加一条 `dsh://session/<会话 ID>` 路由并把目标透传给页面；②给 AgentBell 的 DSH 插件加一个浏览器端半边（`dsh.client` 导出），在页面里调 `ctx.uiWorkspace.openSession(sessionId)`，再设法把目标会话 ID 送进已打开的页面——Host 端没有任何「命令客户端切会话」的通道，转发事件名是编译期写死的白名单，所以这一半必须在客户端。
+Making **direct jumps to a specific conversation** would require an upstream DSH entry point; two routes have been scouted: ① the desktop shell adds a `dsh://session/<session ID>` deep-link route and passes the target through to the page; ② the browser-side half is added to AgentBell's DSH plugin (a `dsh.client` export) that calls `ctx.uiWorkspace.openSession(sessionId)` in the page, with some way to deliver the target session ID into the already-open page — the Host side has no channel whatsoever for "commanding the client to switch sessions", and the forwarded event names are a compile-time hard-coded whitelist, so this half must live on the client.
 
-### WorkBuddy 完整接入
+### Full WorkBuddy Integration
 
-`agentbell-cli install --agent workbuddy` 一次完成四件事：
+`agentbell-cli install --agent workbuddy` completes four things in one go:
 
-| 落点 | 内容 |
+| Destination | Content |
 | --- | --- |
-| `~/.workbuddy/plugins/marketplaces/agentbell-local/` | 本地插件市场 + 插件包，声明 6 个 hook 事件 |
-| `~/.workbuddy/plugins/{installed_plugins,known_marketplaces}.json` | 登记插件与本地市场（只增删自己的条目） |
+| `~/.workbuddy/plugins/marketplaces/agentbell-local/` | Local plugin marketplace + plugin package, declaring 6 hook events |
+| `~/.workbuddy/plugins/{installed_plugins,known_marketplaces}.json` | Registers the plugin and the local marketplace (only its own entries added or removed) |
 | `~/.workbuddy/settings.json` | `enabledPlugins["agentbell@agentbell-local"] = true` |
-| `~/.workbuddy/mcp.json` + `~/.workbuddy/skills/agentbell-notify/` | stdio MCP 服务 + 用户级技能包 |
+| `~/.workbuddy/mcp.json` + `~/.workbuddy/skills/agentbell-notify/` | stdio MCP service + user-level skill package |
 
-覆盖的 hook 事件（对照本机 WorkBuddy CLI 实现确认）：
+Hook events covered (confirmed against this machine's WorkBuddy CLI implementation):
 
-| 事件 | 映射 | 说明 |
+| Event | Mapping | Notes |
 | --- | --- | --- |
-| `UserPromptSubmit` | 记录对话标题 | 自动剥离 system-reminder / task-notification 等宿主注入块 |
-| `Stop` | 已完成 | `stop_hook_active=true` 时抑制；限流、中断等异常内容降级为临时错误卡片 |
-| `StopFailure` / `PostToolUseFailure` | 异常 | 8 秒自动收起，计入待处理数 |
-| `Notification` / `PermissionRequest` | 需要确认 | 常驻卡片；非权限类通知降级为普通提醒，`auth_success`（每轮开工前的鉴权成功）与 `idle_prompt`（助手 idle 60 秒后的「等待输入」）直接丢弃 |
+| `UserPromptSubmit` | Records the conversation title | Automatically strips host-injected blocks such as system-reminder / task-notification |
+| `Stop` | Completed | Suppressed when `stop_hook_active=true`; abnormal content such as rate limiting or interruption is demoted to a temporary error card |
+| `StopFailure` / `PostToolUseFailure` | Error | Auto-dismisses after 8 seconds, counted into the pending total |
+| `Notification` / `PermissionRequest` | Needs confirmation | Persistent card; non-permission notifications are demoted to ordinary reminders, and `auth_success` (authentication success before each round starts) and `idle_prompt` ("waiting for input" 60 seconds after the assistant goes idle) are dropped outright |
 
-**为什么丢弃 `idle_prompt`**：WorkBuddy 宿主的 `resetIdleTimer` 在助手进入 idle 后用 `setTimeout(..., 6e4)` 触发 `Notification(idle_prompt)`，正文固定为 `CodeBuddy is waiting for your input`。`Stop` 已经出过完成卡片，这条 60 秒后的通知会让用户误以为"对话结束又响了一次"。映射层统一丢弃该类型（Qoder / Trae 的同类通知也一并处理），后台另有完成内容指纹兜底，防止重复 hook 或 MCP 二次通知造成第二次提醒。
+**Why `idle_prompt` is dropped**: WorkBuddy's host `resetIdleTimer` fires `Notification(idle_prompt)` via `setTimeout(..., 6e4)` after the assistant goes idle, with the body fixed as `CodeBuddy is waiting for your input`. `Stop` has already produced the completion card, so this notification 60 seconds later makes users think "the conversation ended and it rang again". The mapping layer drops this type uniformly (the same kind of notification from Qoder / Trae is handled the same way), and the background additionally has completion-content fingerprinting as a safety net against a second reminder caused by duplicate hooks or a duplicate MCP notification.
 
-首次启用 MCP 需在 WorkBuddy 连接器面板对 `agentbell` 点「信任」，之后新建会话生效；hooks 与技能包无需信任。验证：
-
-```bash
-agentbell-cli doctor --json    # 「WorkBuddy 接入」项的 checks 应 7/7 全为 true
-```
-
-卸载 `agentbell-cli uninstall --agent workbuddy` 会同步移除插件、市场登记、MCP 登记与技能包，不触碰其他 MCP 服务。所有被改写的配置文件都会先备份到 AgentBell 数据目录（见「接入安全网」），卸载时一键还原。
-
-## 自检与运维
+Enabling MCP for the first time requires clicking "Trust" on `agentbell` in WorkBuddy's connector panel, effective from the next new session; hooks and the skill package need no trust. Verification:
 
 ```bash
-agentbell-cli doctor                         # 全面自检：后台进程、安装目录、各智能体接入状态，逐项给出通过/不通过
-agentbell-cli status                         # 查询后台状态：当前提醒、待处理数量、是否静音
-agentbell-cli open                           # 打开或聚焦主界面（停在本次运行上次停留的位置）
-agentbell-cli open overview                  # 打开主界面「概览」视图（也支持 list / settings）
-agentbell-cli open list history              # 打开主界面「列表 → 历史记录」（页签支持 pending / history / agents）
-agentbell-cli list                           # 打开主界面「列表 → 待处理」（与 open list pending 等价）并返回待处理条数
-agentbell-cli quit                           # 让后台正常退出（托盘图标一并消失）
+agentbell-cli doctor --json    # the "WorkBuddy integration" item's checks should be 7/7 all true
 ```
 
-`agentbell-cli open [overview|list|settings] [pending|history|agents]` 不带参数时按本次运行上次停留的落点打开；页签只在 `list`（列表）视图下生效，传错视图或页签名会直接报错。`agentbell-cli list` 保留原命令名，行为已改为打开主界面的「列表 → 待处理」页签，不再弹出旧的角落列表小窗。
+Uninstalling with `agentbell-cli uninstall --agent workbuddy` removes the plugin, the marketplace registration, the MCP registration, and the skill package together, without touching other MCP services. Every rewritten configuration file is first backed up into AgentBell's data directory (see "Integration safety net"), restored with one click at uninstall.
 
-命令行的帮助说明、结果提示与报错文字跟随 AgentBell 的「界面语言」设置（见上文「多语言支持」），不依赖终端自己的语言；`--json` 这类给程序读的结果，字段名与状态取值（`pass` / `warn` / `fail`）保持英文不变，变的只有 `item` / `detail` / `fix` 这些给人看的文字。
-
-想手动发一条提醒（比如脚本里用）：
+## Self-Check and Operations
 
 ```bash
-agentbell-cli notify --event completed --title "构建完成"
+agentbell-cli doctor                         # full self-check: background process, install directory, each assistant's integration, item by item pass/fail
+agentbell-cli status                         # query the background: current reminder, pending count, muted or not
+agentbell-cli usage                          # view Codex remaining-quota usage (add --json for JSON output)
+agentbell-cli open                           # open or focus the main window (at where it last stopped this run)
+agentbell-cli open overview                  # open the main window's "Overview" view (list / settings also supported)
+agentbell-cli open list history              # open the main window's "List → History" (tabs: pending / history / agents)
+agentbell-cli list                           # open the main window's "List → Pending" (equivalent to open list pending) and return the pending count
+agentbell-cli ack                            # confirm the current reminder, closing the card and clearing the pending count
+agentbell-cli ack-one --id <id>              # confirm one specific pending reminder by its id
+agentbell-cli unmute                         # lift the mute and restore reminder sounds
+agentbell-cli quit                           # let the background exit normally (the tray icon goes away with it)
 ```
 
-`--event` 取值：`completed`（完成）/ `needs_input`（需要你确认）/ `error`（出错）/ `notify`（普通通知）。还可以加 `--message`（补充信息）、`--session-id`（会话编号，用于去重）、`--cwd`（项目目录）。
+`agentbell-cli open [overview|list|settings] [pending|history|agents]` with no arguments opens where this run last stopped; tabs only take effect in the `list` view, and a wrong view or tab name errors out directly. `agentbell-cli list` keeps its original command name; its behavior has changed to opening the main window's "List → Pending" tab and no longer pops the old corner list mini-window.
 
-## MCP 工具
+The CLI's help text, result messages, and error text follow AgentBell's "interface language" setting (see "Multilingual" above), not the terminal's own language; in `--json` and other machine-readable results, field names and status values (`pass` / `warn` / `fail`) stay in English — only the human-facing `item` / `detail` / `fix` texts change.
 
-通过 MCP 接入的智能体（WorkBuddy、ZCode）可以直接调用以下五个工具。MCP（Model Context Protocol，让 AI 助手连接外部工具的标准接口）服务的登记由 `agentbell-cli install --agent workbuddy` / `install --agent zcode` 自动完成；WorkBuddy 中工具名形如 `mcp__agentbell__<工具>`。
+To send a reminder by hand (for instance from a script):
 
-| 工具 | 作用 | 参数 |
+```bash
+agentbell-cli notify --event completed --title "Build finished"
+```
+
+Values for `--event`: `completed` / `needs_input` / `error` / `notify` (ordinary notification). You can also add `--agent` (agent identifier, default generic), `--message` (supplementary info), `--session-id` (session ID, used for deduplication), and `--cwd` (project directory).
+
+## MCP Tools
+
+Assistants connected through MCP (WorkBuddy, ZCode) can call the following five tools directly. Registering the MCP service (Model Context Protocol, the standard interface that lets AI assistants connect to external tools) is done automatically by `agentbell-cli install --agent workbuddy` / `install --agent zcode`; in WorkBuddy, tool names take the form `mcp__agentbell__<tool>`. Tool descriptions and errors follow the interface language (see "Multilingual").
+
+| Tool | What it does | Parameters |
 | --- | --- | --- |
-| `notify` | 发一条提醒，由后台弹卡片并语音播报 | `title`（必填，对话标题，建议 40 字以内）、`event`（completed / needs_input / error / notify，默认 completed）、`agent`（智能体标识）、`message`（补充信息，200 字以内）、`session_id`（会话编号，用于去重）、`cwd`（项目目录） |
-| `status` | 查询后台状态：当前提醒、待处理数量、是否静音 | 无 |
-| `ack` | 确认当前提醒，关闭卡片并清空待处理计数 | 无 |
-| `list_pending` | 查看当前未确认的提醒摘要 | 无 |
-| `mute` | 静音指定分钟数（0 取消）；卡片照常显示，只是不出声 | `minutes`（缺省 30） |
+| `notify` | Raise a reminder; the background pops a card and announces by voice | `title` (required, the conversation title, 40 characters or fewer recommended), `event` (completed / needs_input / error / notify, default completed), `agent` (agent identifier), `message` (supplementary info, 200 characters or fewer), `session_id` (session ID, used for deduplication), `cwd` (project directory) |
+| `status` | Query the background: current reminder, pending count, muted or not | none |
+| `ack` | Confirm the current reminder, closing the card and clearing the pending count | none |
+| `list_pending` | View summaries of currently unconfirmed reminders | none |
+| `mute` | Mute for a number of minutes (0 cancels); cards still show, just without sound | `minutes` (default 30) |
 
-WorkBuddy 首次启用需在连接器面板对 `agentbell` 点「信任」；其余智能体新建会话即生效。
+WorkBuddy's first-time enablement requires clicking "Trust" on `agentbell` in the connector panel; the other assistants take effect with a new session.
 
-## 数据落盘与隐私
+## Data on Disk and Privacy
 
-所有数据只存在你自己的电脑上，不上传任何数据，也不需要联网。数据目录位置：
+All data stays on your own computer; nothing is uploaded, and no network connection is needed. Data directory locations:
 
-| 系统 | 目录 |
+| System | Directory |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\AgentBell`（即 `C:\Users\你的用户名\AppData\Local\AgentBell`） |
+| Windows | `%LOCALAPPDATA%\AgentBell` (that is, `C:\Users\<your user name>\AppData\Local\AgentBell`) |
 | macOS | `~/Library/Application Support/AgentBell` |
 | Linux | `~/.local/share/agentbell` |
 
-目录里有三类文件，全部是明文（用记事本就能直接打开看）：
+The directory holds these kinds of files, all in plain text (you can open them directly in any text editor such as Notepad):
 
-- `sessions/`：会话标题缓存。为了把提醒显示得更友好，会把各个助手的对话标题记下来。
-- `spool/`：积压提醒。后台没运行时收到的提醒先存在这里，启动后补发、发完即清。
-- `logs/`：程序运行的流水账记录，用于排查问题。
-- `backups/`：接入安全网的备份。`install` 改动助手配置前，原文件按助手分目录备份在这里，卸载时用它一键还原。
+- `sessions/`: conversation title cache. To display reminders more nicely, the conversation titles of the various assistants are recorded.
+- `spool/`: spooled reminders. Reminders received while the background is not running are stored here first, replayed at the next startup and cleared once sent.
+- `logs/`: the app's running log, for troubleshooting.
+- `backups/`: the integration safety net's backups. Before `install` touches an assistant's configuration, the original file is backed up here in per-assistant folders, used for one-click restore at uninstall.
 
-这些文件包含对话标题和部分对话内容，如果你介意，随时可以删除整个数据目录（或其中的任意文件），程序下次运行会自动重建，不影响其他功能。
+These files contain conversation titles and parts of conversation content; if that bothers you, you can delete the whole data directory (or any file within it) at any time — the app rebuilds what it needs on its next run, and no other functionality is affected.
 
-## 平台支持状态
+## Platform Support Status
 
-| 平台 | 状态 |
+| Platform | Status |
 | --- | --- |
-| Windows | 完整可用（弹窗、提示音、语音播报、开机自启均已验证） |
-| macOS / Linux | 代码已就绪，待真机验证，安装与差异说明见 [docs/cross-platform-plan.md](docs/cross-platform-plan.md) |
+| Windows | Fully working (pop-up cards, sounds, voice announcements, autostart all verified) |
+| macOS / Linux | Code ready, pending on-device verification; for installation and platform differences see [docs/cross-platform.md](docs/cross-platform.md) |
 
-## 项目结构
+## Project Layout
 
 ```
-crates/core   # 公共逻辑：事件格式、本机进程间通信、数据目录、标题提取
-crates/cli    # agentbell-cli：接入/卸载各智能体、自检、手动发提醒
-crates/gui    # agentbell：后台托盘程序，卡片、提示音、语音播报
-crates/mcp    # agentbell-mcp：MCP 接口服务
-skills/       # agentbell-notify 技能包（写给 AI 助手看的提醒说明书）
-docs/         # 跨平台方案等文档
-tests/        # 测试样例与界面截图（artifacts）
+crates/core   # shared logic: event format, local inter-process communication, data directory, title extraction
+crates/cli    # agentbell-cli: connect/disconnect assistants, self-check, manual reminders
+crates/gui    # agentbell: background tray app — cards, sounds, voice announcements
+crates/mcp    # agentbell-mcp: the MCP bridge service
+skills/       # the agentbell-notify skill package (a reminder instruction sheet written for AI assistants)
+docs/         # documents such as the cross-platform plan
+tests/        # test fixtures and UI screenshots (artifacts)
 ```
 
-## 开发
+## Development
 
 ```bash
-cargo check --workspace        # 快速检查全部代码能否通过编译
-cargo test -p agentbell-core   # 运行公共逻辑包的测试
+cargo check --workspace        # quickly check that all code compiles
+cargo test -p agentbell-core   # run the shared-logic crate's tests
 ```
 
-## 路线图
+## Related Documentation
 
-- macOS / Linux 真机验收，补齐各平台差异
-- 提供各平台一键安装包，免去从源码构建
-- 与系统通知中心（Windows 通知中心、macOS 通知中心）整合，提供另一种提醒形态
+- [CHANGELOG.md](CHANGELOG.md): the change log (in English).
+- [CONTRIBUTING.md](CONTRIBUTING.md): the contributing guide (in English; a Chinese edition is at [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)).
+- [SECURITY.md](SECURITY.md): the security policy (in English).
+- [docs/cross-platform.md](docs/cross-platform.md): the macOS / Linux cross-platform plan (in English; a Chinese edition is at [docs/zh-CN/cross-platform.md](docs/zh-CN/cross-platform.md)).
 
-## 许可证
+## Roadmap
 
-本项目基于 [MIT 许可证](LICENSE) 开源，可自由使用、修改与分发。
+- On-device acceptance for macOS / Linux, closing the per-platform gaps
+- One-click installers per platform, so building from source is no longer needed
+- Integration with the system notification centers (Windows notification center, macOS notification center) as an alternative reminder form
+
+## License
+
+This project is open source under the [MIT license](LICENSE) — free to use, modify, and distribute.

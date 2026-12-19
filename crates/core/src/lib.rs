@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod event;
 pub mod handoff;
+pub mod history_stats;
 pub mod i18n;
 pub mod ipc;
 pub mod lang_pref;

@@ -928,6 +928,56 @@
     font-size: 13.5px; font-weight: 600; color: var(--text-title);
     min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+
+  /* ---- 概览 · 最近 7 天活跃度卡 ---- */
+  .ov-act-body { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 14px; }
+  .ov-act-kpis {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px;
+  }
+  .ov-act-kpi {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 10px 12px; border-radius: 9px;
+    background: var(--page); border: 1px solid var(--border-soft);
+  }
+  .ov-act-kpi strong { font-size: 20px; line-height: 1.2; color: var(--text-title); }
+  .ov-act-kpi.is-warn strong { color: var(--warn); }
+  .ov-act-kpi.is-danger strong { color: var(--danger-fg); }
+  .ov-act-kpi span { font-size: 12px; color: var(--text-dim); }
+  .ov-act-chart {
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px;
+    align-items: end; padding: 12px 10px 8px;
+    border-radius: 9px; background: var(--page); border: 1px solid var(--border-soft);
+  }
+  .ov-act-col { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; }
+  .ov-act-track {
+    width: 100%; max-width: 36px; height: 68px;
+    display: flex; align-items: flex-end; justify-content: center;
+    border-radius: 6px; background: var(--ghost-bg); overflow: hidden;
+  }
+  .ov-act-bar {
+    width: 100%; min-height: 2px; border-radius: 6px 6px 2px 2px;
+    background: var(--accent); transition: height 0.18s ease;
+  }
+  .ov-act-bar.is-empty { background: transparent; min-height: 0; }
+  .ov-act-bar.is-danger { background: var(--danger-fg); }
+  .ov-act-bar.is-warn { background: var(--warn); }
+  .ov-act-num { font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .ov-act-day { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .ov-act-foot {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+  .ov-act-label { font-size: 12px; color: var(--text-dim); }
+  .ov-act-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    background: var(--page); border: 1px solid var(--border-soft); color: var(--text);
+  }
+  .ov-act-chip:hover { background: var(--ghost-bg); border-color: var(--accent-border); }
+  .ov-act-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ov-act-chip strong { color: var(--text-title); font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) {
+    .ov-act-bar { transition: none; }
+  }
   .ov-ap-badges { display: inline-flex; align-items: center; gap: 5px; flex: none; }
   .ov-ap-row2 {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1210,6 +1260,23 @@
               <div class="ov-empty" data-i18n="ap_empty">还没有收到过提醒，助手发来提醒后会自动出现在这里</div>
             </div>
           </section>
+
+          <!-- E. 最近 7 天活跃度 -->
+          <section class="group ov-card" id="ovActivityCard" aria-label="最近 7 天活跃度" data-i18n-aria="card_activity_aria">
+            <div class="ov-card-head">
+              <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span data-i18n="card_activity_title">最近 7 天活跃度</span></h2>
+              <span class="ov-pill" id="ovActivityPeak" hidden></span>
+              <div class="ov-card-actions">
+                <button type="button" class="ghost mini btn-ico" id="ovActivityHistoryBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+                  <span data-i18n="act_view_history">查看历史</span>
+                </button>
+              </div>
+            </div>
+            <div class="ov-act-body" id="ovActivityBody">
+              <div class="ov-empty" data-i18n="activity_loading">正在汇总最近 7 天记录…</div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -1268,6 +1335,10 @@
               </div>
               <div class="list-toolbar">
                 <div class="list-toolbar-actions">
+                  <button type="button" class="ghost mini btn-ico" id="histResetFiltersBtn" hidden title="清空所有筛选条件并回到全部历史" data-i18n-title="hist_reset_filters_title">
+                    <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+                    <span data-i18n="act_reset_filters">重置筛选</span>
+                  </button>
                   <button type="button" class="ghost mini btn-ico" id="histExportCsvBtn" title="把全部历史留底导出成表格文件（Excel 可直接打开）" data-i18n-title="list_export_csv_title">
                     <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
                     <span data-i18n="act_export_csv">导出表格</span>
@@ -2232,6 +2303,11 @@
       "paused_toast": "已暂停提醒", "resumed_toast": "已恢复提醒", "pause_fail": "切换暂停失败：",
       "last_none_yet": "还没有收到过提醒，暂无最后一条可看", "last_shown": "已在屏幕角落显示最后一条提醒", "last_fail": "显示最后一条失败：",
       "voice_lang_ja": "日语", "voice_lang_es": "西班牙语",
+      "card_activity_aria": "最近 7 天活跃度", "card_activity_title": "最近 7 天活跃度", "act_view_history": "查看历史",
+      "activity_loading": "正在汇总最近 7 天记录…", "activity_empty": "最近 7 天暂无提醒记录",
+      "activity_today": "今日", "activity_total_7d": "近 7 天合计", "activity_needs_input": "待确认", "activity_errors": "出错",
+      "activity_peak_hour": "高峰时段 {}:00 ({})", "activity_top_agents": "常用助手：", "activity_bar_aria": "{}：{} 条提醒",
+      "act_reset_filters": "重置筛选", "hist_reset_filters_title": "清空所有筛选条件并回到全部历史",
     },
     zh_tw: {
       "nav_main": "主導覽", "nav_overview": "總覽", "nav_list": "列表", "nav_settings": "設定",
@@ -2379,6 +2455,11 @@
       "paused_toast": "已暫停提醒", "resumed_toast": "已恢復提醒", "pause_fail": "切換暫停失敗：",
       "last_none_yet": "還沒有收到過提醒，暫無最後一筆可看", "last_shown": "已在螢幕角落顯示最後一筆提醒", "last_fail": "顯示最後一筆失敗：",
       "voice_lang_ja": "日語", "voice_lang_es": "西班牙文",
+      "card_activity_aria": "最近 7 天活躍度", "card_activity_title": "最近 7 天活躍度", "act_view_history": "查看歷史",
+      "activity_loading": "正在彙總最近 7 天紀錄…", "activity_empty": "最近 7 天暫無提醒紀錄",
+      "activity_today": "今日", "activity_total_7d": "近 7 天合計", "activity_needs_input": "待確認", "activity_errors": "出錯",
+      "activity_peak_hour": "尖峰時段 {}:00 ({})", "activity_top_agents": "常用助理：", "activity_bar_aria": "{}：{} 則提醒",
+      "act_reset_filters": "重設篩選", "hist_reset_filters_title": "清空所有篩選條件並回到全部歷史",
     },
     en: {
       "nav_main": "Main navigation", "nav_overview": "Overview", "nav_list": "List", "nav_settings": "Settings",
@@ -2526,6 +2607,11 @@
       "paused_toast": "Reminders paused", "resumed_toast": "Reminders resumed", "pause_fail": "Toggling pause failed: ",
       "last_none_yet": "No reminders yet, nothing to show", "last_shown": "The last reminder is showing in the screen corner", "last_fail": "Showing the last reminder failed: ",
       "voice_lang_en": "English", "voice_lang_ja": "Japanese", "voice_lang_es": "Spanish",
+      "card_activity_aria": "Last 7 days activity", "card_activity_title": "Last 7 days activity", "act_view_history": "View history",
+      "activity_loading": "Summarizing the last 7 days…", "activity_empty": "No reminders in the last 7 days",
+      "activity_today": "Today", "activity_total_7d": "7-day total", "activity_needs_input": "Needs input", "activity_errors": "Errors",
+      "activity_peak_hour": "Peak hour {}:00 ({})", "activity_top_agents": "Top agents:", "activity_bar_aria": "{}: {} reminders",
+      "act_reset_filters": "Reset filters", "hist_reset_filters_title": "Clear all filters and show all history",
     },
     ja: {
       "nav_main": "メインナビゲーション", "nav_overview": "概要", "nav_list": "リスト", "nav_settings": "設定", "search_ph": "設定を検索  Ctrl+F", "search_aria": "設定を検索", "settings_nav_aria": "設定カテゴリ", "results_aria": "検索結果",
@@ -2600,6 +2686,11 @@
       "saved": "保存して適用しました", "save_fail": "保存に失敗しました: ", "load_fail": "設定の読み取りに失敗しました: ", "preview_fail": "試聴に失敗しました: ", "picking": "音声ファイルを選択中…", "pick_fail": "音声ファイルを選択できませんでした: ", "test_sent": "テスト通知を送信しました", "test_fail": "テスト通知の送信に失敗しました: ",
       "mute_on": "ミュートしました（{}）", "mute_off": "ミュートを解除しました", "mute_fail": "ミュートの設定に失敗しました: ", "meeting_on": "会議モードをオンにしました（{}）", "meeting_off": "会議モードをオフにしました", "meeting_fail": "会議モードの設定に失敗しました: ", "paused_toast": "通知を一時停止しました", "resumed_toast": "通知を再開しました",
       "pause_fail": "一時停止の切替に失敗しました: ", "last_none_yet": "まだ通知がないため、表示できるものがありません", "last_shown": "最後の通知を画面の隅に表示しました", "last_fail": "最後の通知の表示に失敗しました: ",
+      "card_activity_aria": "直近 7 日間の状況", "card_activity_title": "直近 7 日間の状況", "act_view_history": "履歴を見る",
+      "activity_loading": "直近 7 日間の記録を集計中…", "activity_empty": "直近 7 日間の通知はありません",
+      "activity_today": "今日", "activity_total_7d": "7 日間合計", "activity_needs_input": "要確認", "activity_errors": "エラー",
+      "activity_peak_hour": "ピーク {}:00 ({})", "activity_top_agents": "上位エージェント:", "activity_bar_aria": "{}: {} 件の通知",
+      "act_reset_filters": "絞り込みを解除", "hist_reset_filters_title": "すべての絞り込み条件をクリアして全履歴を表示",
     },
     es: {
       "nav_main": "Navegación principal", "nav_overview": "Resumen", "nav_list": "Listas", "nav_settings": "Ajustes", "search_ph": "Buscar ajustes  Ctrl+F", "search_aria": "Buscar ajustes", "settings_nav_aria": "Categorías de ajustes", "results_aria": "Resultados de búsqueda",
@@ -2674,6 +2765,11 @@
       "saved": "Guardado y aplicado", "save_fail": "El guardado falló: ", "load_fail": "No se pudieron leer los ajustes: ", "preview_fail": "La escucha falló: ", "picking": "Eligiendo un archivo de audio…", "pick_fail": "No se pudo elegir el audio: ", "test_sent": "Se envió un recordatorio de prueba", "test_fail": "No se pudo enviar el recordatorio de prueba: ",
       "mute_on": "Silenciado ({})", "mute_off": "Sonido activado", "mute_fail": "No se pudo cambiar el silencio: ", "meeting_on": "Modo reunión activado ({})", "meeting_off": "Modo reunión desactivado", "meeting_fail": "No se pudo cambiar el modo reunión: ", "paused_toast": "Recordatorios en pausa", "resumed_toast": "Recordatorios reanudados",
       "pause_fail": "No se pudo alternar la pausa: ", "last_none_yet": "Aún no hay recordatorios que mostrar", "last_shown": "El último recordatorio se está mostrando en la esquina de la pantalla", "last_fail": "No se pudo mostrar el último recordatorio: ",
+      "card_activity_aria": "Actividad de los últimos 7 días", "card_activity_title": "Actividad de los últimos 7 días", "act_view_history": "Ver historial",
+      "activity_loading": "Resumiendo los últimos 7 días…", "activity_empty": "No hay recordatorios en los últimos 7 días",
+      "activity_today": "Hoy", "activity_total_7d": "Total 7 días", "activity_needs_input": "Por confirmar", "activity_errors": "Errores",
+      "activity_peak_hour": "Hora pico {}:00 ({})", "activity_top_agents": "Agentes principales:", "activity_bar_aria": "{}: {} recordatorios",
+      "act_reset_filters": "Restablecer filtros", "hist_reset_filters_title": "Borrar todos los filtros y mostrar todo el historial",
     },
   };
   // 各语言包对应的网页 lang 标签（屏幕阅读器与输入法据此切换）。
@@ -5501,7 +5597,101 @@
     showPage("agents");
   });
 
-  // E. 概览刷新钩子：按 reason 刷新对应卡片；窗口不可见时只记脏，恢复可见再补刷。
+  // E. 概览 · 最近 7 天活跃度卡
+  let actReqSeq = 0;
+  let lastActivityData = null;
+
+  function paintOverviewActivity(data) {
+    lastActivityData = data || null;
+    const body = document.getElementById("ovActivityBody");
+    const peakEl = document.getElementById("ovActivityPeak");
+    if (!body || !peakEl) return;
+    if (!data || !Number(data.total)) {
+      peakEl.hidden = true;
+      body.innerHTML = '<div class="ov-empty">' + esc(tr("activity_empty")) + '</div>';
+      return;
+    }
+    const peak = Array.isArray(data.peak_hour) && data.peak_hour.length === 2 ? data.peak_hour : null;
+    if (peak) {
+      const hh = String(peak[0]).padStart(2, "0");
+      peakEl.textContent = trf2("activity_peak_hour", hh, peak[1]);
+      peakEl.hidden = false;
+    } else {
+      peakEl.hidden = true;
+    }
+    const byLevel = data.by_level || {};
+    const daily = Array.isArray(data.daily) ? data.daily : [];
+    const maxTotal = Math.max(1, ...daily.map((d) => Number(d.total) || 0));
+    const barsHtml = daily.map((d) => {
+      const total = Number(d.total) || 0;
+      const err = Number(d.error) || 0;
+      const warn = Number(d.needs_input) || 0;
+      const pct = total > 0 ? Math.max(8, Math.round((total / maxTotal) * 100)) : 0;
+      const cls = total === 0 ? "is-empty" : (err > 0 ? "is-danger" : (warn > 0 ? "is-warn" : ""));
+      const label = String(d.label || d.date || "");
+      const tip = trf2("activity_bar_aria", label, total);
+      return '<div class="ov-act-col" title="' + esc(tip) + '" aria-label="' + esc(tip) + '">' +
+        '<span class="ov-act-num">' + esc(String(total)) + '</span>' +
+        '<div class="ov-act-track"><div class="ov-act-bar ' + cls + '" style="height:' + pct + '%"></div></div>' +
+        '<span class="ov-act-day">' + esc(label) + '</span>' +
+      '</div>';
+    }).join("");
+    const topAgents = Array.isArray(data.top_agents) ? data.top_agents : [];
+    const chipsHtml = topAgents.length > 0
+      ? '<div class="ov-act-foot"><span class="ov-act-label">' + esc(tr("activity_top_agents")) + '</span>' +
+        topAgents.map((a) =>
+          '<button type="button" class="ov-act-chip" data-act-agent="' + esc(a.id || "") + '">' +
+          '<span>' + esc(a.name || a.id || "") + '</span><strong>' + esc(String(a.count || 0)) + '</strong></button>'
+        ).join("") + '</div>'
+      : "";
+    body.innerHTML =
+      '<div class="ov-act-kpis">' +
+        '<div class="ov-act-kpi"><strong>' + esc(String(Number(data.today) || 0)) + '</strong><span>' + esc(tr("activity_today")) + '</span></div>' +
+        '<div class="ov-act-kpi"><strong>' + esc(String(Number(data.total) || 0)) + '</strong><span>' + esc(tr("activity_total_7d")) + '</span></div>' +
+        '<div class="ov-act-kpi' + ((Number(byLevel.needs_input) || 0) > 0 ? " is-warn" : "") + '"><strong>' + esc(String(Number(byLevel.needs_input) || 0)) + '</strong><span>' + esc(tr("activity_needs_input")) + '</span></div>' +
+        '<div class="ov-act-kpi' + ((Number(byLevel.error) || 0) > 0 ? " is-danger" : "") + '"><strong>' + esc(String(Number(byLevel.error) || 0)) + '</strong><span>' + esc(tr("activity_errors")) + '</span></div>' +
+      '</div>' +
+      '<div class="ov-act-chart" role="img" aria-label="' + esc(tr("card_activity_aria")) + '">' + barsHtml + '</div>' +
+      chipsHtml;
+  }
+
+  function refreshOverviewActivity() {
+    if (!inTauri) {
+      paintOverviewActivity(null);
+      return;
+    }
+    const seq = ++actReqSeq;
+    invoke("main_activity_stats", { days: 7 })
+      .then((data) => {
+        if (seq !== actReqSeq) return;
+        paintOverviewActivity(data);
+      })
+      .catch(() => {});
+  }
+
+  document.getElementById("ovActivityBody").addEventListener("click", (e) => {
+    const chip = e.target.closest("button[data-act-agent]");
+    if (!chip) return;
+    const agentId = chip.dataset.actAgent || "";
+    const agentSel = document.getElementById("histAgentSel");
+    if (agentSel && agentId) {
+      if (!Array.from(agentSel.options).some((opt) => opt.value === agentId)) {
+        const opt = document.createElement("option");
+        opt.value = agentId;
+        opt.textContent = chip.querySelector("span") ? chip.querySelector("span").textContent : agentId;
+        agentSel.appendChild(opt);
+      }
+      agentSel.value = agentId;
+    }
+    showView("list", "history", { reason: "refresh" });
+    refreshHistoryList(true);
+  });
+
+  document.getElementById("ovActivityHistoryBtn").addEventListener("click", () => {
+    showView("list", "history");
+  });
+
+  // F. 概览刷新钩子：按 reason 刷新对应卡片；窗口不可见时只记脏，恢复可见再补刷。
   function refreshOverviewForReason(reason) {
     const why = reason || "view";
     if (why === "mute") {
@@ -5511,16 +5701,19 @@
     if (why === "reminder" || why === "ack") {
       refreshOverviewPending();
       refreshOverviewAgentsProjects();
+      refreshOverviewActivity();
       return;
     }
     if (why === "history") {
       refreshOverviewAgentsProjects();
+      refreshOverviewActivity();
       return;
     }
     if (why === "privacy") {
       refreshOverviewPending();
       refreshOverviewAgentsProjects();
       if (lastQuotaData) paintOverviewQuota(lastQuotaData);
+      if (lastActivityData) paintOverviewActivity(lastActivityData);
       return;
     }
     // init / view / goto / refresh 等全量刷新
@@ -5528,6 +5721,7 @@
     refreshOverviewPending();
     refreshOverviewQuota();
     refreshOverviewAgentsProjects();
+    refreshOverviewActivity();
   }
 
   window.agentbellViewHooks.onOverview = function (reason) {
@@ -5679,6 +5873,7 @@
 
   function paintHistoryList(data, reset) {
     const items = data && Array.isArray(data.items) ? data.items : [];
+    let fresh = items;
     histState.total = Number(data && data.total) || 0;
     if (reset) {
       histState.items = items;
@@ -5687,7 +5882,7 @@
       histState.offset = (Number(data && data.offset) || 0) + items.length;
     } else {
       const existingIds = new Set(histState.items.map((x) => x.id));
-      const fresh = items.filter((x) => !x.id || !existingIds.has(x.id));
+      fresh = items.filter((x) => !x.id || !existingIds.has(x.id));
       histState.items = histState.items.concat(fresh);
       histState.offset = (Number(data && data.offset) || 0) + items.length;
     }
@@ -5702,9 +5897,11 @@
     } else if (reset) {
       repaintKeepingScroll(box, histState.items.map(rowHtml).join(""));
     } else {
-      // 「加载更多」：只把本页的行追加到尾部，整块不重画，滚动位置自然不动。
-      box.insertAdjacentHTML("beforeend", items.map(rowHtml).join(""));
+      // 「加载更多」：只把去重后的新行追加到尾部，整块不重画，滚动位置自然不动。
+      box.insertAdjacentHTML("beforeend", fresh.map(rowHtml).join(""));
     }
+    const resetBtn = document.getElementById("histResetFiltersBtn");
+    if (resetBtn) resetBtn.hidden = !historyFilterActive();
     // 还有没有下一页由后台按统一口径给出（main_history 的 has_more），页面照显隐。
     const hasMore = Boolean(data && data.has_more);
     document.getElementById("listHistoryMore").hidden = !hasMore;
@@ -5797,6 +5994,14 @@
     refreshHistoryList(true);
   });
   document.getElementById("histMoreBtn").addEventListener("click", () => refreshHistoryList(false));
+  document.getElementById("histResetFiltersBtn").addEventListener("click", () => {
+    clearTimeout(histKeywordTimer);
+    document.getElementById("histAgentSel").value = "";
+    document.getElementById("histProjectSel").value = "";
+    document.getElementById("histLevelSel").value = "0";
+    document.getElementById("histKeyword").value = "";
+    refreshHistoryList(true);
+  });
 
   // 历史页签的导出与清空：文件框与设置页同一条防叠框规矩，回执走底栏。
   function runListDialog(doneText, task) {

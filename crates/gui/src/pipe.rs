@@ -296,6 +296,13 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                         "pending_items": state.pending_summaries(),
                         "muted": state.is_muted(),
                         "mute_remaining_secs": state.mute_remaining_secs(),
+                        "paused": state.paused_active(),
+                        "meeting": state.meeting_active(),
+                        "meeting_remaining_secs": state.meeting_remaining_secs(),
+                        "dnd_active": state.dnd_active(),
+                        "dnd_remaining_secs": state.dnd_remaining_secs(),
+                        "quiet_active": state.quiet_active(),
+                        "quiet_remaining_secs": state.quiet_remaining_secs(),
                         "current": state.current_summary(),
                     })
                     .to_string(),
@@ -367,6 +374,34 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     state.mute_for_minutes(0);
                     (
                         json!({"v": 1, "id": id, "ok": true, "muted": false}).to_string(),
+                        false,
+                    )
+                }
+                "pause" => {
+                    let paused = match payload.get("paused").and_then(|v| v.as_bool()) {
+                        Some(on) => state.set_paused(on),
+                        None => state.toggle_pause(),
+                    };
+                    (
+                        json!({"v": 1, "id": id, "ok": true, "paused": paused}).to_string(),
+                        false,
+                    )
+                }
+                "meeting" => {
+                    let minutes = payload.get("minutes").and_then(|v| v.as_u64());
+                    match minutes {
+                        Some(0) => state.cancel_meeting_mode(),
+                        _ => state.start_meeting_mode(minutes.unwrap_or(60)),
+                    }
+                    (
+                        json!({
+                            "v": 1,
+                            "id": id,
+                            "ok": true,
+                            "meeting": state.meeting_active(),
+                            "meeting_remaining_secs": state.meeting_remaining_secs(),
+                        })
+                        .to_string(),
                         false,
                     )
                 }
@@ -521,5 +556,54 @@ mod tests {
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["count"], 0);
+    }
+
+    #[test]
+    fn status_pause_and_meeting_actions_work() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+
+        let paused = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"p1","action":"pause","paused":true}"#,
+        );
+        let parsed: Value = serde_json::from_str(&paused).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["paused"], true);
+
+        let meeting = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"m1","action":"meeting","minutes":30}"#,
+        );
+        let parsed: Value = serde_json::from_str(&meeting).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["meeting"], true);
+        assert!(parsed["meeting_remaining_secs"].as_u64().unwrap_or(0) > 1700);
+
+        let status = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"s1","action":"status"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["paused"], true);
+        assert_eq!(parsed["meeting"], true);
+        assert!(parsed.get("dnd_active").is_some());
+        assert!(parsed.get("quiet_active").is_some());
+
+        let resumed = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"p2","action":"pause"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&resumed).unwrap();
+        assert_eq!(parsed["paused"], false);
+
+        let off = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"m2","action":"meeting","minutes":0}"#,
+        );
+        let parsed: Value = serde_json::from_str(&off).unwrap();
+        assert_eq!(parsed["meeting"], false);
+        assert!(parsed["meeting_remaining_secs"].is_null());
     }
 }

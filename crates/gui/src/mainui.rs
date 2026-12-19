@@ -747,6 +747,62 @@ pub fn main_set_meeting(
     Ok(main_set_meeting_inner(state.inner().as_ref(), minutes))
 }
 
+// ---------------- 概览 · 最近 N 天活跃度统计 ----------------
+
+/// `main_activity_stats` 的实质逻辑：在后台工作线程读取 `history_file`，
+/// 复用 `agentbell_core::history_stats::compute_activity_stats` 生成统计快照，
+/// 并按当前生效语言补齐助手显示名。
+pub async fn main_activity_stats_inner(state: &AppState, days: Option<u32>) -> Value {
+    let path = crate::state::lock_or_recover(&state.history_file).clone();
+    let privacy = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
+    let lang = state.effective_language();
+    let days = days.unwrap_or(7).clamp(1, 90);
+    let stats = tauri::async_runtime::spawn_blocking(move || {
+        let records = agentbell_core::history_stats::read_history_records(&path);
+        agentbell_core::history_stats::compute_activity_stats(&records, days, chrono::Local::now())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        agentbell_core::history_stats::compute_activity_stats(&[], days, chrono::Local::now())
+    });
+    let top_agents: Vec<Value> = stats
+        .top_agents
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": entry.agent,
+                "name": agentbell_core::i18n::translate_agent_name(
+                    lang,
+                    agentbell_core::event::agent_display_name(&entry.agent),
+                ),
+                "count": entry.count,
+            })
+        })
+        .collect();
+    json!({
+        "days": stats.days,
+        "total": stats.total,
+        "today": stats.today,
+        "by_level": stats.by_level,
+        "daily": stats.daily,
+        "top_agents": top_agents,
+        "top_projects": stats.top_projects,
+        "peak_hour": stats.peak_hour,
+        "privacy": privacy,
+    })
+}
+
+/// 主界面概览「最近 7 天活跃度」统计。
+#[tauri::command]
+pub async fn main_activity_stats(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    days: Option<u32>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_activity_stats_inner(state.inner().as_ref(), days).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1583,5 +1639,49 @@ mod tests {
         let after = main_show_last_inner(&st);
         assert_eq!(after["ok"], true);
         assert_eq!(after["shown"], true, "有最后一条提醒时 shown 应为 true");
+    }
+
+    #[tokio::test]
+    async fn main_activity_stats_reads_temp_history_file() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-mainui-stats-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("reminders.jsonl");
+        let now = chrono::Local::now().to_rfc3339();
+        let line1 = json!({
+            "id": "a1",
+            "agent": "codex",
+            "event": "completed",
+            "level": 1,
+            "title": "done",
+            "cwd": r"E:\work\demo",
+            "project": "demo",
+            "occurred_at": now,
+        });
+        let line2 = json!({
+            "id": "a2",
+            "agent": "zcode",
+            "event": "needs_input",
+            "level": 2,
+            "title": "ask",
+            "cwd": r"E:\work\demo",
+            "project": "demo",
+            "occurred_at": now,
+        });
+        std::fs::write(&file, format!("{line1}\n{line2}\n")).unwrap();
+
+        let st = state();
+        *st.history_file.lock().unwrap() = file;
+        let out = main_activity_stats_inner(&st, Some(7)).await;
+        assert_eq!(out["days"], 7);
+        assert_eq!(out["total"], 2);
+        assert_eq!(out["today"], 2);
+        assert_eq!(out["daily"].as_array().unwrap().len(), 7);
+        assert_eq!(out["by_level"]["completed"], 1);
+        assert_eq!(out["by_level"]["needs_input"], 1);
+        assert_eq!(out["top_agents"].as_array().unwrap().len(), 2);
+        assert_eq!(out["top_projects"][0]["project"], "demo");
+        assert!(out["peak_hour"].is_array());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

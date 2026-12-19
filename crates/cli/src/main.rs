@@ -143,11 +143,72 @@ enum Cmd {
     },
     #[command(about = tr(CliKey::HelpCmdMute))]
     Mute {
-        #[arg(long)]
+        #[arg(help = tr(CliKey::HelpMuteMinutes), value_name = "MINUTES")]
+        minutes_pos: Option<u64>,
+        #[arg(long, conflicts_with = "minutes_pos", help = tr(CliKey::HelpMuteMinutes))]
         minutes: Option<u64>,
     },
     #[command(about = tr(CliKey::HelpCmdUnmute))]
     Unmute,
+    #[command(about = tr(CliKey::HelpCmdPause))]
+    Pause,
+    #[command(about = tr(CliKey::HelpCmdResume))]
+    Resume,
+    #[command(about = tr(CliKey::HelpCmdMeeting))]
+    Meeting {
+        #[arg(help = tr(CliKey::HelpMeetingMinutes), value_name = "MINUTES")]
+        minutes_pos: Option<u64>,
+        #[arg(long, conflicts_with = "minutes_pos", help = tr(CliKey::HelpMeetingMinutes))]
+        minutes: Option<u64>,
+    },
+    #[command(about = tr(CliKey::HelpCmdTest))]
+    Test,
+    #[command(about = tr(CliKey::HelpCmdShow))]
+    Show,
+    #[command(about = tr(CliKey::HelpCmdRun))]
+    Run {
+        #[arg(long, help = tr(CliKey::HelpRunTitle))]
+        title: Option<String>,
+        #[arg(long, default_value = "generic", help = tr(CliKey::HelpRunAgent))]
+        agent: String,
+        #[arg(long, default_value_t = 0, help = tr(CliKey::HelpRunMinSecs))]
+        min_secs: u64,
+        #[arg(long, help = tr(CliKey::HelpRunOnlyOnFail))]
+        only_on_fail: bool,
+        #[arg(long, help = tr(CliKey::HelpRunCwd))]
+        cwd: Option<String>,
+        #[arg(
+            required = true,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            help = tr(CliKey::HelpRunCommand)
+        )]
+        command: Vec<String>,
+    },
+    #[command(about = tr(CliKey::HelpCmdHistory))]
+    History {
+        #[arg(long, help = tr(CliKey::HelpHistoryAgent))]
+        agent: Option<String>,
+        #[arg(long, help = tr(CliKey::HelpHistoryProject))]
+        project: Option<String>,
+        #[arg(long, help = tr(CliKey::HelpHistoryLevel))]
+        level: Option<u8>,
+        #[arg(long, help = tr(CliKey::HelpHistoryKeyword))]
+        keyword: Option<String>,
+        #[arg(long, help = tr(CliKey::HelpHistoryDays))]
+        days: Option<u32>,
+        #[arg(long, default_value_t = 20, help = tr(CliKey::HelpHistoryLimit))]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = tr(CliKey::HelpCmdStats))]
+    Stats {
+        #[arg(long, default_value_t = 7, help = tr(CliKey::HelpStatsDays))]
+        days: u32,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = tr(CliKey::HelpCmdQuit))]
     Quit,
 }
@@ -266,10 +327,68 @@ fn main() {
         // 只在 list 视图下有意义（其他视图忽略）。
         Cmd::Open { view, tab } => send_cli_command("open", json!({ "view": view, "tab": tab })),
         Cmd::AckOne { id } => send_cli_command("ack_one", json!({ "target_id": id })),
-        Cmd::Mute { minutes } => {
-            send_cli_command("mute", json!({ "minutes": minutes.unwrap_or(30) }))
+        Cmd::Mute {
+            minutes_pos,
+            minutes,
+        } => {
+            let mins = minutes_pos.or(minutes).unwrap_or(30);
+            send_cli_command("mute", json!({ "minutes": mins }));
         }
         Cmd::Unmute => send_cli_command("unmute", json!({})),
+        Cmd::Pause => send_cli_command("pause", json!({ "paused": true })),
+        Cmd::Resume => send_cli_command("pause", json!({ "paused": false })),
+        Cmd::Meeting {
+            minutes_pos,
+            minutes,
+        } => {
+            let mins = minutes_pos.or(minutes).unwrap_or(60);
+            send_cli_command("meeting", json!({ "minutes": mins }));
+        }
+        Cmd::Test => send_cli_command("test", json!({})),
+        Cmd::Show => send_cli_command("show", json!({})),
+        Cmd::Run {
+            title,
+            agent,
+            min_secs,
+            only_on_fail,
+            cwd,
+            command,
+        } => {
+            let code = run_wrapped_command(
+                &command,
+                title.as_deref(),
+                &agent,
+                min_secs,
+                only_on_fail,
+                cwd.as_deref(),
+            );
+            std::process::exit(code);
+        }
+        Cmd::History {
+            agent,
+            project,
+            level,
+            keyword,
+            days,
+            limit,
+            json: as_json,
+        } => {
+            run_history_cmd(
+                agent.as_deref(),
+                project.as_deref(),
+                level,
+                keyword.as_deref(),
+                days,
+                limit,
+                as_json,
+            );
+        }
+        Cmd::Stats {
+            days,
+            json: as_json,
+        } => {
+            run_stats_cmd(days, as_json);
+        }
         Cmd::Quit => match runtime().block_on(ipc::send_command("quit", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => eprintln!("{}", trf(CliKey::ErrDaemonNotRunning, &[&e.to_string()])),
@@ -601,9 +720,7 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
         return Err(tr(CliKey::ErrNoInstallableExe).into());
     }
 
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut autostart = false;
-    #[cfg(windows)]
     if !no_autostart {
         let exe = target.join(paths::daemon_exe_name());
         if exe.exists() {
@@ -611,12 +728,6 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
                 .map_err(|e| trf(CliKey::ErrAutostartWriteFailed, &[&e]))?;
             autostart = true;
         }
-    }
-    #[cfg(not(windows))]
-    {
-        // macOS（launchd）/Linux（桌面自启动文件）的开机自启见 docs/zh-CN/cross-platform.md，
-        // 当前版本需要用户自行把 agentbell 加入登录项。
-        let _ = no_autostart;
     }
 
     Ok(json!({
@@ -1142,8 +1253,6 @@ fn plan_uninstall_app(input: &UninstallAppInput) -> UninstallAppDecision {
 }
 
 /// 把决定翻成给人看的计划（每条一句话）。
-// 非 Windows 平台在动手前就返回「仅支持 Windows」，走不到这里。
-#[cfg_attr(not(windows), allow(dead_code))]
 fn uninstall_app_plan_lines(
     decision: &UninstallAppDecision,
     input: &UninstallAppInput,
@@ -1201,8 +1310,7 @@ fn parse_autostart_value(text: &str) -> Option<String> {
     None
 }
 
-/// Windows 注册表 Run 键里 AgentBell 的当前值；直接调用 Win32 UTF-16 接口。
-#[cfg(windows)]
+/// 读取跨平台开机自启登记的当前值（Windows 注册表 / macOS plist / Linux desktop）。
 fn read_autostart_value() -> Option<String> {
     agentbell_core::autostart::read_run_value().ok().flatten()
 }
@@ -1247,7 +1355,6 @@ fn data_dir_has_backups() -> bool {
     false
 }
 
-#[cfg(windows)]
 fn remaining_local_plugins(data_dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for rel in ["plugins/dsh", "marketplaces/codex"] {
@@ -1338,18 +1445,141 @@ fn kill_process_by_image(image_name: &str) -> Result<(), String> {
 
 /// 卸载整个软件。不带 --yes（或 --dry-run）只输出计划；带了才真正动手删。
 fn run_uninstall_app(dry_run: bool, yes: bool, purge_data: bool) -> Result<Value, String> {
-    if !cfg!(windows) {
-        // 仅支持 Windows：其他平台还没有跨平台的安装与自启登记方案。
-        return Err(tr(CliKey::ErrUninstallAppWindowsOnly).into());
+    #[cfg(windows)]
+    {
+        run_uninstall_app_windows(dry_run, yes, purge_data)
     }
-    run_uninstall_app_windows(dry_run, yes, purge_data)
+    #[cfg(not(windows))]
+    {
+        run_uninstall_app_unix(dry_run, yes, purge_data)
+    }
 }
 
-/// 非 Windows 不会走到这里（run_uninstall_app 已先行拒绝）。
+/// macOS / Linux 卸载流程：可直接删除运行中的程序文件，无需自我改名与延迟清理脚本。
 #[cfg(not(windows))]
-fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Result<Value, String> {
-    let _ = (dry_run, yes, purge_data);
-    unreachable!("run_uninstall_app refuses on non-Windows before calling this")
+fn run_uninstall_app_unix(dry_run: bool, yes: bool, purge_data: bool) -> Result<Value, String> {
+    let install_dir = paths::install_dir();
+    let data_dir = paths::data_dir();
+    let input = UninstallAppInput {
+        current_exe: None,
+        autostart_value: read_autostart_value(),
+        has_backups: data_dir_has_backups(),
+        install_dir: install_dir.clone(),
+        yes,
+        purge_data,
+    };
+    let decision = plan_uninstall_app(&input);
+    let plan = uninstall_app_plan_lines(&decision, &input);
+
+    if dry_run || !yes {
+        let mut out = json!({
+            "ok": true,
+            "executed": false,
+            "install_dir": install_dir.to_string_lossy(),
+            "data_dir": data_dir.to_string_lossy(),
+            "plan": plan,
+            "autostart": match decision.autostart {
+                AutostartState::Remove => "remove",
+                AutostartState::Kept => "kept",
+                AutostartState::Absent => "absent",
+            },
+            "purge_refused": decision.purge_refused,
+            "purge_data": purge_data,
+        });
+        if dry_run {
+            out["dry_run"] = json!(true);
+        }
+        return Ok(out);
+    }
+
+    let mut executed: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut residual: Option<Vec<String>> = None;
+    let mut purge_refused = decision.purge_refused;
+    for action in decision.actions.clone() {
+        match action {
+            UninstallAppAction::RemoveAutostart => {
+                agentbell_core::autostart::delete_run_value()
+                    .map_err(|e| trf(CliKey::ErrAutostartDeleteFailed, &[&e]))?;
+                executed.push(tr(CliKey::UaAutostartRemoved).to_string());
+            }
+            UninstallAppAction::StopDaemon => {
+                let target_exe = install_dir.join(paths::daemon_exe_name());
+                if target_exe.exists() {
+                    ask_daemon_to_quit_and_wait(&target_exe);
+                }
+                executed.push(tr(CliKey::UaStopDaemon).to_string());
+            }
+            UninstallAppAction::StopBridges => {
+                notes.push(tr(CliKey::UaStopBridgesUnixNote).to_string());
+            }
+            UninstallAppAction::RenameSelf { .. } => {}
+            UninstallAppAction::DeleteInstallDir { .. } => {
+                if !install_dir.exists() {
+                    notes.push(tr(CliKey::UaInstallDirMissing).to_string());
+                } else {
+                    if let Err(e) = std::fs::remove_dir_all(&install_dir) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            residual = Some(vec![install_dir.to_string_lossy().to_string()]);
+                            notes.push(trf(
+                                CliKey::UaDeletePartial,
+                                &[&install_dir.to_string_lossy()],
+                            ));
+                        }
+                    }
+                    executed.push(trf(
+                        CliKey::UaDeleteInstallDir,
+                        &[&install_dir.to_string_lossy()],
+                    ));
+                }
+            }
+            UninstallAppAction::DeleteDataDir => {
+                let active_plugins = remaining_local_plugins(&data_dir);
+                if data_dir_has_backups() {
+                    purge_refused = true;
+                    notes.push(tr(CliKey::UaPurgeRefused).to_string());
+                } else if !active_plugins.is_empty() {
+                    purge_refused = true;
+                    notes.push(trf(
+                        CliKey::UaPurgeWarnPlugins,
+                        &[&active_plugins.join(tr(CliKey::SepItems))],
+                    ));
+                } else if let Err(e) = std::fs::remove_dir_all(&data_dir) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(trf(
+                            CliKey::ErrDeleteDirFailed,
+                            &[&data_dir.to_string_lossy(), &e.to_string()],
+                        ));
+                    }
+                } else {
+                    executed.push(trf(CliKey::UaDeleteDataDir, &[&data_dir.to_string_lossy()]));
+                }
+            }
+        }
+    }
+
+    let mut out = json!({
+        "ok": true,
+        "executed": true,
+        "install_dir": install_dir.to_string_lossy(),
+        "data_dir": data_dir.to_string_lossy(),
+        "plan": plan,
+        "actions": executed,
+        "autostart": match decision.autostart {
+            AutostartState::Remove => "remove",
+            AutostartState::Kept => "kept",
+            AutostartState::Absent => "absent",
+        },
+        "purge_refused": purge_refused,
+        "purge_data": purge_data,
+    });
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
+    if let Some(remaining) = residual {
+        out["residual"] = json!(remaining);
+    }
+    Ok(out)
 }
 
 #[cfg(windows)]
@@ -1996,5 +2226,380 @@ fn print_doctor(report: &Value) {
                 }
             }
         }
+    }
+}
+
+fn format_duration_lang(secs: u64, lang: Lang) -> String {
+    if secs >= 3600 {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        i18n_cli::tf(
+            CliKey::DurHoursMins,
+            lang,
+            &[&h.to_string(), &m.to_string()],
+        )
+    } else if secs >= 60 {
+        let m = secs / 60;
+        let s = secs % 60;
+        i18n_cli::tf(CliKey::DurMinsSecs, lang, &[&m.to_string(), &s.to_string()])
+    } else {
+        i18n_cli::tf(CliKey::DurSecs, lang, &[&secs.to_string()])
+    }
+}
+
+fn should_notify_run(exit_code: i32, elapsed_secs: u64, min_secs: u64, only_on_fail: bool) -> bool {
+    if exit_code != 0 {
+        return true;
+    }
+    !only_on_fail && elapsed_secs >= min_secs
+}
+
+fn default_run_title(command: &[String]) -> String {
+    let raw = command.join(" ");
+    util::truncate(&util::clean_text(&raw), 40)
+}
+
+struct RunOutcome<'a> {
+    exit_code: i32,
+    elapsed_secs: u64,
+    spawn_error: Option<&'a str>,
+}
+
+fn build_run_event(
+    agent: &str,
+    command: &[String],
+    title: Option<&str>,
+    cwd: Option<&str>,
+    outcome: RunOutcome<'_>,
+    lang: Lang,
+) -> Event {
+    let event_kind = if outcome.exit_code == 0 {
+        "completed"
+    } else {
+        "error"
+    };
+    let mut ev = Event::new(agent, event_kind, "cli-run");
+    ev.session_id = Some(format!("adhoc-cli-{}", uuid::Uuid::new_v4().simple()));
+    let resolved_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| util::truncate(&util::clean_text(s), 40))
+        .unwrap_or_else(|| default_run_title(command));
+    ev.title_hint = Some(resolved_title);
+    ev.cwd = cwd.map(str::to_string).or_else(|| {
+        std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+    });
+    let dur = format_duration_lang(outcome.elapsed_secs, lang);
+    let msg = match outcome.spawn_error {
+        Some(err) => i18n_cli::tf(CliKey::RunSpawnFailedMsg, lang, &[err]),
+        None if outcome.exit_code == 0 => i18n_cli::tf(CliKey::RunCompletedMsg, lang, &[&dur]),
+        None => i18n_cli::tf(
+            CliKey::RunFailedMsg,
+            lang,
+            &[&outcome.exit_code.to_string(), &dur],
+        ),
+    };
+    ev.message = Some(util::truncate(&util::clean_text(&msg), 200));
+    ev.pid = Some(std::process::id());
+    ev
+}
+
+fn run_wrapped_command(
+    command: &[String],
+    title: Option<&str>,
+    agent: &str,
+    min_secs: u64,
+    only_on_fail: bool,
+    cwd: Option<&str>,
+) -> i32 {
+    if command.is_empty() {
+        return 1;
+    }
+    let started = std::time::Instant::now();
+    let mut cmd = std::process::Command::new(&command[0]);
+    if command.len() > 1 {
+        cmd.args(&command[1..]);
+    }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit());
+    let (code, spawn_err) = match cmd.status() {
+        Ok(status) => (status.code().unwrap_or(1), None),
+        Err(err) => (127, Some(err.to_string())),
+    };
+    let elapsed = started.elapsed().as_secs();
+    if should_notify_run(code, elapsed, min_secs, only_on_fail) {
+        let ev = build_run_event(
+            agent,
+            command,
+            title,
+            cwd,
+            RunOutcome {
+                exit_code: code,
+                elapsed_secs: elapsed,
+                spawn_error: spawn_err.as_deref(),
+            },
+            lang(),
+        );
+        let _ = deliver(ev);
+    }
+    code
+}
+
+fn run_history_cmd(
+    agent: Option<&str>,
+    project: Option<&str>,
+    level: Option<u8>,
+    keyword: Option<&str>,
+    days: Option<u32>,
+    limit: usize,
+    as_json: bool,
+) {
+    let path = paths::history_dir().join("reminders.jsonl");
+    let records = agentbell_core::history_stats::read_history_records(&path);
+    let filtered = agentbell_core::history_stats::filter_records(
+        records,
+        &agentbell_core::history_stats::HistoryFilter {
+            agent,
+            project,
+            level,
+            keyword,
+            days,
+        },
+        chrono::Local::now(),
+    );
+    let total = filtered.len();
+    let cap = limit.clamp(1, 200);
+    let shown: Vec<_> = filtered.into_iter().take(cap).collect();
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "total": total,
+                "shown": shown.len(),
+                "items": shown,
+            }))
+            .unwrap_or_default()
+        );
+        return;
+    }
+    if shown.is_empty() {
+        println!("{}", tr(CliKey::HistoryEmpty));
+        return;
+    }
+    println!(
+        "{}",
+        trf(
+            CliKey::HistoryHeader,
+            &[&shown.len().to_string(), &total.to_string()]
+        )
+    );
+    let current = lang();
+    for item in shown {
+        let ts = chrono::DateTime::parse_from_rfc3339(&item.occurred_at)
+            .map(|dt| {
+                dt.with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|_| item.occurred_at.clone());
+        let agent_name = agentbell_core::i18n::translate_agent_name(
+            current,
+            agentbell_core::event::agent_display_name(&item.agent),
+        );
+        let label = agentbell_core::i18n::event_label_for(&item.event, current);
+        println!("[{ts}] [{agent_name} · {label}] {}", item.title);
+    }
+}
+
+fn format_ascii_bar(count: usize, max: usize, width: usize) -> String {
+    if count == 0 || max == 0 {
+        return String::new();
+    }
+    let filled = (count * width).div_ceil(max);
+    "#".repeat(filled.clamp(1, width))
+}
+
+fn run_stats_cmd(days: u32, as_json: bool) {
+    let clamped = days.clamp(1, 90);
+    let path = paths::history_dir().join("reminders.jsonl");
+    let records = agentbell_core::history_stats::read_history_records(&path);
+    let stats = agentbell_core::history_stats::compute_activity_stats(
+        &records,
+        clamped,
+        chrono::Local::now(),
+    );
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&stats).unwrap_or_default()
+        );
+        return;
+    }
+    if stats.total == 0 {
+        println!("{}", trf(CliKey::StatsEmpty, &[&stats.days.to_string()]));
+        return;
+    }
+    let current = lang();
+    println!("{}", trf(CliKey::StatsTitle, &[&stats.days.to_string()]));
+    println!(
+        "{}",
+        trf(
+            CliKey::StatsTotals,
+            &[&stats.total.to_string(), &stats.today.to_string()]
+        )
+    );
+    println!(
+        "{}",
+        trf(
+            CliKey::StatsLevels,
+            &[
+                &stats.by_level.completed.to_string(),
+                &stats.by_level.needs_input.to_string(),
+                &stats.by_level.error.to_string(),
+                &stats.by_level.other.to_string(),
+            ]
+        )
+    );
+    if let Some((hour, count)) = stats.peak_hour {
+        println!(
+            "{}",
+            trf(
+                CliKey::StatsPeakHour,
+                &[&format!("{hour:02}"), &count.to_string()]
+            )
+        );
+    }
+    if !stats.top_agents.is_empty() {
+        println!("{}", tr(CliKey::StatsTopAgents));
+        for a in &stats.top_agents {
+            let name = agentbell_core::i18n::translate_agent_name(
+                current,
+                agentbell_core::event::agent_display_name(&a.agent),
+            );
+            println!("  - {name}: {}", a.count);
+        }
+    }
+    if !stats.top_projects.is_empty() {
+        println!("{}", tr(CliKey::StatsTopProjects));
+        for p in &stats.top_projects {
+            println!("  - {}: {}", p.project, p.count);
+        }
+    }
+    println!("{}", tr(CliKey::StatsDailyTitle));
+    let max_day = stats.daily.iter().map(|d| d.total).max().unwrap_or(1);
+    for day in &stats.daily {
+        let bar = format_ascii_bar(day.total, max_day, 16);
+        println!("  {} {:>3} {}", day.label, day.total, bar);
+    }
+}
+
+#[cfg(test)]
+mod extra_cmd_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn cli_parses_new_subcommands_and_ergonomic_mute_meeting() {
+        let m1 = Cli::try_parse_from(["agentbell-cli", "mute", "45"]).unwrap();
+        assert!(matches!(
+            m1.cmd,
+            Cmd::Mute {
+                minutes_pos: Some(45),
+                minutes: None
+            }
+        ));
+        let m2 = Cli::try_parse_from(["agentbell-cli", "mute", "--minutes", "15"]).unwrap();
+        assert!(matches!(
+            m2.cmd,
+            Cmd::Mute {
+                minutes_pos: None,
+                minutes: Some(15)
+            }
+        ));
+        assert!(Cli::try_parse_from(["agentbell-cli", "mute", "15", "--minutes", "20"]).is_err());
+
+        let mt1 = Cli::try_parse_from(["agentbell-cli", "meeting", "30"]).unwrap();
+        assert!(matches!(
+            mt1.cmd,
+            Cmd::Meeting {
+                minutes_pos: Some(30),
+                minutes: None
+            }
+        ));
+        let mt2 = Cli::try_parse_from(["agentbell-cli", "meeting", "--minutes", "0"]).unwrap();
+        assert!(matches!(
+            mt2.cmd,
+            Cmd::Meeting {
+                minutes_pos: None,
+                minutes: Some(0)
+            }
+        ));
+        assert!(Cli::try_parse_from(["agentbell-cli", "pause"]).is_ok());
+        assert!(Cli::try_parse_from(["agentbell-cli", "resume"]).is_ok());
+        assert!(Cli::try_parse_from(["agentbell-cli", "test"]).is_ok());
+        assert!(Cli::try_parse_from(["agentbell-cli", "show"]).is_ok());
+        assert!(Cli::try_parse_from(["agentbell-cli", "history", "--days", "3", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["agentbell-cli", "stats", "--days", "14"]).is_ok());
+
+        let run = Cli::try_parse_from([
+            "agentbell-cli",
+            "run",
+            "--min-secs",
+            "10",
+            "--only-on-fail",
+            "--",
+            "cargo",
+            "test",
+            "--locked",
+        ])
+        .unwrap();
+        match run.cmd {
+            Cmd::Run {
+                min_secs,
+                only_on_fail,
+                command,
+                ..
+            } => {
+                assert_eq!(min_secs, 10);
+                assert!(only_on_fail);
+                assert_eq!(command, vec!["cargo", "test", "--locked"]);
+            }
+            _ => panic!("expected Cmd::Run"),
+        }
+    }
+
+    #[test]
+    fn run_helpers_format_and_filter_properly() {
+        assert!(!should_notify_run(0, 5, 10, false));
+        assert!(should_notify_run(0, 10, 10, false));
+        assert!(!should_notify_run(0, 99, 10, true));
+        assert!(should_notify_run(2, 0, 999, true));
+        assert_eq!(format_duration_lang(45, Lang::En), "45s");
+        assert_eq!(format_duration_lang(125, Lang::En), "2m 5s");
+        assert_eq!(format_duration_lang(3720, Lang::En), "1h 2m");
+
+        let ev = build_run_event(
+            "generic",
+            &["cargo".into(), "build".into()],
+            None,
+            Some(r"E:\work\demo"),
+            RunOutcome {
+                exit_code: 3,
+                elapsed_secs: 12,
+                spawn_error: None,
+            },
+            Lang::En,
+        );
+        assert_eq!(ev.event, "error");
+        assert_eq!(ev.title_hint.as_deref(), Some("cargo build"));
+        assert!(ev.message.as_deref().unwrap().contains("3"));
+        assert_eq!(format_ascii_bar(0, 10, 16), "");
+        assert_eq!(format_ascii_bar(5, 10, 16).len(), 8);
     }
 }

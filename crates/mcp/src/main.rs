@@ -15,6 +15,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MUTE_MINUTES: u64 = 7 * 24 * 60;
+const MAX_MEETING_MINUTES: u64 = 24 * 60;
 const MAX_ID_FIELD_LEN: usize = 128;
 
 enum ReadLineStatus {
@@ -309,6 +310,49 @@ fn tools(lang: Lang) -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": "ack_one",
+            "description": t(Key::McpToolAckOneDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": t(Key::McpToolAckOneId, lang)
+                    }
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "pause",
+            "description": t(Key::McpToolPauseDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paused": {
+                        "type": "boolean",
+                        "description": t(Key::McpToolPausePaused, lang)
+                    }
+                }
+            }
+        },
+        {
+            "name": "meeting",
+            "description": t(Key::McpToolMeetingDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "minutes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_MEETING_MINUTES,
+                        "description": t(Key::McpToolMeetingMinutes, lang)
+                    }
+                }
+            }
         }
     ])
 }
@@ -356,12 +400,17 @@ fn optional_string_arg<'a>(
     }
 }
 
-fn parse_mute_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
+fn parse_bounded_minutes(
+    lang: Lang,
+    args: &Value,
+    default: u64,
+    max: u64,
+) -> Result<u64, (i64, String)> {
     let Some(raw) = args.get("minutes") else {
-        return Ok(30);
+        return Ok(default);
     };
     if raw.is_null() {
-        return Ok(30);
+        return Ok(default);
     }
     let Some(value) = raw.as_u64() else {
         return Err((
@@ -369,21 +418,57 @@ fn parse_mute_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
             t1(
                 Key::McpErrInvalidParams,
                 lang,
-                &format!("minutes must be an integer between 0 and {MAX_MUTE_MINUTES}"),
+                &format!("minutes must be an integer between 0 and {max}"),
             ),
         ));
     };
-    if value > MAX_MUTE_MINUTES {
+    if value > max {
         return Err((
             -32602,
             t1(
                 Key::McpErrInvalidParams,
                 lang,
-                &format!("minutes must be an integer between 0 and {MAX_MUTE_MINUTES}"),
+                &format!("minutes must be an integer between 0 and {max}"),
             ),
         ));
     }
     Ok(value)
+}
+
+fn parse_mute_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
+    parse_bounded_minutes(lang, args, 30, MAX_MUTE_MINUTES)
+}
+
+fn parse_meeting_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
+    parse_bounded_minutes(lang, args, 60, MAX_MEETING_MINUTES)
+}
+
+fn parse_ack_one_id(lang: Lang, args: &Value) -> Result<String, (i64, String)> {
+    let id = optional_string_arg(lang, args, "id")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                -32602,
+                t1(
+                    Key::McpErrInvalidParams,
+                    lang,
+                    "id is required and must be non-empty",
+                ),
+            )
+        })?;
+    Ok(util::truncate(id, MAX_ID_FIELD_LEN))
+}
+
+fn parse_pause_flag(lang: Lang, args: &Value) -> Result<bool, (i64, String)> {
+    match args.get("paused") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(v)) => Ok(*v),
+        Some(_) => Err((
+            -32602,
+            t1(Key::McpErrInvalidParams, lang, "paused must be a boolean"),
+        )),
+    }
 }
 
 fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, String)> {
@@ -478,6 +563,30 @@ fn call_tool(
                 runtime,
                 lang,
                 ipc::send_command("mute", json!({ "minutes": minutes })),
+            )
+        }
+        "ack_one" => {
+            let target_id = parse_ack_one_id(lang, args)?;
+            ipc_call(
+                runtime,
+                lang,
+                ipc::send_command("ack_one", json!({ "target_id": target_id })),
+            )
+        }
+        "pause" => {
+            let paused = parse_pause_flag(lang, args)?;
+            ipc_call(
+                runtime,
+                lang,
+                ipc::send_command("pause", json!({ "paused": paused })),
+            )
+        }
+        "meeting" => {
+            let minutes = parse_meeting_minutes(lang, args)?;
+            ipc_call(
+                runtime,
+                lang,
+                ipc::send_command("meeting", json!({ "minutes": minutes })),
             )
         }
         other => return Err((-32602, t1(Key::McpErrUnknownTool, lang, other))),
@@ -789,5 +898,74 @@ mod tests {
             parse_mute_minutes(Lang::En, &json!({"minutes": MAX_MUTE_MINUTES})).unwrap(),
             MAX_MUTE_MINUTES
         );
+    }
+
+    #[test]
+    fn tools_list_exposes_all_eight_tools() {
+        let list = tools(Lang::En);
+        let arr = list.as_array().unwrap();
+        let names: Vec<&str> = arr
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "notify",
+                "status",
+                "ack",
+                "list_pending",
+                "mute",
+                "ack_one",
+                "pause",
+                "meeting"
+            ]
+        );
+    }
+
+    #[test]
+    fn new_tools_validate_params_and_defaults() {
+        assert_eq!(
+            parse_ack_one_id(Lang::En, &json!({"id": " abc-123 "})).unwrap(),
+            "abc-123"
+        );
+        assert!(parse_ack_one_id(Lang::En, &json!({})).is_err());
+        assert!(parse_ack_one_id(Lang::En, &json!({"id": "   "})).is_err());
+        assert!(parse_ack_one_id(Lang::En, &json!({"id": 42})).is_err());
+
+        assert!(parse_pause_flag(Lang::En, &json!({})).unwrap());
+        assert!(parse_pause_flag(Lang::En, &json!({"paused": null})).unwrap());
+        assert!(!parse_pause_flag(Lang::En, &json!({"paused": false})).unwrap());
+        assert!(parse_pause_flag(Lang::En, &json!({"paused": "yes"})).is_err());
+
+        assert_eq!(parse_meeting_minutes(Lang::En, &json!({})).unwrap(), 60);
+        assert_eq!(
+            parse_meeting_minutes(Lang::En, &json!({"minutes": null})).unwrap(),
+            60
+        );
+        assert_eq!(
+            parse_meeting_minutes(Lang::En, &json!({"minutes": 0})).unwrap(),
+            0
+        );
+        assert_eq!(
+            parse_meeting_minutes(Lang::En, &json!({"minutes": MAX_MEETING_MINUTES})).unwrap(),
+            MAX_MEETING_MINUTES
+        );
+        assert!(parse_meeting_minutes(Lang::En, &json!({"minutes": -1})).is_err());
+        assert!(
+            parse_meeting_minutes(Lang::En, &json!({"minutes": MAX_MEETING_MINUTES + 1})).is_err()
+        );
+
+        let rt = test_rt();
+        for raw in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ack_one","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ack_one","arguments":{"id":"  "}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pause","arguments":{"paused":"nope"}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"meeting","arguments":{"minutes":-1}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"meeting","arguments":{"minutes":1441}}}"#,
+        ] {
+            let resp = process_line(&rt, Lang::En, raw).expect(raw);
+            assert_eq!(resp["error"]["code"], -32602, "input: {raw} -> {resp}");
+        }
     }
 }

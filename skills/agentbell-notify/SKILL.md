@@ -22,10 +22,13 @@ Installing into WorkBuddy and ZCode registers an `agentbell` MCP service. In Wor
 | Tool | What it does | Parameters |
 | --- | --- | --- |
 | `notify` | Sends an alert; the daemon pops up a card and reads it aloud | `title` (required), `event`, `agent`, `message`, `session_id`, `cwd` |
-| `status` | Current alert, pending count, whether muted | none |
+| `status` | Current alert, pending count, mute/pause/meeting/DND/quiet state | none |
 | `ack` | Acknowledges the current alert, closes the card and clears the pending count | none |
+| `ack_one` | Acknowledges a single pending reminder by its ID | `id` (required) |
 | `list_pending` | List of unacknowledged alerts | none |
 | `mute` | Mute for N minutes (0 cancels); cards still show, they just stay silent | `minutes` |
+| `pause` | Pause or resume sound and voice indefinitely; cards still show | `paused` (boolean, default `true`) |
+| `meeting` | Start or end meeting mode (0 turns off): silences voice and softens sounds | `minutes` (default 60) |
 
 Example of `notify`:
 
@@ -53,7 +56,7 @@ Example of `notify`:
   --cwd "E:\Work\demo"
 ```
 
-Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux call `bin/agentbell-cli` inside the data directory (`~/Library/Application Support/AgentBell/bin/agentbell-cli` or `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`).
+Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux call `bin/agentbell-cli` inside the data directory (`~/Library/Application Support/AgentBell/bin/agentbell-cli` or `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`). For long-running shell commands, you can also wrap them with `agentbell-cli run --min-secs 10 -- <command...>` to notify on completion or failure while preserving the exit code.
 
 While the daemon isn't running, events are written to the spool and flushed automatically once it starts; the agent is never blocked.
 

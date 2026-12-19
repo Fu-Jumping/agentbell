@@ -27,13 +27,12 @@ pub enum AutostartFailure {
     Unsupported,
 }
 
-#[cfg(windows)]
 mod autostart {
     use super::AutostartFailure;
     use agentbell_core::paths;
     use std::path::PathBuf;
 
-    /// 自启应指向的程序：优先安装目录里的正式版，装目录里没有就用当前正在运行的这份。
+    /// 自启应指向的程序：优先安装目录里的正式版，安装目录里没有就用当前正在运行的这份。
     fn target_exe() -> PathBuf {
         let installed = paths::install_dir().join(paths::daemon_exe_name());
         if installed.exists() {
@@ -59,21 +58,6 @@ mod autostart {
 
     pub fn disable() -> Result<(), AutostartFailure> {
         agentbell_core::autostart::delete_run_value().map_err(AutostartFailure::System)
-    }
-}
-
-#[cfg(not(windows))]
-mod autostart {
-    use super::AutostartFailure;
-
-    pub fn enabled() -> bool {
-        false
-    }
-    pub fn enable() -> Result<(), AutostartFailure> {
-        Err(AutostartFailure::Unsupported)
-    }
-    pub fn disable() -> Result<(), AutostartFailure> {
-        Ok(())
     }
 }
 

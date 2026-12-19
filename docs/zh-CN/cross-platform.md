@@ -19,7 +19,8 @@
 | 提示音 | MessageBeep / WAV / MP3 | `afplay`（自定义音频 + Ping/Sosumi/Basso 系统声音） | 自定义音频依次尝试 `paplay` / `aplay` / `ffplay`；系统声音用 `canberra-gtk-play`（缺失则静默） | ✅ 已实现 |
 | 语音播报 | SAPI（SpVoice，`SPF_IS_NOT_XML`，中文看系统语音包） | `say -r 160 -- <文本>` | `espeak-ng` / `spd-say` / `espeak` 依次尝试（带 `--`） | ✅ 已实现；Linux 中文语音依赖系统安装 |
 | 卡片定位 | Win32：置顶 + 不抢焦点；按显示器真实像素自动探测坐标缩放（多屏异缩放率实测通过） | Tauri 窗口 API | 同左 | ⚠️ Windows 分支已实测；Unix 分支未真机验证，不保证「不抢焦点」 |
-| 开机自启 | 注册表 HKCU Run | 未做 | 未做 | ⚠️ 见 §4 |
+| 开机自启 | 注册表 HKCU Run | LaunchAgent plist（`~/Library/LaunchAgents/com.agentbell.desktop.plist`） | XDG Autostart（`$XDG_CONFIG_HOME/autostart/agentbell.desktop`） | ⚠️ 已在 `agentbell_core::autostart` 实现；Unix 分支待真机验证 |
+| 整包卸载 | `uninstall-app --yes`（停后台与小进程、删自启与安装目录） | `uninstall-app --yes`（停后台、删 LaunchAgent 与 `bin/`） | `uninstall-app --yes`（停后台、删 `.desktop` 与 `bin/`） | ⚠️ 已实现；Unix 分支待真机验证 |
 | 打开项目目录 | explorer.exe | `open` | `xdg-open` | ✅ 已实现 |
 
 ## 3. 关键取舍

@@ -67,12 +67,11 @@ cat > "$stage/INSTALL.txt" <<EOF
 AgentBell ${version} (${os}-${arch}) Installation Guide
 =======================================================
 
-1. Install:
+1. Install and register login autostart:
    ./agentbell-cli setup
    Binaries are installed to: ${install_dir}
-   Note: macOS / Linux do not support automatic autostart registration yet.
-   Add agentbell to your login autostart manually (LaunchAgent on macOS,
-   XDG Autostart on Linux). See docs/cross-platform.md and
+   Pass --no-autostart to skip login autostart registration (LaunchAgent on
+   macOS, XDG Autostart on Linux). See docs/cross-platform.md and
    docs/zh-CN/cross-platform.md for details.
 
 2. Start the desktop app:
@@ -91,9 +90,11 @@ AgentBell ${version} (${os}-${arch}) Installation Guide
    ./agentbell-cli doctor
 
 5. Uninstall:
-   agentbell-cli uninstall-app is Windows-only for now. On macOS / Linux,
-   quit the app and delete its data directory (the install directory bin/ is
-   inside it). The location is listed in README.md.
+   ./agentbell-cli uninstall-app --yes
+   (Without --yes it only previews the plan.) It stops the running daemon,
+   removes autostart only when it points at this install directory, and removes
+   bin/. Add --purge-data to remove the data directory too (refused while
+   assistant backups or local plugins remain).
 
 6. Documentation:
    README.md (English) and README.zh-CN.md (Simplified Chinese) at the root of this package
@@ -103,12 +104,12 @@ cat > "$stage/INSTALL.zh-CN.txt" <<EOF
 AgentBell ${version} (${os}-${arch}) 安装说明
 =============================================
 
-1. 完成安装:
+1. 完成安装并登记登录自启:
    ./agentbell-cli setup
    程序会安装到: ${install_dir}
-   注意: macOS / Linux 暂不支持自动注册开机自启，需自行将 agentbell 加入登录
-   自启动（macOS 用 LaunchAgent，Linux 用 XDG Autostart），
-   具体做法参考 docs/cross-platform.md 与 docs/zh-CN/cross-platform.md。
+   若不想自动登记登录自启（macOS 用 LaunchAgent，Linux 用 XDG Autostart），
+   请加上 --no-autostart；具体说明参考 docs/cross-platform.md 与
+   docs/zh-CN/cross-platform.md。
 
 2. 启动桌面程序:
    完成上面的 setup 后，从 ${install_dir} 启动 agentbell。
@@ -126,8 +127,10 @@ AgentBell ${version} (${os}-${arch}) 安装说明
    ./agentbell-cli doctor
 
 5. 卸载:
-   agentbell-cli uninstall-app 目前仅支持 Windows。macOS / Linux 请先退出程序，
-   再删除数据目录（安装目录 bin/ 就在里面），位置见 README.zh-CN.md。
+   ./agentbell-cli uninstall-app --yes
+   （不加 --yes 只会预览计划，不会实际删除。）会通知后台退出、仅在自启登记指向
+   本次安装目录时移除自启，并删除 bin/。加 --purge-data 可连数据目录一起删
+   （若仍有助手配置备份或本地插件目录，会拒绝删除并提示先逐个卸载接入）。
 
 6. 说明文档:
    压缩包根目录下的 README.md（英文）和 README.zh-CN.md（简体中文）

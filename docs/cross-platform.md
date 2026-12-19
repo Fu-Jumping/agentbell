@@ -19,7 +19,8 @@ Date: 2026-12-19
 | Alert sound | MessageBeep / WAV / MP3 | `afplay` (custom audio + Ping/Sosumi/Basso system sounds) | custom audio via `paplay` / `aplay` / `ffplay`; system sounds via `canberra-gtk-play` (silent when missing) | ✅ Done |
 | Voice announcement | SAPI (SpVoice, `SPF_IS_NOT_XML`; Chinese depends on the system voice pack) | `say -r 160 -- <text>` | `espeak-ng` / `spd-say` / `espeak` tried in order (with `--`) | ✅ Done; Chinese voice on Linux depends on the system install |
 | Card positioning | Win32: topmost + no focus steal; coordinate scaling auto-detected per monitor's real pixels (verified on multi-monitor mixed scaling) | Tauri window API | same | ⚠️ The Windows branch has been tested for real; the Unix branch is unverified on real machines, "no focus steal" is not guaranteed |
-| Autostart at login | registry HKCU Run | not done | not done | ⚠️ See §4 |
+| Autostart at login | registry HKCU Run | LaunchAgent plist (`~/Library/LaunchAgents/com.agentbell.desktop.plist`) | XDG Autostart (`$XDG_CONFIG_HOME/autostart/agentbell.desktop`) | ⚠️ Implemented in `agentbell_core::autostart`; Unix branches await real-machine verification |
+| Whole-app uninstall | `uninstall-app --yes` (stops daemon + bridges, removes autostart & install dir) | `uninstall-app --yes` (stops daemon, removes LaunchAgent & `bin/`) | `uninstall-app --yes` (stops daemon, removes `.desktop` & `bin/`) | ⚠️ Implemented; Unix branches await real-machine verification |
 | Open project folder | explorer.exe | `open` | `xdg-open` | ✅ Done |
 
 ## 3. Key Trade-offs

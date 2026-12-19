@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Cross-platform login autostart in `agentbell_core::autostart` (macOS LaunchAgent plist and Linux XDG Autostart `.desktop` alongside Windows Registry Run) with safe XML/desktop escaping and unified wiring across `setup`, `uninstall-app`, and the desktop Settings app.
+- Cross-platform `agentbell-cli uninstall-app` support on macOS and Linux (reusing `plan_uninstall_app`, backup/local-plugin purge refusal, and autostart ownership checks).
+- Shared history reading, filtering, and activity analytics module (`agentbell_core::history_stats`) powering both the desktop workbench and offline CLI commands.
+- New CLI commands and ergonomic flags: `run` (wrap any command and notify on completion/failure while preserving exit code), `pause`, `resume`, `meeting`, `test`, `show`, `history`, `stats`, plus positional `[minutes]` support alongside `--minutes` on `mute` and `meeting`.
+- Three new 5-language MCP tools (`ack_one`, `pause`, `meeting`, bringing the total to 8) and richer daemon IPC `status` fields (`paused`, `meeting`, `meeting_remaining_secs`, `dnd_active`, `dnd_remaining_secs`, `quiet_active`, `quiet_remaining_secs`) plus `pause` and `meeting` actions.
+- Desktop workbench **Last 7 days activity** card on Overview (`main_activity_stats` command, KPI strip, pure-CSS 7-day bar chart, peak hour pill, clickable top-agent chips into filtered History) and a **Reset filters** button in List → History (also fixed Page 2+ DOM append duplication using the deduplicated `fresh` slice).
+
 ### Security
 
 - Restricted local IPC access to the current user: Windows named pipe now applies an explicit owner-only SDDL (`D:P(A;;GA;;;{sid})`), `reject_remote_clients(true)`, and QoS flags; Unix domain sockets use `0o600` permissions inside `0o700` data subdirectories.

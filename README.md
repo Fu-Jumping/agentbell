@@ -29,8 +29,8 @@ AgentBell fills in exactly this "call the human" step: the moment something happ
 - **Pending and history in one place**: when several reminders are waiting for you, clicking the tray icon, the floating capsule, the global hotkey, or running `agentbell-cli list` opens the main window on the "List → Pending" tab, where you can confirm them one by one, jump back to the conversation, or confirm all at once; the tray's "History" opens the main window on the "List → History" tab. The small corner card in the bottom-right only handles popping a single new reminder and "show the last one", independently of the main window.
 - **Scheduled mute and meeting mode**: the tray menu or the overview control bar offers mute for 30 minutes / 1 hour / 3 hours (or `agentbell-cli mute`), plus meeting mode for 30 minutes / 1 hour / 2 hours, restoring automatically when the timer runs out; cards still pop up, they just stay silent.
 - **Main window (a three-area workspace)**: opened from the tray menu's "Main window" item (the old "Settings" menu item was renamed; you can also go straight there with the command line `agentbell-cli open`). It is a normal desktop window that resizes freely and maximizes (default 960×680, minimum 800×560); the window title and top-left brand show only "AgentBell", with no system title bar — the title bar is drawn by the app itself and blends into the interface (drag by the top, double-click to maximize, minimize / maximize / close in the top-right). The far left is the top-level navigation "Overview / List / Settings":
-  - **Overview**: a run-control bar at the top (shows running/paused plus the remaining time of active mute, meeting mode, scheduled do-not-disturb and night whisper; offers pause/resume, a mute flyout, meeting-mode flyouts for 30 minutes / 1 hour / 2 hours, send a test reminder, and show the last reminder), an urgent pending glance (latest 5 items), Codex remaining quota (Codex only, for now), and active assistants and projects; when you switch to Overview, the run-status block in the bottom-left collapses automatically.
-  - **List**: three tabs — "Pending", "History", and "By assistant and project" — supporting confirming pending items one by one or all at once, filtering history by assistant / project / severity / keyword with paginated loading, exporting a table / raw file and clearing it, and expanding groups by assistant and project; with privacy shield mode on, the list likewise hides project names and body text, and offers "show temporarily / hide again" buttons at the top (effective for this run only).
+  - **Overview**: a run-control bar at the top (shows running/paused plus the remaining time of active mute, meeting mode, scheduled do-not-disturb and night whisper; offers pause/resume, a mute flyout, meeting-mode flyouts for 30 minutes / 1 hour / 2 hours, send a test reminder, and show the last reminder), an urgent pending glance (latest 5 items), Codex remaining quota (Codex only, for now), active assistants and projects, and a **Last 7 days activity** summary card (today/7-day/needs-input/error counts, a 7-day bar chart, peak hour pill, and clickable top-agent chips that jump straight into filtered History); when you switch to Overview, the run-status block in the bottom-left collapses automatically.
+  - **List**: three tabs — "Pending", "History", and "By assistant and project" — supporting confirming pending items one by one or all at once, filtering history by assistant / project / severity / keyword with a one-click "Reset filters" button and paginated loading, exporting a table / raw file and clearing it, and expanding groups by assistant and project; with privacy shield mode on, the list likewise hides project names and body text, and offers "show temporarily / hide again" buttons at the top (effective for this run only).
   - **Settings**: expands a second-level sidebar that keeps the search box and all 11 categories (General, Alert style, Resident indicator, Alert scope, Do not disturb, Sounds, Voice announcements, Assistants and projects, Click and jump, Hotkeys, History and backup), plus the bottom bar "Send test reminder" and "Restore defaults" (the original "Settings" option under "General → Tray left-click" has been renamed "Main window"); the "List" and "Settings" views keep a "Run status" block in the bottom-left, with one-click pause, mute, or a jump straight to "Pending".
   - Every settings change is saved automatically and takes effect immediately (cards already on screen move over the moment you change their position); pressing Ctrl+F in any view switches to Settings and focuses the search box (↑↓ to pick a result, Enter to jump); arrow keys switch options within an option group; the window remembers its last size, position, view, tab, and settings category for this run, and returns to the default home page "Overview" after a restart.
 - **Single instance**: accidentally launching it twice never produces a second copy of the program.
@@ -82,7 +82,7 @@ Then start the background app: run `agentbell.exe` on Windows, `agentbell` on ma
 ### Uninstalling
 
 - Uninstall one assistant's integration: `agentbell-cli uninstall --agent <name>`. If a pre-install backup exists, that assistant's configuration is restored wholesale to its pre-install state (see "Integration safety net" below).
-- Uninstall the whole app (removing the background tray app, the command-line tool, and the bridge service together): `agentbell-cli uninstall-app`. Without arguments it only prints the plan and hints that `--yes` is needed to actually execute; `--dry-run` likewise only shows the plan. Add `--purge-data` to delete the data directory as well; if the data directory still holds assistants' configuration backups, it refuses and prompts you to run `agentbell-cli uninstall --agent <name>` for each assistant first. It also stops the running bridge service (agentbell-mcp); files that cannot be deleted because they are still in use are listed in the `residual` field of the output — close the AI assistants using AgentBell, then delete those files by hand. The autostart registry entry is removed only when it points into the install directory being deleted. Windows only.
+- Uninstall the whole app (removing the background tray app, the command-line tool, and the bridge service together): `agentbell-cli uninstall-app`. Without arguments it only prints the plan and hints that `--yes` is needed to actually execute; `--dry-run` likewise only shows the plan. Add `--purge-data` to delete the data directory as well; if the data directory still holds assistants' configuration backups (or generated Codex/DSH plugins), it refuses and prompts you to run `agentbell-cli uninstall --agent <name>` for each assistant first. On Windows it also stops the running bridge service (`agentbell-mcp`) and lists any locked files in `residual` (close the assistants using AgentBell, then delete them by hand). Autostart registration (Windows Registry / macOS LaunchAgent / Linux XDG Autostart) is removed only when it points into the install directory being deleted.
 
 ## Connecting the Assistants
 
@@ -287,16 +287,24 @@ Uninstalling with `agentbell-cli uninstall --agent workbuddy` removes the plugin
 
 ```bash
 agentbell-cli doctor                         # full self-check: background process, install directory, each assistant's integration, item by item pass/fail
-agentbell-cli status                         # query the background: current reminder, pending count, muted or not
+agentbell-cli status                         # query the background: current reminder, pending count, muted/paused/meeting/DND/quiet state
 agentbell-cli usage                          # view Codex remaining-quota usage (add --json for JSON output)
+agentbell-cli history [--days 7] [--agent X] # query local reminder history offline (also --project, --level, --keyword, --limit, --json)
+agentbell-cli stats [--days 7]               # view local activity stats offline with daily bar chart (add --json for JSON output)
+agentbell-cli run -- <command...>            # run a command, notify on finish (preserving exit code; supports --title, --min-secs, --only-on-fail, --cwd, --agent)
 agentbell-cli open                           # open or focus the main window (at where it last stopped this run)
 agentbell-cli open overview                  # open the main window's "Overview" view (list / settings also supported)
 agentbell-cli open list history              # open the main window's "List → History" (tabs: pending / history / agents)
 agentbell-cli list                           # open the main window's "List → Pending" (equivalent to open list pending) and return the pending count
 agentbell-cli ack                            # confirm the current reminder, closing the card and clearing the pending count
 agentbell-cli ack-one --id <id>              # confirm one specific pending reminder by its id
-agentbell-cli mute [minutes]                  # mute for N minutes (default 30; 0 cancels)
+agentbell-cli mute [minutes]                 # mute for N minutes (default 30; 0 cancels; also accepts --minutes N)
 agentbell-cli unmute                         # lift the mute and restore reminder sounds
+agentbell-cli pause                          # pause sound and voice indefinitely (cards still appear)
+agentbell-cli resume                         # resume paused sound and voice
+agentbell-cli meeting [minutes]              # start or stop meeting mode (default 60; 0 turns off; also accepts --minutes N)
+agentbell-cli test                           # ask the background app to send a test reminder
+agentbell-cli show                           # show the last reminder in the screen corner again
 agentbell-cli quit                           # let the background exit normally (the tray icon goes away with it)
 ```
 
@@ -314,15 +322,18 @@ Values for `--event`: `completed` / `needs_input` / `error` / `notify` (ordinary
 
 ## MCP Tools
 
-Assistants connected through MCP (WorkBuddy, ZCode) can call the following five tools directly. Registering the MCP service (Model Context Protocol, the standard interface that lets AI assistants connect to external tools) is done automatically by `agentbell-cli install --agent workbuddy` / `install --agent zcode`; in WorkBuddy, tool names take the form `mcp__agentbell__<tool>`. Tool descriptions and errors follow the interface language (see "Multilingual").
+Assistants connected through MCP (WorkBuddy, ZCode) can call the following eight tools directly. Registering the MCP service (Model Context Protocol, the standard interface that lets AI assistants connect to external tools) is done automatically by `agentbell-cli install --agent workbuddy` / `install --agent zcode`; in WorkBuddy, tool names take the form `mcp__agentbell__<tool>`. Tool descriptions and errors follow the interface language (see "Multilingual").
 
 | Tool | What it does | Parameters |
 | --- | --- | --- |
 | `notify` | Raise a reminder; the background pops a card and announces by voice | `title` (required, the conversation title, 40 characters or fewer recommended), `event` (completed / needs_input / error / notify, default completed), `agent` (agent identifier), `message` (supplementary info, 200 characters or fewer), `session_id` (session ID, used for deduplication), `cwd` (project directory) |
-| `status` | Query the background: current reminder, pending count, muted or not | none |
+| `status` | Query the background: current reminder, pending count, mute/pause/meeting/DND/quiet state | none |
 | `ack` | Confirm the current reminder, closing the card and clearing the pending count | none |
+| `ack_one` | Confirm one specific pending reminder without clearing the others | `id` (required, reminder ID from `list_pending`) |
 | `list_pending` | View summaries of currently unconfirmed reminders | none |
-| `mute` | Mute for a number of minutes (0 cancels); cards still show, just without sound | `minutes` (default 30) |
+| `mute` | Mute for a number of minutes (0 cancels); cards still show, just without sound | `minutes` (default 30, 0..10080) |
+| `pause` | Pause or resume sound and voice indefinitely; cards still show | `paused` (boolean, default `true`) |
+| `meeting` | Start or end meeting mode (0 turns off): silences voice and softens alert sounds | `minutes` (default 60, 0..1440) |
 
 WorkBuddy's first-time enablement requires clicking "Trust" on `agentbell` in the connector panel; the other assistants take effect with a new session.
 

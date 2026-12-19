@@ -459,16 +459,32 @@ impl AppState {
 
     /// 一键暂停（不限时）当前是否开启。
     pub fn paused_active(&self) -> bool {
-        *self.paused.lock().unwrap()
+        *lock_or_recover(&self.paused)
+    }
+
+    /// 显式设置一键暂停开关（IPC `pause` / MCP 工具共用）；状态变化时才刷新托盘与主界面。
+    pub fn set_paused(&self, on: bool) -> bool {
+        let changed = {
+            let mut paused = lock_or_recover(&self.paused);
+            let prev = *paused;
+            *paused = on;
+            prev != on
+        };
+        if changed {
+            self.refresh_indicators();
+            crate::win::main_refresh(self, "mute");
+        }
+        on
     }
 
     /// 托盘「暂停/恢复（不限时）」总开关：切换一键暂停（不出声、不念话，
     /// 卡片照常弹出并照常计数）；返回切换后的状态。
     pub fn toggle_pause(&self) -> bool {
-        let mut paused = self.paused.lock().unwrap();
-        *paused = !*paused;
-        let on = *paused;
-        drop(paused);
+        let on = {
+            let mut paused = lock_or_recover(&self.paused);
+            *paused = !*paused;
+            *paused
+        };
         self.refresh_indicators();
         // 主界面的运行状态块同步（暂停/恢复切换）。
         crate::win::main_refresh(self, "mute");
@@ -477,30 +493,29 @@ impl AppState {
 
     /// 会议模式是否生效中；已到点的顺手清掉并刷新托盘。
     pub fn meeting_active(&self) -> bool {
-        let expired = {
-            let mut meeting = self.meeting_until.lock().unwrap();
-            match *meeting {
+        let (expired, active) = {
+            let mut meeting = lock_or_recover(&self.meeting_until);
+            let expired = match *meeting {
                 Some(until) if Instant::now() < until => false,
                 Some(_) => {
                     *meeting = None;
                     true
                 }
                 None => false,
-            }
+            };
+            (expired, meeting.is_some())
         };
         if expired {
             self.refresh_indicators();
             // 会议模式到点自动恢复：主界面的运行状态块同步。
             crate::win::main_refresh(self, "mute");
         }
-        self.meeting_until.lock().unwrap().is_some()
+        active
     }
 
     /// 会议模式剩余秒数；未开启或已到点返回 None。
     pub fn meeting_remaining_secs(&self) -> Option<u64> {
-        self.meeting_until
-            .lock()
-            .unwrap()
+        (*lock_or_recover(&self.meeting_until))
             .map(|until| until.saturating_duration_since(Instant::now()).as_secs())
             .filter(|s| *s > 0)
     }
@@ -512,7 +527,7 @@ impl AppState {
     pub fn start_meeting_mode(&self, minutes: u64) {
         let mins = clamp_meeting_mins(minutes);
         let until = Instant::now() + Duration::from_secs(mins * 60);
-        *self.meeting_until.lock().unwrap() = Some(until);
+        *lock_or_recover(&self.meeting_until) = Some(until);
         self.refresh_indicators();
         // 主界面的运行状态块同步（会议模式开启/换时长）。
         crate::win::main_refresh(self, "mute");
@@ -543,7 +558,7 @@ impl AppState {
 
     /// 提前结束会议模式（托盘菜单「关闭会议模式」；未开启时点了只是空动作）。
     pub fn cancel_meeting_mode(&self) {
-        if self.meeting_until.lock().unwrap().take().is_some() {
+        if lock_or_recover(&self.meeting_until).take().is_some() {
             self.refresh_indicators();
             // 主界面的运行状态块同步（会议模式关闭）。
             crate::win::main_refresh(self, "mute");
@@ -7043,5 +7058,26 @@ mod tests {
             (7199..=7200).contains(&secs),
             "2 小时档应约 120 分钟，实际 {secs}"
         );
+    }
+
+    #[test]
+    fn set_paused_and_meeting_controls_work() {
+        let (st, _audio_rx) = state();
+        assert!(!st.paused_active());
+        assert!(st.set_paused(true));
+        assert!(st.paused_active());
+        assert!(st.set_paused(true));
+        assert!(st.paused_active());
+        assert!(!st.set_paused(false));
+        assert!(!st.paused_active());
+
+        assert!(!st.meeting_active());
+        st.start_meeting_mode(30);
+        assert!(st.meeting_active());
+        let secs = st.meeting_remaining_secs().expect("meeting remaining");
+        assert!((1799..=1800).contains(&secs), "actual {secs}");
+        st.cancel_meeting_mode();
+        assert!(!st.meeting_active());
+        assert_eq!(st.meeting_remaining_secs(), None);
     }
 }

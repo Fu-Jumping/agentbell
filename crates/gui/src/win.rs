@@ -525,7 +525,7 @@ pub fn localized_display(reminder: &Reminder, lang: agentbell_core::i18n::Lang) 
 /// 展示链路统一走这里，切换语言后重推的数据同样经它换新。
 fn localized_for_window(state: &AppState, reminder: &Reminder) -> Reminder {
     let lang = state.effective_language();
-    let hide = state.settings.lock().unwrap().privacy_hide_details;
+    let hide = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
     localized_display(&privacy_display_copy(reminder, hide), lang)
 }
 
@@ -1079,7 +1079,7 @@ pub fn show_pending_list(state: &AppState) {
         .pending_items()
         .iter()
         .map(|reminder| {
-            let hide = state.settings.lock().unwrap().privacy_hide_details;
+            let hide = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
             localized_display(&privacy_display_copy(reminder, hide), lang)
         })
         .collect();
@@ -1181,7 +1181,7 @@ pub fn send_system_notification(state: &AppState, reminder: &Reminder) {
     // 正文里的外部原文（对话标题、说明）绝不机翻。
     let lang = state.effective_language();
     let shown_reminder = localized_display(reminder, lang);
-    let hide = state.settings.lock().unwrap().privacy_hide_details;
+    let hide = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
     let mut body = shown_reminder.title.clone();
     if !hide {
         let message = shown_reminder.message.trim();

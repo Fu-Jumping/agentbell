@@ -64,6 +64,7 @@ fn main() {
             mainui::main_history,
             mainui::main_agents_projects,
             mainui::main_quota,
+            mainui::main_activity_stats,
             mainui::main_ack,
             mainui::main_ack_all,
             mainui::main_open_session,

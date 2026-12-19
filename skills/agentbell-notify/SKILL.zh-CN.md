@@ -22,10 +22,13 @@ WorkBuddy 与 ZCode 接入时会登记 `agentbell` MCP 服务。WorkBuddy 中工
 | 工具 | 作用 | 参数 |
 | --- | --- | --- |
 | `notify` | 发一条提醒，由后台弹卡片并语音播报 | `title`（必填）、`event`、`agent`、`message`、`session_id`、`cwd` |
-| `status` | 当前提醒、待处理数量、是否静音 | 无 |
+| `status` | 当前提醒、待处理数量、静音/暂停/会议/免打扰/轻声状态 | 无 |
 | `ack` | 确认当前提醒，关闭卡片并清空待处理计数 | 无 |
+| `ack_one` | 按 ID 确认单条待处理提醒 | `id`（必填） |
 | `list_pending` | 未确认提醒清单 | 无 |
 | `mute` | 静音 N 分钟（0 取消）；卡片照常显示，只是不出声 | `minutes` |
+| `pause` | 暂停或恢复声音与语音（不限时）；卡片仍会显示 | `paused`（布尔值，缺省 `true`） |
+| `meeting` | 开启或关闭会议模式（0 关闭）：静音语音并减轻提示音 | `minutes`（缺省 60） |
 
 `notify` 示例：
 
@@ -53,7 +56,7 @@ WorkBuddy 与 ZCode 接入时会登记 `agentbell` MCP 服务。WorkBuddy 中工
   --cwd "E:\Work\demo"
 ```
 
-或把 `%LOCALAPPDATA%\Programs\AgentBell` 加入 PATH 后直接调用 `agentbell-cli`；macOS / Linux 调用数据目录下的 `bin/agentbell-cli`（`~/Library/Application Support/AgentBell/bin/agentbell-cli` 或 `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`）。
+或把 `%LOCALAPPDATA%\Programs\AgentBell` 加入 PATH 后直接调用 `agentbell-cli`；macOS / Linux 调用数据目录下的 `bin/agentbell-cli`（`~/Library/Application Support/AgentBell/bin/agentbell-cli` 或 `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`）。对于耗时较长的终端命令，也可以用 `agentbell-cli run --min-secs 10 -- <命令...>` 包装执行，结束或失败时自动提醒并原样保留退出码。
 
 后台未运行时事件写入 spool，后台启动后自动补发，不会阻塞智能体。
 

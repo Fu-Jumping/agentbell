@@ -169,6 +169,7 @@ fn main() {
                 let _ = _app.global_shortcut().unregister_all();
                 settings::flush_pending_saves();
                 win::release_single_instance();
+                pipe::cleanup_endpoint();
             }
         });
 }

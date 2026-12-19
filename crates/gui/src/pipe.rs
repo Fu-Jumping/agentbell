@@ -134,7 +134,7 @@ async fn server_loop(state: Arc<AppState>) {
     if sddl.is_none() {
         log("pipe security descriptor unavailable; falling back to default DACL");
     }
-    let mut server = loop {
+    let mut server: Option<tokio::net::windows::named_pipe::NamedPipeServer> = Some(loop {
         match create_pipe_instance(&name, true, sddl.as_deref()) {
             Ok(s) => break s,
             Err(err) => {
@@ -142,19 +142,26 @@ async fn server_loop(state: Arc<AppState>) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
-    };
+    });
     loop {
-        let connected = server.connect().await;
-        // 立刻创建下一个实例接替监听，消除连接切换瞬间的管道空窗。
-        let next = match create_pipe_instance(&name, false, sddl.as_deref()) {
-            Ok(s) => s,
-            Err(err) => {
-                log(&format!("pipe recreate failed: {err}"));
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
+        let current = match server.take() {
+            Some(s) => s,
+            None => match create_pipe_instance(&name, false, sddl.as_deref()) {
+                Ok(s) => s,
+                Err(err) => {
+                    log(&format!("pipe recreate failed: {err}"));
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+            },
         };
-        let current = std::mem::replace(&mut server, next);
+        let connected = current.connect().await;
+        // 立刻创建下一个实例接替监听，消除连接切换瞬间的管道空窗；
+        // 若重建失败，留空等下一轮重建，绝不复用已连接句柄再次 connect。
+        match create_pipe_instance(&name, false, sddl.as_deref()) {
+            Ok(next) => server = Some(next),
+            Err(err) => log(&format!("pipe recreate failed: {err}")),
+        }
         if connected.is_err() {
             continue;
         }
@@ -168,6 +175,14 @@ async fn server_loop(state: Arc<AppState>) {
             let mut reader = BufReader::new(current);
             serve_connection(&state, &mut reader).await;
         });
+    }
+}
+
+/// 优雅退出时清理通信端点（Unix 下移除残留 socket 文件，Windows 命名管道由系统回收）。
+pub fn cleanup_endpoint() {
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(paths::socket_path());
     }
 }
 
@@ -267,6 +282,39 @@ fn handle_line(state: &AppState, line: &str) -> String {
     handle_line_with_quit(state, line).0
 }
 
+fn parse_optional_u64(
+    payload: &Value,
+    key: &str,
+    err: &'static str,
+) -> Result<Option<u64>, &'static str> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_u64().map(Some).ok_or(err),
+    }
+}
+
+fn parse_optional_bool(
+    payload: &Value,
+    key: &str,
+    err: &'static str,
+) -> Result<Option<bool>, &'static str> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or(err),
+    }
+}
+
+fn parse_optional_str<'a>(
+    payload: &'a Value,
+    key: &str,
+    err: &'static str,
+) -> Result<Option<&'a str>, &'static str> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or(err),
+    }
+}
+
 fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
     let payload: Value = match serde_json::from_str(line) {
         Ok(value) => value,
@@ -353,8 +401,24 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                 }
                 "open" => {
                     let lang = state.effective_language();
-                    let view = payload.get("view").and_then(|v| v.as_str());
-                    let tab = payload.get("tab").and_then(|v| v.as_str());
+                    let view = match parse_optional_str(&payload, "view", "invalid view") {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return (
+                                json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
+                                false,
+                            );
+                        }
+                    };
+                    let tab = match parse_optional_str(&payload, "tab", "invalid tab") {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return (
+                                json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
+                                false,
+                            );
+                        }
+                    };
                     if let Err(err) = crate::win::check_open_args_lang(view, tab, lang) {
                         (
                             json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
@@ -372,7 +436,15 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     }
                 }
                 "mute" => {
-                    let minutes = payload.get("minutes").and_then(|v| v.as_u64());
+                    let minutes = match parse_optional_u64(&payload, "minutes", "invalid minutes") {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return (
+                                json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
+                                false,
+                            );
+                        }
+                    };
                     let remaining = match minutes {
                         Some(m) => state.mute_for_minutes(m),
                         None => {
@@ -394,7 +466,17 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     )
                 }
                 "pause" => {
-                    let paused = match payload.get("paused").and_then(|v| v.as_bool()) {
+                    let paused_arg = match parse_optional_bool(&payload, "paused", "invalid paused")
+                    {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return (
+                                json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
+                                false,
+                            );
+                        }
+                    };
+                    let paused = match paused_arg {
                         Some(on) => state.set_paused(on),
                         None => state.toggle_pause(),
                     };
@@ -404,7 +486,15 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     )
                 }
                 "meeting" => {
-                    let minutes = payload.get("minutes").and_then(|v| v.as_u64());
+                    let minutes = match parse_optional_u64(&payload, "minutes", "invalid minutes") {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return (
+                                json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
+                                false,
+                            );
+                        }
+                    };
                     match minutes {
                         Some(0) => state.cancel_meeting_mode(),
                         _ => state.start_meeting_mode(minutes.unwrap_or(60)),
@@ -422,8 +512,38 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     )
                 }
                 "snooze" => {
-                    let target = payload.get("target_id").and_then(|v| v.as_str());
-                    let minutes = payload.get("minutes").and_then(|v| v.as_u64()).unwrap_or(5);
+                    let target =
+                        match parse_optional_str(&payload, "target_id", "invalid target_id") {
+                            Ok(v) => v.map(str::trim).filter(|s| !s.is_empty()),
+                            Err(err) => {
+                                return (
+                                    json!({"v": 1, "id": id, "ok": false, "error": err})
+                                        .to_string(),
+                                    false,
+                                );
+                            }
+                        };
+                    let minutes_arg =
+                        match parse_optional_u64(&payload, "minutes", "invalid minutes") {
+                            Ok(v) => v,
+                            Err(err) => {
+                                return (
+                                    json!({"v": 1, "id": id, "ok": false, "error": err})
+                                        .to_string(),
+                                    false,
+                                );
+                            }
+                        };
+                    if let Some(m) = minutes_arg {
+                        if m == 0 || m > 1440 {
+                            return (
+                                json!({"v": 1, "id": id, "ok": false, "error": "invalid minutes"})
+                                    .to_string(),
+                                false,
+                            );
+                        }
+                    }
+                    let minutes = minutes_arg.unwrap_or(5);
                     match state.snooze_reminder_for(target, minutes, crate::state::UiSource::Card) {
                         Some((snoozed_id, mins, wake_at)) => (
                             json!({
@@ -434,6 +554,7 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                                 "minutes": mins,
                                 "wake_at": wake_at,
                                 "snoozed": state.snoozed_count(),
+                                "pending": state.pending(),
                             })
                             .to_string(),
                             false,
@@ -451,7 +572,17 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     }
                 }
                 "wake" => {
-                    let target = payload.get("target_id").and_then(|v| v.as_str());
+                    let target =
+                        match parse_optional_str(&payload, "target_id", "invalid target_id") {
+                            Ok(v) => v.map(str::trim).filter(|s| !s.is_empty()),
+                            Err(err) => {
+                                return (
+                                    json!({"v": 1, "id": id, "ok": false, "error": err})
+                                        .to_string(),
+                                    false,
+                                );
+                            }
+                        };
                     let woken = state.wake_snoozed_by_id(target, crate::state::UiSource::Card);
                     if woken.is_empty() {
                         (
@@ -525,8 +656,12 @@ fn append_log_line_to(path: &std::path::Path, max_bytes: u64, message: &str) {
         "{} {sanitized}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
     );
-    // 日志超过上限时轮转成 <name>.1，防止长期运行无限膨胀。
-    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > max_bytes {
+    // 日志超过上限时轮转成 <name>.1，防止长期运行无限膨胀；跳过符号链接与非普通文件。
+    if std::fs::symlink_metadata(path)
+        .map(|m| if m.file_type().is_file() { m.len() } else { 0 })
+        .unwrap_or(0)
+        > max_bytes
+    {
         let mut bak_os = path.as_os_str().to_os_string();
         bak_os.push(".1");
         let backup = std::path::PathBuf::from(bak_os);
@@ -892,5 +1027,83 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["found"], true);
         assert_eq!(parsed["pending"], 0);
+    }
+
+    #[test]
+    fn ipc_command_rejects_invalid_param_types_and_bounds() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+
+        for body in [
+            r#"{"v":1,"kind":"command","id":"m1","action":"mute","minutes":-5}"#,
+            r#"{"v":1,"kind":"command","id":"m2","action":"mute","minutes":"30"}"#,
+        ] {
+            let parsed: Value = serde_json::from_str(&handle_line(&state, body)).unwrap();
+            assert_eq!(parsed["ok"], false, "{body} => {parsed}");
+            assert!(!state.is_muted());
+        }
+        let toggled: Value = serde_json::from_str(&handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"m3","action":"mute","minutes":null}"#,
+        ))
+        .unwrap();
+        assert_eq!(toggled["ok"], true);
+        assert!(state.is_muted());
+        state.mute_for_minutes(0);
+
+        let bad_pause: Value = serde_json::from_str(&handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"p1","action":"pause","paused":"true"}"#,
+        ))
+        .unwrap();
+        assert_eq!(bad_pause["ok"], false);
+        assert!(!state.paused_active());
+
+        let bad_meeting: Value = serde_json::from_str(&handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"mt1","action":"meeting","minutes":-1}"#,
+        ))
+        .unwrap();
+        assert_eq!(bad_meeting["ok"], false);
+        assert!(!state.meeting_active());
+
+        for body in [
+            r#"{"v":1,"kind":"command","id":"o1","action":"open","view":123}"#,
+            r#"{"v":1,"kind":"command","id":"o2","action":"open","tab":true}"#,
+            r#"{"v":1,"kind":"command","id":"w1","action":"wake","target_id":123}"#,
+        ] {
+            let parsed: Value = serde_json::from_str(&handle_line(&state, body)).unwrap();
+            assert_eq!(parsed["ok"], false, "{body} => {parsed}");
+        }
+
+        state.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-pipe-strict",
+                "title_hint": "校验测试",
+            }),
+            EventOrigin::Live,
+        );
+        for body in [
+            r#"{"v":1,"kind":"command","id":"s1","action":"snooze","minutes":0}"#,
+            r#"{"v":1,"kind":"command","id":"s2","action":"snooze","minutes":1441}"#,
+            r#"{"v":1,"kind":"command","id":"s3","action":"snooze","minutes":-5}"#,
+            r#"{"v":1,"kind":"command","id":"s4","action":"snooze","target_id":123}"#,
+        ] {
+            let parsed: Value = serde_json::from_str(&handle_line(&state, body)).unwrap();
+            assert_eq!(parsed["ok"], false, "{body} => {parsed}");
+        }
+        assert_eq!(state.pending(), 1);
+
+        let ok_snooze: Value = serde_json::from_str(&handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"s5","action":"snooze","minutes":5}"#,
+        ))
+        .unwrap();
+        assert_eq!(ok_snooze["ok"], true);
+        assert_eq!(ok_snooze["snoozed"], 1);
+        assert_eq!(ok_snooze["pending"], 0);
     }
 }

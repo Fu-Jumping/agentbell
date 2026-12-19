@@ -2945,8 +2945,24 @@ fn wait_status_counts(resp: &Value) -> Option<(u64, u64)> {
     Some((pending, snoozed))
 }
 
+fn next_wait_sleep(
+    timeout_secs: u64,
+    elapsed: std::time::Duration,
+    interval_secs: u64,
+) -> Option<std::time::Duration> {
+    let poll = std::time::Duration::from_secs(interval_secs.clamp(1, 60));
+    if timeout_secs == 0 {
+        return Some(poll);
+    }
+    let limit = std::time::Duration::from_secs(timeout_secs);
+    let remaining = limit.checked_sub(elapsed)?;
+    if remaining.is_zero() {
+        return None;
+    }
+    Some(poll.min(remaining))
+}
+
 fn run_wait_cmd(timeout: u64, interval: u64) -> i32 {
-    let poll = std::time::Duration::from_secs(interval.clamp(1, 60));
     let started = std::time::Instant::now();
     let rt = runtime();
     loop {
@@ -2964,7 +2980,7 @@ fn run_wait_cmd(timeout: u64, interval: u64) -> i32 {
             );
             return 1;
         };
-        let elapsed = started.elapsed().as_secs();
+        let elapsed = started.elapsed();
         if pending == 0 {
             println!(
                 "{}",
@@ -2972,27 +2988,29 @@ fn run_wait_cmd(timeout: u64, interval: u64) -> i32 {
                     "ok": true,
                     "pending": 0,
                     "snoozed": snoozed,
-                    "waited_secs": elapsed,
+                    "waited_secs": elapsed.as_secs(),
                 }))
                 .unwrap_or_default()
             );
             return 0;
         }
-        if timeout > 0 && elapsed >= timeout {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "ok": false,
-                    "timeout": true,
-                    "pending": pending,
-                    "snoozed": snoozed,
-                    "waited_secs": elapsed,
-                }))
-                .unwrap_or_default()
-            );
-            return 124;
+        match next_wait_sleep(timeout, elapsed, interval) {
+            Some(sleep_for) => std::thread::sleep(sleep_for),
+            None => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": false,
+                        "timeout": true,
+                        "pending": pending,
+                        "snoozed": snoozed,
+                        "waited_secs": elapsed.as_secs(),
+                    }))
+                    .unwrap_or_default()
+                );
+                return 124;
+            }
         }
-        std::thread::sleep(poll);
     }
 }
 
@@ -4335,5 +4353,24 @@ mod extra_cmd_tests {
             .starts_with("adhoc-cli-"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_wait_sleep_caps_remaining_time_and_clamps_interval() {
+        use std::time::Duration;
+        assert_eq!(
+            next_wait_sleep(0, Duration::from_secs(100), 0),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            next_wait_sleep(0, Duration::from_secs(100), 999),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            next_wait_sleep(10, Duration::from_secs(8), 5),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(next_wait_sleep(10, Duration::from_secs(10), 5), None);
+        assert_eq!(next_wait_sleep(10, Duration::from_secs(12), 5), None);
     }
 }

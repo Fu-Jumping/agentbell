@@ -12,12 +12,18 @@ const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 #[cfg(windows)]
 const ERROR_PIPE_BUSY: i32 = 231;
 
+/// Windows 命名管道繁忙时的指数退避（8、16、32、64ms，封顶 64ms）。
+fn pipe_busy_backoff_ms(attempt: u32) -> u64 {
+    (8u64 << attempt.min(3)).min(64)
+}
+
 /// 连接到后台：
-/// - Windows：命名管道 \\.\pipe\agentbell.v1.<user>（限制模拟级别为 Identification，防被冒充提权；遇忙碌短暂重试）
+/// - Windows：命名管道 \\.\pipe\agentbell.v1.<user>（限制模拟级别为 Identification，防被冒充提权；遇忙碌短暂退避重试）
 /// - Unix：域套接字（见 paths::socket_path）
 #[cfg(windows)]
 async fn connect() -> Result<tokio::net::windows::named_pipe::NamedPipeClient, String> {
     let name = crate::paths::pipe_name();
+    let mut attempt = 0u32;
     loop {
         match tokio::net::windows::named_pipe::ClientOptions::new()
             .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
@@ -25,7 +31,8 @@ async fn connect() -> Result<tokio::net::windows::named_pipe::NamedPipeClient, S
         {
             Ok(client) => return Ok(client),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                tokio::time::sleep(Duration::from_millis(8)).await;
+                tokio::time::sleep(Duration::from_millis(pipe_busy_backoff_ms(attempt))).await;
+                attempt = attempt.saturating_add(1);
             }
             Err(e) => return Err(e.to_string()),
         }
@@ -137,5 +144,15 @@ mod tests {
         let huge = serde_json::json!({ "blob": "x".repeat(MAX_IPC_BYTES + 16) });
         let err = rt.block_on(roundtrip(&huge, 100)).unwrap_err();
         assert!(err.contains("exceeds"), "{err}");
+    }
+
+    #[test]
+    fn pipe_busy_backoff_caps_at_64ms() {
+        assert_eq!(pipe_busy_backoff_ms(0), 8);
+        assert_eq!(pipe_busy_backoff_ms(1), 16);
+        assert_eq!(pipe_busy_backoff_ms(2), 32);
+        assert_eq!(pipe_busy_backoff_ms(3), 64);
+        assert_eq!(pipe_busy_backoff_ms(10), 64);
+        assert_eq!(pipe_busy_backoff_ms(u32::MAX), 64);
     }
 }

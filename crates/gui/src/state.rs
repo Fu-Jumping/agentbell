@@ -576,7 +576,12 @@ impl AppState {
     /// 菜单里的「关闭会议模式」；到点由定时任务自动恢复。
     pub fn start_meeting_mode(&self, minutes: u64) {
         let mins = clamp_meeting_mins(minutes);
-        let until = Instant::now() + Duration::from_secs(mins * 60);
+        let Some(until) = mins
+            .checked_mul(60)
+            .and_then(|secs| Instant::now().checked_add(Duration::from_secs(secs)))
+        else {
+            return;
+        };
         *lock_or_recover(&self.meeting_until) = Some(until);
         self.refresh_indicators();
         // 主界面的运行状态块同步（会议模式开启/换时长）。
@@ -2773,6 +2778,22 @@ impl AppState {
         Some((snoozed_id, mins, wake_at_iso))
     }
 
+    fn rearm_important_timers(&self, reminder: &Reminder) {
+        if reminder.level < 2 {
+            return;
+        }
+        let (realert, mask_enabled) = {
+            let s = lock_or_recover(&self.settings);
+            (s.realert, s.mask_enabled)
+        };
+        if realert {
+            self.spawn_realert(reminder);
+        }
+        if mask_enabled {
+            self.spawn_mask_timer(reminder);
+        }
+    }
+
     /// 唤醒到点的暂缓提醒：放回待处理清单、重弹卡片并播报（不重复写入历史留底）。
     pub fn wake_snoozed(&self, token: u64) -> bool {
         let entry = {
@@ -2793,14 +2814,7 @@ impl AppState {
         if !hide_card {
             *lock_or_recover(&self.current) = Some(reminder.clone());
             crate::win::show_reminder_full(self, &reminder);
-            if reminder.level >= 2 {
-                if self.settings.lock_safe().realert {
-                    self.spawn_realert(&reminder);
-                }
-                if self.settings.lock_safe().mask_enabled {
-                    self.spawn_mask_timer(&reminder);
-                }
-            }
+            self.rearm_important_timers(&reminder);
         }
         true
     }
@@ -2822,6 +2836,7 @@ impl AppState {
         if entries.is_empty() {
             return Vec::new();
         }
+        let hide_card = self.in_dnd_window() && self.settings.lock_safe().dnd_hide_cards;
         let mut woken_ids = Vec::with_capacity(entries.len());
         let mut last_reminder: Option<Reminder> = None;
         for entry in entries {
@@ -2829,11 +2844,13 @@ impl AppState {
             crate::pipe::log(&format!("snooze wake_manual id={}", reminder.id));
             woken_ids.push(reminder.id.clone());
             self.push_pending(reminder.clone());
+            if !hide_card {
+                self.rearm_important_timers(&reminder);
+            }
             last_reminder = Some(reminder);
         }
         if source == UiSource::Card {
             if let Some(last) = last_reminder {
-                let hide_card = self.in_dnd_window() && self.settings.lock_safe().dnd_hide_cards;
                 *lock_or_recover(&self.last) = Some(last.clone());
                 *lock_or_recover(&self.card_autohide_epoch) += 1;
                 let speech = self.build_speech(&last);
@@ -7754,5 +7771,47 @@ mod tests {
         assert!(left.contains(&"s-txt".to_string()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_snoozed_by_id_respects_dnd_hide_cards_and_handles_trimmed_target() {
+        let (st, _audio_rx) = state();
+        let now_min = local_minute_now();
+        {
+            let mut s = lock_or_recover(&st.settings);
+            s.dnd_enabled = true;
+            s.dnd_start_min = now_min;
+            s.dnd_end_min = (now_min + 60) % (24 * 60);
+            s.dnd_hide_cards = true;
+        }
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-manual-dnd",
+                "title_hint": "手动唤醒免打扰",
+            }),
+            EventOrigin::Live,
+        );
+        let id = st.pending_items()[0].id.clone();
+        let _ = st
+            .snooze_reminder_for(Some(&id), 5, UiSource::Card)
+            .unwrap();
+        assert!(lock_or_recover(&st.current).is_none());
+
+        let padded = format!("  {id}  ");
+        let woken = st.wake_snoozed_by_id(Some(&padded), UiSource::Card);
+        assert_eq!(woken, vec![id.clone()]);
+        assert_eq!(st.pending(), 1);
+        assert!(lock_or_recover(&st.current).is_none());
+
+        lock_or_recover(&st.settings).dnd_hide_cards = false;
+        let _ = st
+            .snooze_reminder_for(Some(&id), 5, UiSource::Card)
+            .unwrap();
+        let woken2 = st.wake_snoozed_by_id(Some(&padded), UiSource::Card);
+        assert_eq!(woken2, vec![id]);
+        assert!(lock_or_recover(&st.current).is_some());
     }
 }

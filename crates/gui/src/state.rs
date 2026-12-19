@@ -2303,7 +2303,9 @@ impl AppState {
             AckScope::Current => {
                 let current_id = self.current.lock_safe().as_ref().map(|r| r.id.clone());
                 match current_id {
-                    Some(id) => self.dismiss(&id, reason),
+                    Some(id) => {
+                        self.dismiss(&id, reason);
+                    }
                     None => self.ack_all(reason),
                 }
             }
@@ -2366,15 +2368,16 @@ impl AppState {
     }
 
     /// 撤销单条提醒（自动收起 / 列表行内 ×）：只处理这一条，其他待处理保持不变。
-    pub fn dismiss(&self, id: &str, reason: &str) {
-        self.dismiss_for(id, reason, UiSource::Card);
+    /// 返回是否确实命中了待处理或当前展示中的条目。
+    pub fn dismiss(&self, id: &str, reason: &str) -> bool {
+        self.dismiss_for(id, reason, UiSource::Card)
     }
 
     /// 撤销单条提醒的按来源版本（三区工作台）：角落卡片侧走旧路——正在展示的
     /// 对应卡片收起、旧列表视图刷新为剩余项；主界面侧不碰角落卡片——正在展示
     /// 的卡片原样留着（右下角只负责弹单条新提醒），只刷新托盘角标与常驻指示，
     /// 并推一条主界面刷新让列表立即少一条。
-    pub fn dismiss_for(&self, id: &str, reason: &str, source: UiSource) {
+    pub fn dismiss_for(&self, id: &str, reason: &str, source: UiSource) -> bool {
         let mut pending = self.pending.lock_safe();
         let before = pending.len();
         pending.retain(|r| r.id != id);
@@ -2405,6 +2408,7 @@ impl AppState {
                 crate::win::show_pending_list(self);
             }
         }
+        removed || is_current
     }
 
     // ---------------- 回到对话自动清卡（1.3 第 3 条） ----------------
@@ -2460,6 +2464,7 @@ impl AppState {
             ));
             // 遮的正是在清的这条才收起遮罩，否则无感。
             self.mask_close_if_showing(id);
+            lock_or_recover(&self.mask_backed_out).remove(id);
         }
         // 正在展示的是这个会话的卡片（含普通通报卡）：只有角落侧的清卡才把它
         // 收起——人已回到对话，角落卡片让路；主界面侧的清卡不碰角落。
@@ -2684,17 +2689,27 @@ impl AppState {
             *seq = seq.wrapping_add(1);
             *seq
         };
+        const MAX_SNOOZED: usize = 50;
         let wake_at_iso = (chrono::Local::now() + chrono::Duration::minutes(mins as i64))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-        lock_or_recover(&self.snoozed).push(SnoozedEntry {
-            reminder: picked,
-            token,
-            wake_at_iso: wake_at_iso.clone(),
-        });
+        {
+            let mut snoozed = lock_or_recover(&self.snoozed);
+            snoozed.retain(|e| e.reminder.id != snoozed_id);
+            snoozed.push(SnoozedEntry {
+                reminder: picked,
+                token,
+                wake_at_iso: wake_at_iso.clone(),
+            });
+            let overflow = snoozed.len().saturating_sub(MAX_SNOOZED);
+            if overflow > 0 {
+                snoozed.drain(..overflow);
+            }
+        }
         crate::pipe::log(&format!(
             "snooze id={snoozed_id} mins={mins} token={token} wake_at={wake_at_iso}"
         ));
         self.mask_close_if_showing(&snoozed_id);
+        lock_or_recover(&self.mask_backed_out).remove(&snoozed_id);
         if source == UiSource::Card {
             let is_current = lock_or_recover(&self.current)
                 .as_ref()
@@ -2727,13 +2742,24 @@ impl AppState {
         };
         let reminder = entry.reminder;
         crate::pipe::log(&format!("snooze wake id={} token={token}", reminder.id));
+        let hide_card = self.in_dnd_window() && self.settings.lock_safe().dnd_hide_cards;
         self.push_pending(reminder.clone());
-        *lock_or_recover(&self.current) = Some(reminder.clone());
         *lock_or_recover(&self.last) = Some(reminder.clone());
         *lock_or_recover(&self.card_autohide_epoch) += 1;
         let speech = self.build_speech(&reminder);
         self.play_alert(&reminder.agent, reminder.level, speech);
-        crate::win::show_reminder_full(self, &reminder);
+        if !hide_card {
+            *lock_or_recover(&self.current) = Some(reminder.clone());
+            crate::win::show_reminder_full(self, &reminder);
+            if reminder.level >= 2 {
+                if self.settings.lock_safe().realert {
+                    self.spawn_realert(&reminder);
+                }
+                if self.settings.lock_safe().mask_enabled {
+                    self.spawn_mask_timer(&reminder);
+                }
+            }
+        }
         true
     }
 
@@ -2765,12 +2791,15 @@ impl AppState {
         }
         if source == UiSource::Card {
             if let Some(last) = last_reminder {
-                *lock_or_recover(&self.current) = Some(last.clone());
+                let hide_card = self.in_dnd_window() && self.settings.lock_safe().dnd_hide_cards;
                 *lock_or_recover(&self.last) = Some(last.clone());
                 *lock_or_recover(&self.card_autohide_epoch) += 1;
                 let speech = self.build_speech(&last);
                 self.play_alert(&last.agent, last.level, speech);
-                crate::win::show_reminder_full(self, &last);
+                if !hide_card {
+                    *lock_or_recover(&self.current) = Some(last.clone());
+                    crate::win::show_reminder_full(self, &last);
+                }
             }
         } else {
             self.refresh_indicators();
@@ -7380,5 +7409,103 @@ mod tests {
         let hist = st.history_file.lock().unwrap().clone();
         assert!(hist.starts_with(std::env::temp_dir()), "{hist:?}");
         assert_ne!(hist, crate::history::history_file());
+    }
+
+    #[test]
+    fn snooze_deduplicates_same_id_caps_queue_and_clears_mask_backed_out() {
+        let (st, _audio_rx) = state();
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-dedup-snz",
+                "title_hint": "重复延后",
+            }),
+            EventOrigin::Live,
+        );
+        let id = st.pending_items()[0].id.clone();
+        // 经由主界面延后时 current 仍留着该提醒；再次延后同 ID 应去重并让旧 token 失效。
+        let _ = st
+            .snooze_reminder_for(Some(&id), 5, UiSource::Main)
+            .unwrap();
+        let old_token = lock_or_recover(&st.snoozed)[0].token;
+        lock_or_recover(&st.mask_backed_out).insert(id.clone());
+        let _ = st
+            .snooze_reminder_for(Some(&id), 10, UiSource::Main)
+            .unwrap();
+        assert_eq!(st.snoozed_count(), 1);
+        assert!(!lock_or_recover(&st.mask_backed_out).contains(&id));
+        let new_token = lock_or_recover(&st.snoozed)[0].token;
+        assert_ne!(old_token, new_token);
+        assert!(!st.wake_snoozed(old_token));
+        assert!(st.wake_snoozed(new_token));
+        assert_eq!(st.snoozed_count(), 0);
+        assert_eq!(st.pending(), 1);
+
+        // 回到对话清卡时会同步清理 mask_backed_out。
+        lock_or_recover(&st.mask_backed_out).insert(id.clone());
+        st.settings.lock().unwrap().back_to_chat_clear = true;
+        st.clear_for_session_for("s-dedup-snz", UiSource::Card);
+        assert!(!lock_or_recover(&st.mask_backed_out).contains(&id));
+
+        // 延后队列上限为 50。
+        for i in 0..52 {
+            st.handle_event(
+                serde_json::json!({
+                    "kind": "event",
+                    "agent": "codex",
+                    "event": "needs_input",
+                    "session_id": format!("s-cap-{i}"),
+                    "title_hint": format!("条目-{i}"),
+                }),
+                EventOrigin::Live,
+            );
+            let rid = st.pending_items()[0].id.clone();
+            let _ = st
+                .snooze_reminder_for(Some(&rid), 5, UiSource::Card)
+                .unwrap();
+        }
+        assert_eq!(st.snoozed_count(), 50);
+    }
+
+    #[test]
+    fn wake_snoozed_respects_dnd_hide_cards() {
+        let (st, _audio_rx) = state();
+        let now_min = local_minute_now();
+        {
+            let mut s = st.settings.lock().unwrap();
+            s.dnd_enabled = true;
+            s.dnd_start_min = now_min;
+            s.dnd_end_min = (now_min + 60) % (24 * 60);
+            s.dnd_hide_cards = true;
+        }
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-dnd-wake",
+                "title_hint": "免打扰唤醒",
+            }),
+            EventOrigin::Live,
+        );
+        let id = st.pending_items()[0].id.clone();
+        let _ = st
+            .snooze_reminder_for(Some(&id), 5, UiSource::Card)
+            .unwrap();
+        assert!(lock_or_recover(&st.current).is_none());
+        let token = lock_or_recover(&st.snoozed)[0].token;
+        assert!(st.wake_snoozed(token));
+        assert_eq!(st.pending(), 1);
+        assert!(lock_or_recover(&st.current).is_none());
+
+        st.settings.lock().unwrap().dnd_hide_cards = false;
+        let _ = st
+            .snooze_reminder_for(Some(&id), 5, UiSource::Card)
+            .unwrap();
+        let token2 = lock_or_recover(&st.snoozed)[0].token;
+        assert!(st.wake_snoozed(token2));
+        assert!(lock_or_recover(&st.current).is_some());
     }
 }

@@ -321,6 +321,7 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                     let target = payload
                         .get("target_id")
                         .and_then(|v| v.as_str())
+                        .map(str::trim)
                         .unwrap_or("");
                     if target.is_empty() {
                         (
@@ -329,8 +330,18 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                             false,
                         )
                     } else {
-                        state.dismiss(target, "pipe:ack_one");
-                        (json!({"v": 1, "id": id, "ok": true}).to_string(), false)
+                        let found = state.dismiss(target, "pipe:ack_one");
+                        (
+                            json!({
+                                "v": 1,
+                                "id": id,
+                                "ok": true,
+                                "found": found,
+                                "pending": state.pending(),
+                            })
+                            .to_string(),
+                            false,
+                        )
                     }
                 }
                 "list" => {
@@ -832,5 +843,54 @@ mod tests {
             .contains("after-rotate"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ack_one_trims_target_and_reports_found_and_pending() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+
+        let blank = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"a0","action":"ack_one","target_id":"   "}"#,
+        );
+        let parsed: Value = serde_json::from_str(&blank).unwrap();
+        assert_eq!(parsed["ok"], false);
+
+        let missing = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"a1","action":"ack_one","target_id":"no-such-id"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&missing).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["found"], false);
+        assert_eq!(parsed["pending"], 0);
+
+        state.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-pipe-ack",
+                "title_hint": "待确认项",
+            }),
+            EventOrigin::Live,
+        );
+        let rid = state.pending_items()[0].id.clone();
+        let acked = handle_line(
+            &state,
+            &json!({
+                "v": 1,
+                "kind": "command",
+                "id": "a2",
+                "action": "ack_one",
+                "target_id": format!(" {rid} "),
+            })
+            .to_string(),
+        );
+        let parsed: Value = serde_json::from_str(&acked).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["found"], true);
+        assert_eq!(parsed["pending"], 0);
     }
 }

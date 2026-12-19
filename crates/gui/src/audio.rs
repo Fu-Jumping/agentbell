@@ -57,6 +57,51 @@ pub fn list_supported_voices() -> Vec<VoiceInfo> {
     imp::list_supported_voices()
 }
 
+/// 朗读文本清洗：去掉控制字符与 NUL，限制长度，防止畸形文本拖住音频线程。
+fn sanitize_speech_text(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .collect();
+    agentbell_core::util::truncate(cleaned.trim(), 500)
+}
+
+#[allow(dead_code)]
+fn unix_afplay_volume_arg(volume: Option<u8>) -> Option<String> {
+    let v = volume?;
+    if v >= 100 {
+        return None;
+    }
+    Some(format!("{:.2}", v.clamp(1, 99) as f32 / 100.0))
+}
+
+#[allow(dead_code)]
+fn unix_macos_say_rate(rate: i32) -> u32 {
+    (170 + rate.clamp(-10, 10) * 8) as u32
+}
+
+#[allow(dead_code)]
+fn unix_espeak_rate_and_amp(rate: i32, volume: u8) -> (u32, u32) {
+    let speed = (160 + rate.clamp(-10, 10) * 8) as u32;
+    let amp = (volume.clamp(1, 100) as u32) * 2;
+    (speed, amp)
+}
+
+#[allow(dead_code)]
+fn unix_spd_say_rate(rate: i32) -> i32 {
+    rate.clamp(-10, 10) * 10
+}
+
+#[allow(dead_code)]
+fn unix_espeak_voice_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "en",
+        Lang::Ja => "ja",
+        Lang::Es => "es",
+        _ => "zh",
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{AudioJob, VoiceInfo};
@@ -118,15 +163,7 @@ mod imp {
         }
     }
 
-    /// 朗读文本清洗：去掉控制字符与 NUL，限制长度，防止畸形文本拖住音频线程。
-    fn sanitize_speech_text(text: &str) -> String {
-        let cleaned: String = text
-            .chars()
-            .filter(|c| !c.is_control() || *c == ' ')
-            .collect();
-        agentbell_core::util::truncate(cleaned.trim(), 500)
-    }
-
+    /// 朗读任务入口：Windows 与非 Windows 共用同一套控制字符清洗与长度截断。
     pub fn run(rx: Receiver<AudioJob>) {
         let _com = ComGuard::init_sta();
 
@@ -188,7 +225,7 @@ mod imp {
                     interrupt,
                     lang,
                 }) => {
-                    let safe_text = sanitize_speech_text(&text);
+                    let safe_text = super::sanitize_speech_text(&text);
                     if safe_text.is_empty() || volume == 0 {
                         continue;
                     }
@@ -707,7 +744,8 @@ mod imp {
                 raw[offset + 7],
             ]) as usize;
             let body = offset + 8;
-            if body + size > raw.len() {
+            let end = body.checked_add(size)?;
+            if end > raw.len() {
                 return None; // 声明的长度越界：文件不完整，交给原有播放路径兜底
             }
             match id {
@@ -727,7 +765,7 @@ mod imp {
                 _ => {}
             }
             // 块按 2 字节对齐：奇数长度的块后面有一个填充字节。
-            offset = body + size + (size & 1);
+            offset = end.checked_add(size & 1)?;
         }
         let (codec, bits) = fmt?;
         let (start, len) = data?;
@@ -887,8 +925,16 @@ mod imp {
     pub fn run(rx: Receiver<AudioJob>) {
         while let Ok(job) = rx.recv() {
             match job {
-                AudioJob::Sound { level, file, .. } => {
-                    if !file.as_deref().map(play_file).unwrap_or(false) {
+                AudioJob::Sound {
+                    level,
+                    file,
+                    volume,
+                } => {
+                    if !file
+                        .as_deref()
+                        .map(|p| play_file(p, volume))
+                        .unwrap_or(false)
+                    {
                         beep(level);
                     }
                 }
@@ -897,7 +943,13 @@ mod imp {
                     std::thread::sleep(Duration::from_millis(150));
                     beep(level);
                 }
-                AudioJob::Speak { text, lang, .. } => speak(&text, lang),
+                AudioJob::Speak {
+                    text,
+                    volume,
+                    rate,
+                    lang,
+                    ..
+                } => speak(&text, volume, rate, lang),
             }
         }
     }
@@ -940,17 +992,22 @@ mod imp {
         }
     }
 
-    fn play_file(path: &Path) -> bool {
+    fn play_file(path: &Path, volume: Option<u8>) -> bool {
         if !path.is_file() {
             return false;
         }
         let file = path.to_string_lossy().to_string();
         #[cfg(target_os = "macos")]
         {
-            spawn_quiet("afplay", &["--", &file])
+            if let Some(vol) = super::unix_afplay_volume_arg(volume) {
+                spawn_quiet("afplay", &["-v", &vol, "--", &file])
+            } else {
+                spawn_quiet("afplay", &["--", &file])
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = volume;
             if which_exists("paplay") {
                 return spawn_quiet("paplay", &["--", &file]);
             }
@@ -967,39 +1024,45 @@ mod imp {
         }
     }
 
-    /// 按任务携带的语种调朗读命令（第 4 波）：用 `--` 隔离参数，防止不可信文本被当作命令行选项。
-    fn speak(text: &str, lang: Lang) {
-        let cleaned: String = text
-            .chars()
-            .filter(|c| !c.is_control() || *c == ' ')
-            .collect();
-        let safe_text = agentbell_core::util::truncate(cleaned.trim(), 500);
+    /// 按任务携带的语种、音量与语速调朗读命令：用 `--` 隔离参数，防止不可信文本被当作命令行选项。
+    fn speak(text: &str, volume: u8, rate: i32, lang: Lang) {
+        if volume == 0 {
+            return;
+        }
+        let safe_text = super::sanitize_speech_text(text);
         if safe_text.is_empty() {
             return;
         }
         #[cfg(target_os = "macos")]
         {
             let _ = lang;
-            spawn_quiet("say", &["-r", "160", "--", &safe_text]);
+            let rate_arg = super::unix_macos_say_rate(rate).to_string();
+            spawn_quiet("say", &["-r", &rate_arg, "--", &safe_text]);
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let voice_code = match lang {
-                Lang::En => "en",
-                Lang::Ja => "ja",
-                Lang::Es => "es",
-                _ => "zh",
-            };
+            let voice_code = super::unix_espeak_voice_code(lang);
+            let (speed, amp) = super::unix_espeak_rate_and_amp(rate, volume);
+            let speed_arg = speed.to_string();
+            let amp_arg = amp.to_string();
             // 依次尝试常见朗读器；具体语音取决于系统是否安装。
             if which_exists("espeak-ng") {
                 spawn_quiet(
                     "espeak-ng",
-                    &["-v", voice_code, "-s", "150", "--", &safe_text],
+                    &[
+                        "-v", voice_code, "-s", &speed_arg, "-a", &amp_arg, "--", &safe_text,
+                    ],
                 );
             } else if which_exists("spd-say") {
-                spawn_quiet("spd-say", &["-w", "-r", "-20", "--", &safe_text]);
+                let spd_rate = super::unix_spd_say_rate(rate).to_string();
+                spawn_quiet("spd-say", &["-w", "-r", &spd_rate, "--", &safe_text]);
             } else if which_exists("espeak") {
-                spawn_quiet("espeak", &["-v", voice_code, "-s", "150", "--", &safe_text]);
+                spawn_quiet(
+                    "espeak",
+                    &[
+                        "-v", voice_code, "-s", &speed_arg, "-a", &amp_arg, "--", &safe_text,
+                    ],
+                );
             }
         }
     }
@@ -1312,5 +1375,38 @@ mod tests {
                 "MP3 应经 MCI 带音量播放"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cross_platform_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_and_unix_audio_param_mappings_work() {
+        assert_eq!(sanitize_speech_text("  hi\x00\nworld\t!  "), "hiworld!");
+        assert_eq!(sanitize_speech_text(&"a".repeat(600)).chars().count(), 500);
+
+        assert_eq!(unix_afplay_volume_arg(None), None);
+        assert_eq!(unix_afplay_volume_arg(Some(100)), None);
+        assert_eq!(unix_afplay_volume_arg(Some(50)).as_deref(), Some("0.50"));
+        assert_eq!(unix_afplay_volume_arg(Some(0)).as_deref(), Some("0.01"));
+
+        assert_eq!(unix_macos_say_rate(0), 170);
+        assert_eq!(unix_macos_say_rate(-20), 90);
+        assert_eq!(unix_macos_say_rate(20), 250);
+
+        assert_eq!(unix_espeak_rate_and_amp(0, 80), (160, 160));
+        assert_eq!(unix_espeak_rate_and_amp(-20, 0), (80, 2));
+        assert_eq!(unix_espeak_rate_and_amp(20, 150), (240, 200));
+
+        assert_eq!(unix_spd_say_rate(-2), -20);
+        assert_eq!(unix_spd_say_rate(99), 100);
+
+        assert_eq!(unix_espeak_voice_code(Lang::En), "en");
+        assert_eq!(unix_espeak_voice_code(Lang::Ja), "ja");
+        assert_eq!(unix_espeak_voice_code(Lang::Es), "es");
+        assert_eq!(unix_espeak_voice_code(Lang::ZhCn), "zh");
+        assert_eq!(unix_espeak_voice_code(Lang::ZhTw), "zh");
     }
 }

@@ -2,6 +2,7 @@ use crate::i18n_cli::{tr, trf, CliKey};
 use agentbell_core::paths;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 pub fn config_path() -> Result<PathBuf, String> {
@@ -55,19 +56,44 @@ fn require(checks: &mut Vec<Value>, name: &str, valid: bool, detail: &str) -> Re
     }
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
-    let raw = std::fs::read(path).map_err(|error| {
+const MAX_CODEX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|error| {
         trf(
             CliKey::ErrCannotRead,
             &[&path.display().to_string(), &error.to_string()],
         )
     })?;
+    let mut buf = Vec::new();
+    file.take(MAX_CODEX_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|error| {
+            trf(
+                CliKey::ErrCannotRead,
+                &[&path.display().to_string(), &error.to_string()],
+            )
+        })?;
+    if buf.len() as u64 > MAX_CODEX_FILE_BYTES {
+        return Err(trf(
+            CliKey::ErrCannotRead,
+            &[
+                &path.display().to_string(),
+                &format!("file exceeds {MAX_CODEX_FILE_BYTES} bytes"),
+            ],
+        ));
+    }
+    Ok(buf)
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let raw = read_bounded_bytes(path)?;
     serde_json::from_slice(&raw)
         .map_err(|_| trf(CliKey::ErrJsonUnparseable, &[&path.display().to_string()]))
 }
 
 fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
-    let raw = std::fs::read_to_string(config).map_err(|error| {
+    let raw = String::from_utf8(read_bounded_bytes(config)?).map_err(|error| {
         trf(
             CliKey::ErrCannotRead,
             &[&config.display().to_string(), &error.to_string()],
@@ -477,5 +503,13 @@ mod tests {
             home.join(".codex/config.toml")
         );
         assert!(config_path_from(None, None).is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_config_toml() {
+        let fixture = Fixture::new();
+        let big = format!("# {}\n", "x".repeat(4 * 1024 * 1024 + 64));
+        std::fs::write(&fixture.config, big).unwrap();
+        fixture.assert_warning();
     }
 }

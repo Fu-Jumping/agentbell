@@ -316,20 +316,20 @@ fn main() {
             session_id,
             cwd,
         } => {
-            if !matches!(
-                event.as_str(),
-                "completed" | "needs_input" | "error" | "notify" | "usage"
+            let ev = match build_cli_notify_event(
+                &agent,
+                &event,
+                title.as_deref(),
+                message.as_deref(),
+                session_id.as_deref(),
+                cwd.as_deref(),
             ) {
-                eprintln!("{}", trf(CliKey::ErrInvalidEvent, &[&event]));
-                std::process::exit(1);
-            }
-            let mut ev = Event::new(&agent, &event, "cli");
-            ev.session_id =
-                session_id.or_else(|| Some(format!("adhoc-cli-{}", uuid::Uuid::new_v4().simple())));
-            ev.title_hint = title.or_else(|| cwd.as_deref().map(util::project_name));
-            ev.cwd = cwd;
-            ev.message = message.map(|m| util::truncate(&util::clean_text(&m), 200));
-            ev.pid = Some(std::process::id());
+                Ok(ev) => ev,
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    std::process::exit(1);
+                }
+            };
             let result = deliver(ev);
             println!(
                 "{}",
@@ -758,6 +758,54 @@ fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
         let _ = deliver(ev);
     }
     // hook 模式下 stdout 必须保持为空，避免被智能体当作结构化输出解析。
+}
+
+fn build_cli_notify_event(
+    agent: &str,
+    event: &str,
+    title: Option<&str>,
+    message: Option<&str>,
+    session_id: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<Event, String> {
+    const MAX_ID_LEN: usize = 128;
+    if !matches!(
+        event,
+        "completed" | "needs_input" | "error" | "notify" | "usage"
+    ) {
+        return Err(trf(CliKey::ErrInvalidEvent, &[event]));
+    }
+    let clean_agent = {
+        let trimmed = agent.trim();
+        if trimmed.is_empty() {
+            "generic".to_string()
+        } else {
+            util::truncate(trimmed, MAX_ID_LEN)
+        }
+    };
+    let clean_cwd = cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let clean_title = title
+        .map(|t| util::title_hint(t, 40))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| clean_cwd.as_deref().map(util::project_name));
+    let clean_session = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| util::truncate(s, MAX_ID_LEN))
+        .or_else(|| Some(format!("adhoc-cli-{}", uuid::Uuid::new_v4().simple())));
+    let clean_msg = message
+        .map(|m| util::truncate(&util::clean_text(m), 200))
+        .filter(|s| !s.is_empty());
+    let mut ev = Event::new(&clean_agent, event, "cli");
+    ev.session_id = clean_session;
+    ev.title_hint = clean_title;
+    ev.cwd = clean_cwd;
+    ev.message = clean_msg;
+    ev.pid = Some(std::process::id());
+    Ok(ev)
 }
 
 fn deliver(event: Event) -> Value {
@@ -4234,6 +4282,45 @@ mod extra_cmd_tests {
         )
         .unwrap();
         assert!(load_settings_json_value(&big_cfg).is_err());
+
+        assert!(build_cli_notify_event("codex", "invalid", None, None, None, None).is_err());
+        let clean_ev = build_cli_notify_event(
+            "   ",
+            "completed",
+            Some("# **Build**\n  done  "),
+            Some("  line1\r\nline2  "),
+            Some(&"s".repeat(200)),
+            Some(r" E:\work\demo "),
+        )
+        .unwrap();
+        assert_eq!(clean_ev.agent, "generic");
+        assert_eq!(clean_ev.title_hint.as_deref(), Some("Build done"));
+        assert_eq!(clean_ev.message.as_deref(), Some("line1 line2"));
+        assert_eq!(clean_ev.cwd.as_deref(), Some(r"E:\work\demo"));
+        assert_eq!(clean_ev.session_id.as_deref().unwrap().chars().count(), 128);
+        let long_title_ev =
+            build_cli_notify_event("codex", "notify", Some(&"t".repeat(80)), None, None, None)
+                .unwrap();
+        assert_eq!(
+            long_title_ev.title_hint.as_deref().unwrap().chars().count(),
+            40
+        );
+        let fallback_ev = build_cli_notify_event(
+            "codex",
+            "notify",
+            Some("   "),
+            Some("   "),
+            Some("   "),
+            Some(r"E:\work\proj-x"),
+        )
+        .unwrap();
+        assert_eq!(fallback_ev.title_hint.as_deref(), Some("proj-x"));
+        assert!(fallback_ev.message.is_none());
+        assert!(fallback_ev
+            .session_id
+            .as_deref()
+            .unwrap()
+            .starts_with("adhoc-cli-"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -555,7 +555,33 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| {
+    use std::io::Read;
+    const MAX_INTEGRATION_JSON_BYTES: u64 = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).map_err(|e| {
+        trf(
+            CliKey::ErrReadFailed,
+            &[&path.display().to_string(), &e.to_string()],
+        )
+    })?;
+    let mut buf = Vec::new();
+    file.take(MAX_INTEGRATION_JSON_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| {
+            trf(
+                CliKey::ErrReadFailed,
+                &[&path.display().to_string(), &e.to_string()],
+            )
+        })?;
+    if buf.len() as u64 > MAX_INTEGRATION_JSON_BYTES {
+        return Err(trf(
+            CliKey::ErrReadFailed,
+            &[
+                &path.display().to_string(),
+                &format!("file exceeds {MAX_INTEGRATION_JSON_BYTES} bytes"),
+            ],
+        ));
+    }
+    let raw = String::from_utf8(buf).map_err(|e| {
         trf(
             CliKey::ErrReadFailed,
             &[&path.display().to_string(), &e.to_string()],
@@ -2761,5 +2787,16 @@ mod safety_net_tests {
         assert!(!detect_codex_notify("notify = []\n"));
         assert!(!detect_codex_notify("model = \"gpt\"\n"));
         assert!(!detect_codex_notify("这不是合法 TOML"));
+    }
+
+    #[test]
+    fn read_json_rejects_oversized_file() {
+        let dir = std::env::temp_dir().join(format!("agentbell-int-big-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.json");
+        let big = format!(r#"{{"pad":"{}"}}"#, "x".repeat(4 * 1024 * 1024 + 64));
+        std::fs::write(&path, big).unwrap();
+        assert!(read_json(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

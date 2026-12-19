@@ -147,9 +147,16 @@ pub fn inspect_history_integrity(path: &Path) -> HistoryIntegrity {
     let Ok(file) = std::fs::File::open(path) else {
         return HistoryIntegrity::default();
     };
+    if !matches!(file.metadata(), Ok(m) if m.is_file()) {
+        return HistoryIntegrity {
+            exists: true,
+            valid_records: 0,
+            invalid_lines: 1,
+        };
+    }
     let mut buf = Vec::new();
     if file
-        .take(MAX_HISTORY_READ_BYTES)
+        .take(MAX_HISTORY_READ_BYTES.saturating_add(1))
         .read_to_end(&mut buf)
         .is_err()
     {
@@ -158,6 +165,15 @@ pub fn inspect_history_integrity(path: &Path) -> HistoryIntegrity {
             valid_records: 0,
             invalid_lines: 1,
         };
+    }
+    let truncated = (buf.len() as u64) > MAX_HISTORY_READ_BYTES;
+    if truncated {
+        buf.truncate(MAX_HISTORY_READ_BYTES as usize);
+        if let Some(pos) = buf.iter().rposition(|&b| b == b'\n') {
+            buf.truncate(pos + 1);
+        } else {
+            buf.clear();
+        }
     }
     let raw = String::from_utf8_lossy(&buf);
     let mut valid_records = 0usize;
@@ -168,6 +184,9 @@ pub fn inspect_history_integrity(path: &Path) -> HistoryIntegrity {
         } else {
             invalid_lines += 1;
         }
+    }
+    if truncated {
+        invalid_lines += 1;
     }
     HistoryIntegrity {
         exists: true,
@@ -194,6 +213,16 @@ pub fn repair_history_file(
     now: DateTime<Local>,
     apply: bool,
 ) -> std::io::Result<HistoryRepairPlan> {
+    repair_history_file_with_limit(path, keep_days, now, apply, MAX_HISTORY_READ_BYTES)
+}
+
+fn repair_history_file_with_limit(
+    path: &Path,
+    keep_days: Option<u32>,
+    now: DateTime<Local>,
+    apply: bool,
+    max_bytes: u64,
+) -> std::io::Result<HistoryRepairPlan> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -202,14 +231,27 @@ pub fn repair_history_file(
         Err(err) => return Err(err),
     };
     let meta = file.metadata()?;
-    if meta.len() > MAX_HISTORY_READ_BYTES {
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "history path is not a regular file",
+        ));
+    }
+    if meta.len() > max_bytes {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "history file exceeds maximum repair size",
         ));
     }
     let mut buf = Vec::new();
-    file.take(MAX_HISTORY_READ_BYTES).read_to_end(&mut buf)?;
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "history file exceeds maximum repair size",
+        ));
+    }
     let raw = String::from_utf8_lossy(&buf);
     let cutoff = keep_days
         .filter(|d| *d > 0)
@@ -367,6 +409,7 @@ pub fn filter_records(
         .project
         .map(normalize_project_key)
         .filter(|s| !s.is_empty());
+    let project_key_lower = project_key.as_deref().map(str::to_lowercase);
     let level = filter.level.filter(|l| *l > 0);
     let needle = filter
         .keyword
@@ -389,10 +432,10 @@ pub fn filter_records(
                 return false;
             }
         }
-        if let Some(key) = &project_key {
+        if let Some((key, key_lower)) = project_key.as_deref().zip(project_key_lower.as_deref()) {
             let rec_key = normalize_project_key(&r.cwd);
-            let name_match = !r.project.is_empty() && r.project.to_lowercase().contains(key);
-            if rec_key != *key && !name_match {
+            let name_match = !r.project.is_empty() && r.project.to_lowercase().contains(key_lower);
+            if rec_key != key && !name_match {
                 return false;
             }
         }
@@ -1293,5 +1336,62 @@ mod tests {
         assert!(clipped.ends_with("01"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_history_file_rejects_oversized_without_modifying_file() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-repair-limit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reminders.jsonl");
+        let raw = "x".repeat(128);
+        std::fs::write(&path, &raw).unwrap();
+        let now = Local::now();
+
+        let err = repair_history_file_with_limit(&path, None, now, true, 64).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        assert!(!dir.join("reminders.jsonl.bak").exists());
+
+        let exact = repair_history_file_with_limit(&path, None, now, false, 128).unwrap();
+        assert!(exact.exists);
+        assert_eq!(exact.corrupt_removed, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_records_matches_mixed_case_project_name() {
+        let now = Local::now();
+        let records = vec![
+            sample(
+                "p1",
+                "codex",
+                "completed",
+                1,
+                "/work/agentbell",
+                "agentbell",
+                &now.to_rfc3339(),
+            ),
+            sample(
+                "p2",
+                "codex",
+                "completed",
+                1,
+                "/work/other",
+                "other",
+                &now.to_rfc3339(),
+            ),
+        ];
+        let matched = filter_records(
+            records,
+            &HistoryFilter {
+                project: Some("AgEnT"),
+                ..Default::default()
+            },
+            now,
+        );
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "p1");
     }
 }

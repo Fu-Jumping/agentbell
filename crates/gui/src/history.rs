@@ -62,22 +62,26 @@ pub fn clear_file(path: &Path) -> usize {
 
 fn clear_file_with_limit(path: &Path, max_read_bytes: u64) -> usize {
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(path, max_read_bytes) else {
-        // 文件超过读取上限时仍然允许原子清空，避免用户被超大留底卡住无法清理。
-        let oversized = std::fs::symlink_metadata(path)
-            .map(|m| m.file_type().is_file() && m.len() > 0)
-            .unwrap_or(false);
-        if oversized {
-            match agentbell_core::util::atomic_write(path, b"") {
-                Ok(()) => {
-                    crate::pipe::log("history cleared oversized file");
-                    return 1;
-                }
-                Err(err) => {
-                    crate::pipe::log(&format!("history clear failed: {err}"));
-                }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.file_type().is_file() || meta.len() == 0 {
+        return 0;
+    }
+    if meta.len() > max_read_bytes {
+        // 超大留底直接原子清空，避免先整份读入内存。
+        return match agentbell_core::util::atomic_write(path, b"") {
+            Ok(()) => {
+                crate::pipe::log("history cleared oversized file");
+                1
             }
-        }
+            Err(err) => {
+                crate::pipe::log(&format!("history clear failed: {err}"));
+                0
+            }
+        };
+    }
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(path, max_read_bytes) else {
         return 0;
     };
     let count = raw.lines().filter(|line| !line.trim().is_empty()).count();

@@ -5933,6 +5933,14 @@
     const chip = e.target.closest("button[data-act-agent]");
     if (!chip) return;
     const agentId = chip.dataset.actAgent || "";
+    clearTimeout(histKeywordTimer);
+    histKeywordTimer = null;
+    const projectSel = document.getElementById("histProjectSel");
+    const levelSel = document.getElementById("histLevelSel");
+    const keywordEl = document.getElementById("histKeyword");
+    if (projectSel) projectSel.value = "";
+    if (levelSel) levelSel.value = "0";
+    if (keywordEl) keywordEl.value = "";
     const agentSel = document.getElementById("histAgentSel");
     if (agentSel && agentId) {
       if (!Array.from(agentSel.options).some((opt) => opt.value === agentId)) {
@@ -5944,7 +5952,6 @@
       agentSel.value = agentId;
     }
     showView("list", "history", { reason: "refresh" });
-    refreshHistoryList(true);
   });
 
   document.getElementById("ovActivityHistoryBtn").addEventListener("click", () => {
@@ -6380,13 +6387,22 @@
     const agentSel = document.getElementById("histAgentSel");
     const projectSel = document.getElementById("histProjectSel");
     const keepAgent = agentSel.value;
+    const keepAgentLabel = agentSel.selectedOptions[0] ? agentSel.selectedOptions[0].textContent : keepAgent;
     const keepProject = projectSel.value;
     agentSel.innerHTML = '<option value="">' + esc(tr("filter_all_agents")) + '</option>' +
       agents.map((a) => '<option value="' + esc(a.id || "") + '">' + esc(a.name || a.id || "") + "</option>").join("");
     projectSel.innerHTML = '<option value="">' + esc(tr("filter_all_projects")) + '</option>' +
       projects.map((p) => '<option value="' + esc(p.cwd || "") + '">' + esc(p.name || p.cwd || "") + "</option>").join("");
     // 保住用户已选中的筛选（数据刷新前后口径一致时不打断筛选）。
-    if (agents.some((a) => (a.id || "") === keepAgent)) agentSel.value = keepAgent;
+    if (keepAgent) {
+      if (!agents.some((a) => (a.id || "") === keepAgent)) {
+        const opt = document.createElement("option");
+        opt.value = keepAgent;
+        opt.textContent = keepAgentLabel || keepAgent;
+        agentSel.appendChild(opt);
+      }
+      agentSel.value = keepAgent;
+    }
     if (projects.some((p) => (p.cwd || "") === keepProject)) projectSel.value = keepProject;
     histFiltersFilled = true;
     paintListPrivacyBtn();

@@ -1939,7 +1939,7 @@ pub fn open_session_inner(
     let pending = state.pending.lock_safe().clone();
     // 列表里点开的行必须按 id 定位：宿主侧的 current 只在实时事件时更新。
     // 指定了 id 却找不到就不动作，宁可没反应也不能跳错会话。
-    let wanted = id.as_deref().filter(|s| !s.is_empty());
+    let wanted = id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let reminder = match wanted {
         Some(wanted) => current
             .filter(|r| r.id == wanted)
@@ -1964,7 +1964,7 @@ fn open_workspace_inner(state: &AppState, id: Option<String>) {
     let pending = state.pending.lock_safe().clone();
     // 与 open_session_inner 同一套按 id 定位：列表里点开的行宿主侧 current
     // 并不跟着变，指定了 id 却找不到就不动作。
-    let wanted = id.as_deref().filter(|s| !s.is_empty());
+    let wanted = id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let reminder = match wanted {
         Some(wanted) => current
             .filter(|r| r.id == wanted)
@@ -2015,12 +2015,12 @@ fn workspace_open_plan(agent: &str, cwd: &str) -> WorkspaceOpen {
         return WorkspaceOpen::SessionFallback;
     };
     match target.tier() {
-        // 应用档（如 DSH）：有项目目录就直接开文件夹，没有目录退回打开对话。
+        // 应用档（如 DSH）：有安全的本地项目目录就直接开文件夹，否则退回打开对话。
         "app" => {
-            if cwd.trim().is_empty() {
-                WorkspaceOpen::SessionFallback
+            if agentbell_core::handoff::is_safe_local_dir_path(cwd) {
+                WorkspaceOpen::Directory(cwd.trim().to_string())
             } else {
-                WorkspaceOpen::Directory(cwd.to_string())
+                WorkspaceOpen::SessionFallback
             }
         }
         // 工作区/目录档：走既有落点链。
@@ -3157,6 +3157,27 @@ mod tests {
         assert_eq!(
             workspace_open_plan("claudecode", "E:\\repo"),
             WorkspaceOpen::HandoffChain
+        );
+    }
+
+    #[test]
+    fn workspace_open_plan_rejects_unsafe_dsh_cwd() {
+        for bad in [
+            "relative\\dir",
+            r"\\server\share",
+            "https://example.com",
+            "-flag",
+            "E:\\proj\nnext",
+        ] {
+            assert_eq!(
+                workspace_open_plan("dsh", bad),
+                WorkspaceOpen::SessionFallback,
+                "unsafe cwd should fall back: {bad:?}"
+            );
+        }
+        assert_eq!(
+            workspace_open_plan("dsh", "  E:\\proj  "),
+            WorkspaceOpen::Directory("E:\\proj".into())
         );
     }
 

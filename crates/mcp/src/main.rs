@@ -1,64 +1,223 @@
-//! AgentBell MCP 服务：stdio JSON-RPC，把 notify/status/ack/list_pending/mute 暴露给任意 MCP 客户端。
+//! AgentBell MCP 服务：stdio JSON-RPC 2.0，把 notify/status/ack/list_pending/mute 暴露给任意 MCP 客户端。
 //! 约束：stdout 只允许输出协议消息，日志一律写 stderr。
 //! 给人看的文字（工具与参数描述、报错）走核心库五语词典；
-//! 启动时用 lang_pref 判一次语言（与命令行、桌面程序同一份「界面语言」设置），进程内不再变。
+//! 每次处理请求时按 settings.json 修改时间动态判定语言（与桌面端、命令行同一份设置）。
 
 use agentbell_core::event::{level_for, Event};
+use agentbell_core::handoff;
 use agentbell_core::i18n::{t, t1, Key, Lang};
 use agentbell_core::ipc;
 use agentbell_core::util;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05"];
+const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
+const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MUTE_MINUTES: u64 = 7 * 24 * 60;
+const MAX_ID_FIELD_LEN: usize = 128;
+
+enum ReadLineStatus {
+    Line(String),
+    TooLong,
+    Eof,
+}
+
+/// 有上限地读取一行输入，避免畸形超长行打满内存。
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    max_bytes: usize,
+) -> std::io::Result<ReadLineStatus> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if too_long {
+                return Ok(ReadLineStatus::TooLong);
+            }
+            if buf.is_empty() {
+                return Ok(ReadLineStatus::Eof);
+            }
+            return Ok(ReadLineStatus::Line(
+                String::from_utf8_lossy(&buf).into_owned(),
+            ));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if !too_long {
+                if buf.len() + pos > max_bytes {
+                    too_long = true;
+                } else {
+                    buf.extend_from_slice(&available[..pos]);
+                }
+            }
+            reader.consume(pos + 1);
+            return if too_long {
+                Ok(ReadLineStatus::TooLong)
+            } else {
+                Ok(ReadLineStatus::Line(
+                    String::from_utf8_lossy(&buf).into_owned(),
+                ))
+            };
+        }
+        let len = available.len();
+        if !too_long {
+            if buf.len() + len > max_bytes {
+                buf.clear();
+                too_long = true;
+            } else {
+                buf.extend_from_slice(available);
+            }
+        }
+        reader.consume(len);
+    }
+}
+
+fn is_valid_request_id(id: &Value) -> bool {
+    id.is_string() || id.is_i64() || id.is_u64()
+}
+
+fn rpc_error(id: Value, code: i64, message: String) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    })
+}
+
 fn main() {
-    let lang = agentbell_core::lang_pref::lang();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
     let stdin = std::io::stdin();
+    let mut reader = std::io::BufReader::new(stdin.lock());
     let mut stdout = std::io::stdout();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(line) => line,
+    loop {
+        let line = match read_bounded_line(&mut reader, MAX_MCP_LINE_BYTES) {
+            Ok(ReadLineStatus::Line(line)) => line,
+            Ok(ReadLineStatus::TooLong) => {
+                let lang = agentbell_core::lang_pref::current_lang();
+                let resp = rpc_error(
+                    Value::Null,
+                    -32600,
+                    t1(Key::McpErrInvalidRequest, lang, "line exceeds size limit"),
+                );
+                if writeln!(stdout, "{resp}").is_err() {
+                    break;
+                }
+                let _ = stdout.flush();
+                continue;
+            }
+            Ok(ReadLineStatus::Eof) => break,
             Err(err) => {
                 eprintln!("stdin error: {err}");
                 break;
             }
         };
-        let line = line.trim();
-        if line.is_empty() {
+        let lang = agentbell_core::lang_pref::current_lang();
+        let Some(response) = process_line(&runtime, lang, &line) else {
             continue;
-        }
-        let message: Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(err) => {
-                eprintln!("bad json: {err}");
-                continue;
-            }
-        };
-        let Some(method) = message.get("method").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(id) = message.get("id").cloned() else {
-            continue; // notification，不回复
-        };
-        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
-
-        let response = match dispatch(&runtime, lang, method, &params) {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-            Err((code, message)) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": code, "message": message}
-            }),
         };
         if writeln!(stdout, "{response}").is_err() {
             break;
         }
         let _ = stdout.flush();
     }
+}
+
+fn process_line(runtime: &tokio::runtime::Runtime, lang: Lang, raw: &str) -> Option<Value> {
+    let line = raw.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let message: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(err) => {
+            return Some(rpc_error(
+                Value::Null,
+                -32700,
+                t1(Key::McpErrParseError, lang, &err.to_string()),
+            ));
+        }
+    };
+    let Some(obj) = message.as_object() else {
+        return Some(rpc_error(
+            Value::Null,
+            -32600,
+            t1(Key::McpErrInvalidRequest, lang, "message must be an object"),
+        ));
+    };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        let id = obj
+            .get("id")
+            .filter(|v| is_valid_request_id(v))
+            .cloned()
+            .unwrap_or(Value::Null);
+        return Some(rpc_error(
+            id,
+            -32600,
+            t1(Key::McpErrInvalidRequest, lang, "jsonrpc must be \"2.0\""),
+        ));
+    }
+    let Some(method_val) = obj.get("method") else {
+        // 合法的客户端响应（带 result 或 error）静默忽略；其余缺少 method 视作无效请求。
+        if obj.contains_key("result") || obj.contains_key("error") {
+            return None;
+        }
+        return Some(rpc_error(
+            Value::Null,
+            -32600,
+            t1(Key::McpErrInvalidRequest, lang, "missing method"),
+        ));
+    };
+    let Some(method) = method_val.as_str() else {
+        return Some(rpc_error(
+            Value::Null,
+            -32600,
+            t1(Key::McpErrInvalidRequest, lang, "method must be a string"),
+        ));
+    };
+
+    let Some(id_val) = obj.get("id") else {
+        // notification（如 notifications/initialized、notifications/cancelled），不回复。
+        return None;
+    };
+    if !is_valid_request_id(id_val) {
+        return Some(rpc_error(
+            Value::Null,
+            -32600,
+            t1(Key::McpErrInvalidRequest, lang, "invalid request id"),
+        ));
+    }
+    let id = id_val.clone();
+
+    let params = match obj.get("params") {
+        None => json!({}),
+        Some(v) if v.is_object() => v.clone(),
+        Some(_) => {
+            return Some(rpc_error(
+                id,
+                -32602,
+                t1(Key::McpErrInvalidParams, lang, "params must be an object"),
+            ));
+        }
+    };
+
+    Some(match dispatch(runtime, lang, method, &params) {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => rpc_error(id, code, message),
+    })
+}
+
+fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    if let Some(req) = requested {
+        if let Some(&matched) = SUPPORTED_PROTOCOL_VERSIONS.iter().find(|&&v| v == req) {
+            return matched;
+        }
+    }
+    DEFAULT_PROTOCOL_VERSION
 }
 
 fn dispatch(
@@ -68,11 +227,14 @@ fn dispatch(
     params: &Value,
 ) -> Result<Value, (i64, String)> {
     match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2024-11-05"),
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "agentbell", "version": agentbell_core::VERSION}
-        })),
+        "initialize" => {
+            let requested = params.get("protocolVersion").and_then(Value::as_str);
+            Ok(json!({
+                "protocolVersion": negotiate_protocol_version(requested),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "agentbell", "version": agentbell_core::VERSION}
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools(lang)})),
         "tools/call" => {
@@ -80,14 +242,21 @@ fn dispatch(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or((-32602, t(Key::McpErrMissingCallName, lang).to_string()))?;
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match call_tool(runtime, lang, name, &args) {
-                Ok(value) => Ok(value),
-                Err(message) => Ok(json!({
-                    "content": [{"type": "text", "text": message}],
-                    "isError": true
-                })),
-            }
+            let args = match params.get("arguments") {
+                None => json!({}),
+                Some(v) if v.is_object() => v.clone(),
+                Some(_) => {
+                    return Err((
+                        -32602,
+                        t1(
+                            Key::McpErrInvalidParams,
+                            lang,
+                            "arguments must be an object",
+                        ),
+                    ));
+                }
+            };
+            call_tool(runtime, lang, name, &args)
         }
         other => Err((-32601, t1(Key::McpErrUnknownMethod, lang, other))),
     }
@@ -103,7 +272,7 @@ fn tools(lang: Lang) -> Value {
                 "properties": {
                     "agent": {"type": "string", "description": t(Key::McpToolNotifyAgent, lang)},
                     "event": {"type": "string", "enum": ["completed", "needs_input", "error", "notify"], "description": t(Key::McpToolNotifyEvent, lang)},
-                    "title": {"type": "string", "description": t(Key::McpToolNotifyTitle, lang)},
+                    "title": {"type": "string", "minLength": 1, "description": t(Key::McpToolNotifyTitle, lang)},
                     "message": {"type": "string", "description": t(Key::McpToolNotifyMessage, lang)},
                     "session_id": {"type": "string", "description": t(Key::McpToolNotifySessionId, lang)},
                     "cwd": {"type": "string", "description": t(Key::McpToolNotifyCwd, lang)}
@@ -132,11 +301,148 @@ fn tools(lang: Lang) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "minutes": {"type": "integer", "description": t(Key::McpToolMuteMinutes, lang)}
+                    "minutes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_MUTE_MINUTES,
+                        "description": t(Key::McpToolMuteMinutes, lang)
+                    }
                 }
             }
         }
     ])
+}
+
+fn ipc_call<F>(runtime: &tokio::runtime::Runtime, lang: Lang, fut: F) -> Result<Value, String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
+    let response = runtime
+        .block_on(fut)
+        .map_err(|e| t1(Key::McpErrBackendUnreachable, lang, &e))?;
+    if response.get("ok").and_then(Value::as_bool) == Some(false) {
+        let err = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("daemon rejected request");
+        return Err(err.to_string());
+    }
+    Ok(response)
+}
+
+fn tool_error_result(message: String) -> Value {
+    json!({
+        "content": [{"type": "text", "text": message}],
+        "isError": true
+    })
+}
+
+fn optional_string_arg<'a>(
+    lang: Lang,
+    args: &'a Value,
+    key: &str,
+) -> Result<Option<&'a str>, (i64, String)> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                &format!("{key} must be a string"),
+            ),
+        )),
+    }
+}
+
+fn parse_mute_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
+    let Some(raw) = args.get("minutes") else {
+        return Ok(30);
+    };
+    if raw.is_null() {
+        return Ok(30);
+    }
+    let Some(value) = raw.as_u64() else {
+        return Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                &format!("minutes must be an integer between 0 and {MAX_MUTE_MINUTES}"),
+            ),
+        ));
+    };
+    if value > MAX_MUTE_MINUTES {
+        return Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                &format!("minutes must be an integer between 0 and {MAX_MUTE_MINUTES}"),
+            ),
+        ));
+    }
+    Ok(value)
+}
+
+fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, String)> {
+    let title = optional_string_arg(lang, args, "title")?
+        .map(|s| util::title_hint(s, 40))
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            (
+                -32602,
+                t1(
+                    Key::McpErrInvalidParams,
+                    lang,
+                    "title is required and must be non-empty",
+                ),
+            )
+        })?;
+    let agent = optional_string_arg(lang, args, "agent")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("generic");
+    let agent = util::truncate(agent, MAX_ID_FIELD_LEN);
+    let event = optional_string_arg(lang, args, "event")?.unwrap_or("completed");
+    if !matches!(event, "completed" | "needs_input" | "error" | "notify") {
+        return Err((-32602, t1(Key::McpErrUnsupportedEvent, lang, event)));
+    }
+    let session_id = optional_string_arg(lang, args, "session_id")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| util::truncate(s, MAX_ID_FIELD_LEN));
+    let cwd = match optional_string_arg(lang, args, "cwd")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw_cwd) => {
+            if !handoff::is_safe_local_dir_path(raw_cwd) {
+                return Err((
+                    -32602,
+                    t1(
+                        Key::McpErrInvalidParams,
+                        lang,
+                        "cwd must be a safe absolute local path",
+                    ),
+                ));
+            }
+            Some(raw_cwd.to_string())
+        }
+    };
+    let message = optional_string_arg(lang, args, "message")?
+        .map(|s| util::truncate(&util::clean_text(s), 200))
+        .filter(|s| !s.is_empty());
+
+    let mut ev = Event::new(&agent, event, "mcp");
+    ev.session_id = session_id;
+    ev.cwd = cwd;
+    ev.title_hint = Some(title);
+    ev.message = message;
+    ev.pid = Some(std::process::id());
+    Ok((ev, level_for(event)))
 }
 
 fn call_tool(
@@ -144,71 +450,45 @@ fn call_tool(
     lang: Lang,
     name: &str,
     args: &Value,
-) -> Result<Value, String> {
-    let result = match name {
-        "notify" => notify(runtime, lang, args)?,
-        "status" => runtime.block_on(ipc::send_command("status", json!({})))?,
-        "ack" => runtime.block_on(ipc::send_command("ack", json!({})))?,
+) -> Result<Value, (i64, String)> {
+    let exec_result = match name {
+        "notify" => {
+            let (ev, level) = build_notify_event(lang, args)?;
+            ipc_call(runtime, lang, ipc::send_event_with(&ev, 800)).map(|mut resp| {
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert("level".into(), json!(level));
+                }
+                resp
+            })
+        }
+        "status" => ipc_call(runtime, lang, ipc::send_command("status", json!({}))),
+        "ack" => ipc_call(runtime, lang, ipc::send_command("ack", json!({}))),
         "list_pending" => {
-            let status = runtime.block_on(ipc::send_command("status", json!({})))?;
-            json!({
-                "count": status.get("pending").cloned().unwrap_or(json!(0)),
-                "pending": status.get("pending_items").cloned().unwrap_or(json!([])),
-                "muted": status.get("muted").cloned().unwrap_or(json!(false)),
+            ipc_call(runtime, lang, ipc::send_command("status", json!({}))).map(|status| {
+                json!({
+                    "count": status.get("pending").cloned().unwrap_or(json!(0)),
+                    "pending": status.get("pending_items").cloned().unwrap_or(json!([])),
+                    "muted": status.get("muted").cloned().unwrap_or(json!(false)),
+                })
             })
         }
         "mute" => {
-            let minutes = args.get("minutes").and_then(|v| v.as_u64()).unwrap_or(30);
-            runtime.block_on(ipc::send_command("mute", json!({ "minutes": minutes })))?
+            let minutes = parse_mute_minutes(lang, args)?;
+            ipc_call(
+                runtime,
+                lang,
+                ipc::send_command("mute", json!({ "minutes": minutes })),
+            )
         }
-        other => return Err(t1(Key::McpErrUnknownTool, lang, other)),
+        other => return Err((-32602, t1(Key::McpErrUnknownTool, lang, other))),
     };
-    Ok(json!({
-        "content": [{"type": "text", "text": serde_json::to_string_pretty(&result).unwrap_or_default()}],
-        "isError": false
-    }))
-}
-
-fn notify(runtime: &tokio::runtime::Runtime, lang: Lang, args: &Value) -> Result<Value, String> {
-    let agent = args
-        .get("agent")
-        .and_then(|v| v.as_str())
-        .unwrap_or("generic");
-    let event = args
-        .get("event")
-        .and_then(|v| v.as_str())
-        .unwrap_or("completed");
-    if !matches!(event, "completed" | "needs_input" | "error" | "notify") {
-        return Err(t1(Key::McpErrUnsupportedEvent, lang, event));
-    }
-
-    let mut ev = Event::new(agent, event, "mcp");
-    ev.session_id = args
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    ev.cwd = args
-        .get("cwd")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    ev.title_hint = args
-        .get("title")
-        .and_then(|v| v.as_str())
-        .map(|s| util::title_hint(s, 40));
-    ev.message = args
-        .get("message")
-        .and_then(|v| v.as_str())
-        .map(|s| util::truncate(&util::clean_text(s), 200));
-    ev.pid = Some(std::process::id());
-
-    let level = level_for(event);
-    let mut response = runtime
-        .block_on(ipc::send_event_with(&ev, 800))
-        .map_err(|e| t1(Key::McpErrBackendUnreachable, lang, &e.to_string()))?;
-    if let Some(obj) = response.as_object_mut() {
-        obj.insert("level".into(), json!(level));
-    }
-    Ok(response)
+    Ok(match exec_result {
+        Ok(result) => json!({
+            "content": [{"type": "text", "text": serde_json::to_string_pretty(&result).unwrap_or_default()}],
+            "isError": false
+        }),
+        Err(message) => tool_error_result(message),
+    })
 }
 
 #[cfg(test)]
@@ -234,7 +514,10 @@ mod tests {
     fn english_tool_list_has_no_cjk() {
         let text = serde_json::to_string(&tools(Lang::En)).unwrap();
         let leaked: Vec<char> = text.chars().filter(|c| is_cjk(*c)).collect();
-        assert!(leaked.is_empty(), "英文工具清单里混入了 CJK 字符：{leaked:?}");
+        assert!(
+            leaked.is_empty(),
+            "英文工具清单里混入了 CJK 字符：{leaked:?}"
+        );
     }
 
     /// 五种语言下，每个工具的描述与每个参数的描述都非空（词典不缺项、不留空串）。
@@ -348,6 +631,163 @@ mod tests {
         assert_eq!(
             t(Key::McpErrBackendUnreachable, Lang::ZhCn),
             "后台未运行或不可达：{}"
+        );
+    }
+
+    fn test_rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn jsonrpc_parse_and_invalid_request_errors() {
+        let rt = test_rt();
+        let bad_json = process_line(&rt, Lang::En, "{not json").unwrap();
+        assert_eq!(bad_json["error"]["code"], -32700);
+        assert_eq!(bad_json["id"], Value::Null);
+
+        for raw in [
+            "[]",
+            "123",
+            r#"{"method":"ping","id":1}"#,
+            r#"{"jsonrpc":"1.0","method":"ping","id":1}"#,
+            r#"{"jsonrpc":"2.0","id":1}"#,
+            r#"{"jsonrpc":"2.0","method":42,"id":1}"#,
+            r#"{"jsonrpc":"2.0","method":"ping","id":null}"#,
+            r#"{"jsonrpc":"2.0","method":"ping","id":{"bad":1}}"#,
+            r#"{"jsonrpc":"2.0","method":"ping","id":true}"#,
+        ] {
+            let resp = process_line(&rt, Lang::En, raw).expect(raw);
+            assert_eq!(resp["error"]["code"], -32600, "input: {raw}");
+        }
+        // 客户端响应与通知应静默忽略。
+        assert!(process_line(&rt, Lang::En, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#).is_none());
+        assert!(process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        )
+        .is_none());
+        assert!(process_line(&rt, Lang::En, "   ").is_none());
+    }
+
+    #[test]
+    fn initialize_negotiates_supported_protocol_version() {
+        let rt = test_rt();
+        let ok = process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+        )
+        .unwrap();
+        assert_eq!(ok["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(ok["result"]["serverInfo"]["name"], "agentbell");
+
+        let fallback = process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"9999-01-01"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            fallback["result"]["protocolVersion"],
+            DEFAULT_PROTOCOL_VERSION
+        );
+    }
+
+    #[test]
+    fn tools_call_validates_args_and_returns_32602() {
+        let rt = test_rt();
+        for (raw, expected) in [
+            (r#"{"jsonrpc":"2.0","id":1,"method":"unknown"}"#, -32601),
+            (
+                r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":[]}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope"}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"notify","arguments":"bad"}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"notify","arguments":{}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"notify","arguments":{"title":"   "}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"notify","arguments":{"title":"ok","event":"weird"}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"notify","arguments":{"title":"ok","cwd":"calc.exe"}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"notify","arguments":{"title":"ok","cwd":"--gpu-launcher=calc.exe"}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"mute","arguments":{"minutes":-5}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"mute","arguments":{"minutes":10081}}}"#,
+                -32602,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"mute","arguments":{"minutes":"10"}}}"#,
+                -32602,
+            ),
+        ] {
+            let resp = process_line(&rt, Lang::En, raw).expect(raw);
+            assert_eq!(resp["error"]["code"], expected, "input: {raw} -> {resp}");
+        }
+    }
+
+    #[test]
+    fn bounded_line_reader_rejects_oversized_frame_without_losing_next_line() {
+        let data = b"aaaaaaaaaa\nok\n".to_vec();
+        let mut cursor = std::io::Cursor::new(data);
+        assert!(matches!(
+            read_bounded_line(&mut cursor, 5).unwrap(),
+            ReadLineStatus::TooLong
+        ));
+        match read_bounded_line(&mut cursor, 5).unwrap() {
+            ReadLineStatus::Line(s) => assert_eq!(s, "ok"),
+            _ => panic!("expected next line ok"),
+        }
+        assert!(matches!(
+            read_bounded_line(&mut cursor, 5).unwrap(),
+            ReadLineStatus::Eof
+        ));
+    }
+
+    #[test]
+    fn mute_defaults_to_30_when_absent_or_null() {
+        assert_eq!(parse_mute_minutes(Lang::En, &json!({})).unwrap(), 30);
+        assert_eq!(
+            parse_mute_minutes(Lang::En, &json!({"minutes": null})).unwrap(),
+            30
+        );
+        assert_eq!(
+            parse_mute_minutes(Lang::En, &json!({"minutes": 0})).unwrap(),
+            0
+        );
+        assert_eq!(
+            parse_mute_minutes(Lang::En, &json!({"minutes": MAX_MUTE_MINUTES})).unwrap(),
+            MAX_MUTE_MINUTES
         );
     }
 }

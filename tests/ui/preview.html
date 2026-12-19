@@ -86,14 +86,14 @@
     for (const [id, mock] of Object.entries(mocks)) {
       const frame = document.getElementById(id);
       frame.addEventListener("load", () => {
-        frame.contentWindow.agentbellShow(mock);
+        frame.contentWindow.agentbellShow(mock, { autoHideSecs: 8 });
         const doc = frame.contentDocument;
         const card = doc.getElementById("card");
         // 立刻跳到动画终态，进度条停在 55% 便于预览
         card.style.animationDuration = "0.001s";
         const drain = doc.getElementById("drain");
         drain.style.animation = "none";
-        drain.style.width = "55%";
+        drain.style.transform = "scaleX(0.55)";
       });
     }
   </script>

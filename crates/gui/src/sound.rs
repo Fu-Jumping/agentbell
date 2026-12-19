@@ -22,14 +22,34 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// 只做检查、不搬文件：扩展名与大小在这里挡掉，错误信息直接给用户看
-/// （报错按当前语言出，第 2 波三语；简中与改动前逐字一致）。
+/// 校验文件路径是否安全地位于数据目录 sounds/ 内（防止 WebView 或导入配置传入 UNC/任意本地路径）。
+pub fn is_managed_sound_path(raw: &str) -> bool {
+    let candidate = Path::new(raw.trim());
+    if raw.trim().is_empty() || !ALLOWED.contains(&extension(candidate).as_str()) {
+        return false;
+    }
+    let Ok(dir_canon) = sounds_dir().canonicalize() else {
+        return false;
+    };
+    let Ok(file_canon) = candidate.canonicalize() else {
+        return false;
+    };
+    if !file_canon.starts_with(&dir_canon) {
+        return false;
+    }
+    std::fs::metadata(&file_canon)
+        .map(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_BYTES)
+        .unwrap_or(false)
+}
+
+/// 只做检查、不搬文件：扩展名、大小与文件头在这里挡掉，错误信息直接给用户看
+/// （报错按当前语言出，第 2 波五语；简中与改动前逐字一致）。
 pub fn validate(path: &Path, lang: Lang) -> Result<(), String> {
-    if !ALLOWED.contains(&extension(path).as_str()) {
+    let ext = extension(path);
+    if !ALLOWED.contains(&ext.as_str()) {
         return Err(t(Key::SndOnlyWavMp3, lang).to_string());
     }
-    let meta = std::fs::metadata(path)
-        .map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
+    let meta = std::fs::metadata(path).map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
     if !meta.is_file() {
         return Err(t(Key::SndNotFile, lang).to_string());
     }
@@ -40,8 +60,11 @@ pub fn validate(path: &Path, lang: Lang) -> Result<(), String> {
         let mb = format!("{:.1}", meta.len() as f64 / 1_048_576.0);
         return Err(t1(Key::SndTooLarge, lang, &mb));
     }
-    // WAV 头一眼就能验：扩展名对、内容却是别的东西（改后缀、下载不全）时直接挡掉。
-    if extension(path) == "wav" && !looks_like_wav(path) {
+    // WAV/MP3 头一眼就能验：扩展名对、内容却是别的东西（改后缀、下载不全）时直接挡掉。
+    if ext == "wav" && !looks_like_wav(path) {
+        return Err(t(Key::SndWavBroken, lang).to_string());
+    }
+    if ext == "mp3" && !looks_like_mp3(path) {
         return Err(t(Key::SndWavBroken, lang).to_string());
     }
     Ok(())
@@ -56,33 +79,95 @@ fn looks_like_wav(path: &Path) -> bool {
     }
 }
 
+fn looks_like_mp3(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 3];
+    match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
+        Ok(n) if n >= 3 && &head[0..3] == b"ID3" => true,
+        Ok(n) if n >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 => true,
+        _ => false,
+    }
+}
+
 pub fn store(src: &Path, lang: Lang) -> Result<PathBuf, String> {
     store_into(src, &sounds_dir(), lang)
 }
 
-/// 复制到 `dir`，并清掉该目录里旧的提示音，换几次也不会堆一堆文件。
-fn store_into(src: &Path, dir: &Path, lang: Lang) -> Result<PathBuf, String> {
-    validate(src, lang)?;
-    std::fs::create_dir_all(dir)
-        .map_err(|e| t1(Key::SndMkdirFailed, lang, &e.to_string()))?;
-    let name = src
-        .file_name()
-        .ok_or_else(|| t(Key::SndBadName, lang).to_string())?;
-    let target = dir.join(name);
-    // 重复选同一个（副本已在目标位置）时不必复制，否则会把自己截断成空文件。
-    if !same_file(src, &target) {
-        std::fs::copy(src, &target)
-            .map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
-    }
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path != target && path.is_file() {
-                let _ = std::fs::remove_file(path);
+/// 生成带短哈希前缀的安全副本名：不同目录里的同名音频互不覆盖，也不影响多槽位同时使用。
+fn safe_stored_name(src: &Path) -> Result<String, ()> {
+    let raw_name = src.file_name().ok_or(())?.to_string_lossy();
+    let sanitized: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
             }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        return Err(());
+    }
+    // 使用轻量 FNV-1a 64 位哈希做内容区分，不引入新依赖。
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    if let Ok(bytes) = std::fs::read(src) {
+        for b in bytes {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
+    let short = format!("{:08x}", (hash >> 32) as u32);
+    Ok(format!("{short}-{sanitized}"))
+}
+
+/// 复制到 `dir`，不再盲删同目录里的其他提示音——多个槽位（全局/分事件/按助手）
+/// 会同时引用各自的文件，未被引用的旧副本改为在设置保存提交后由 [`prune_unreferenced`] 统一清理。
+fn store_into(src: &Path, dir: &Path, lang: Lang) -> Result<PathBuf, String> {
+    validate(src, lang)?;
+    std::fs::create_dir_all(dir).map_err(|e| t1(Key::SndMkdirFailed, lang, &e.to_string()))?;
+    // 若用户直接选回已在 sounds_dir 里的副本，原样返回，避免重复套一层哈希前缀。
+    if let (Ok(src_c), Ok(dir_c)) = (src.canonicalize(), dir.canonicalize()) {
+        if src_c.starts_with(&dir_c) {
+            return Ok(src.to_path_buf());
+        }
+    }
+    let name = safe_stored_name(src).map_err(|_| t(Key::SndBadName, lang).to_string())?;
+    let target = dir.join(name);
+    if !same_file(src, &target) {
+        let bytes = std::fs::read(src).map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
+        agentbell_core::util::atomic_write(&target, &bytes)
+            .map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
+    }
     Ok(target)
+}
+
+/// 清理 `sounds/` 里已经不被任何设置槽位引用的旧提示音文件。
+pub fn prune_unreferenced(referenced: &std::collections::HashSet<PathBuf>) {
+    prune_unreferenced_in(&sounds_dir(), referenced);
+}
+
+fn prune_unreferenced_in(dir: &Path, referenced: &std::collections::HashSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let canon_refs: std::collections::HashSet<PathBuf> = referenced
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let keep = path
+            .canonicalize()
+            .map(|c| canon_refs.contains(&c))
+            .unwrap_or(false);
+        if !keep {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -120,8 +205,9 @@ fn build_dialog(lang: Lang) -> Result<windows::Win32::UI::Shell::IFileOpenDialog
         FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
     };
 
-    let dialog: IFileOpenDialog = unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
-        .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
 
     // 筛选名按语言现场翻译（HSTRING 交给本函数作用域持有）；
     // 音频通配同时放行 WAV 与 MP3。
@@ -135,9 +221,8 @@ fn build_dialog(lang: Lang) -> Result<windows::Win32::UI::Shell::IFileOpenDialog
     unsafe {
         let _ = dialog.SetFileTypes(&filters);
         if let Ok(options) = dialog.GetOptions() {
-            let _ = dialog.SetOptions(
-                options | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM,
-            );
+            let _ = dialog
+                .SetOptions(options | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
         }
         let _ = dialog.SetTitle(&title);
         let _ = dialog.SetOkButtonLabel(&ok_label);
@@ -156,7 +241,8 @@ fn show_dialog(lang: Lang) -> Result<Option<PathBuf>, String> {
     const CANCELLED: i32 = 0x8007_04C7u32 as i32;
 
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let need_uninit = hr.0 == 0 || hr.0 == 1; // S_OK or S_FALSE
         let result = (|| -> Result<Option<PathBuf>, String> {
             let dialog = build_dialog(lang)?;
 
@@ -180,7 +266,9 @@ fn show_dialog(lang: Lang) -> Result<Option<PathBuf>, String> {
             CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
             Ok(Some(PathBuf::from(path?)))
         })();
-        CoUninitialize();
+        if need_uninit {
+            CoUninitialize();
+        }
         result
     }
 }
@@ -195,10 +283,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "agentbell-sound-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-sound-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -275,25 +361,46 @@ mod tests {
     }
 
     #[test]
-    fn store_copies_into_target_and_cleans_old_ones() {
+    fn store_preserves_other_slots_and_prunes_unreferenced() {
         let src_dir = temp_dir("src");
         let dst_dir = temp_dir("dst");
-        // 目录里先放一个上一版提示音，换新之后应该被清掉。
-        write_file(&dst_dir, "old.wav", b"old");
+        let first_src = write_file(&src_dir, "first.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ");
+        let second_src = write_file(&src_dir, "second.mp3", b"ID3-new");
+        let unused = write_file(&dst_dir, "old.wav", b"RIFF\x24\x00\x00\x00WAVEold ");
 
-        let src = write_file(&src_dir, "ding.mp3", b"ID3-new");
-        let stored = store_into(&src, &dst_dir, Lang::ZhCn).unwrap();
+        let stored_1 = store_into(&first_src, &dst_dir, Lang::ZhCn).unwrap();
+        let stored_2 = store_into(&second_src, &dst_dir, Lang::ZhCn).unwrap();
 
-        assert_eq!(stored.file_name().unwrap(), "ding.mp3");
-        assert_eq!(std::fs::read(&stored).unwrap(), b"ID3-new");
-        assert!(!dst_dir.join("old.wav").exists(), "旧提示音应被清理");
+        assert!(
+            stored_1.exists(),
+            "存入第二个提示音不得删掉第一个槽位的文件"
+        );
+        assert!(stored_2.exists());
+        assert_eq!(std::fs::read(&stored_2).unwrap(), b"ID3-new");
 
-        // 再喂一次同一个副本：不能把自己复制成空文件。
-        let again = store_into(&stored, &dst_dir, Lang::ZhCn).unwrap();
-        assert_eq!(std::fs::read(&again).unwrap(), b"ID3-new");
+        // 再喂一次同一个副本：原样返回，不套双层前缀也不截断。
+        let again = store_into(&stored_2, &dst_dir, Lang::ZhCn).unwrap();
+        assert_eq!(again, stored_2);
+
+        // 按引用集合清理未被引用的旧文件。
+        let mut referenced = std::collections::HashSet::new();
+        referenced.insert(stored_1.clone());
+        referenced.insert(stored_2.clone());
+        prune_unreferenced_in(&dst_dir, &referenced);
+        assert!(stored_1.exists());
+        assert!(stored_2.exists());
+        assert!(!unused.exists(), "未被引用的旧文件应被清理");
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn rejects_fake_mp3() {
+        let dir = temp_dir("fake-mp3");
+        let fake = write_file(&dir, "fake.mp3", b"not an mp3 file");
+        assert!(validate(&fake, Lang::ZhCn).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 只创建、不 Show：验证 CLSID、接口与选项这些最容易写错的部分，

@@ -1,23 +1,23 @@
 # AgentBell Cross-Platform Plan
 
 Status: **Phase 1 (platform-specific branches landed) is complete; macOS/Linux still await verification on real machines.**
-Date: 2026-11-11
+Date: 2026-12-19
 
 ## 1. Goals and Non-Goals
 
-- Goal: the same code base builds into a usable daemon + CLI + MCP on Windows / macOS / Linux, so cross-platform agents such as ZCode / Claude Code can hook in.
-- Non-goals (this round): per-platform installers (.dmg / .deb / .AppImage), deep integration with the OS-native notification centers, multi-language UI.
+- Goal: the same code base builds into a usable daemon + CLI + MCP on Windows / macOS / Linux, so cross-platform agents such as ZCode / Claude Code can hook in. Five-language UI (`zh_cn` / `zh_tw` / `en` / `ja` / `es`) is already implemented across desktop windows, CLI, and MCP.
+- Non-goals (this round): per-platform installers (.dmg / .deb / .AppImage), deep integration with the OS-native notification centers.
 
 ## 2. Layered Porting Matrix
 
 | Layer | Windows | macOS | Linux | Status |
 |---|---|---|---|---|
-| Data directory | `%LOCALAPPDATA%\AgentBell` | `~/Library/Application Support/AgentBell` | `$XDG_DATA_HOME/agentbell` | ✅ Done |
+| Data directory | `%LOCALAPPDATA%\AgentBell` | `~/Library/Application Support/AgentBell` | `$XDG_DATA_HOME/agentbell` (default `~/.local/share/agentbell`) | ✅ Done |
 | Install directory | `%LOCALAPPDATA%\Programs\AgentBell` | data directory `bin/` | data directory `bin/` | ✅ Done |
-| Local IPC | named pipe `\\.\pipe\agentbell.v1.<user>` | Unix domain socket | Unix domain socket `<data>/agentbell.<user>.sock` | ✅ Done (core/cli/mcp already pass the Linux cross-compile check) |
-| Single instance | named mutex | lock file (a stale lock older than 24h is preempted automatically) | same | ✅ Done |
-| Alert sound | MessageBeep, graded by level | `afplay` system sounds (Ping/Sosumi/Basso) | `canberra-gtk-play` (silent when missing) | ✅ Done |
-| Voice announcement | SAPI (SpVoice; Chinese depends on the system voice pack) | `say -r 160` | `espeak-ng` / `spd-say` / `espeak` tried in order | ✅ Done; Chinese voice on Linux depends on the system install |
+| Local IPC | named pipe `\\.\pipe\agentbell.v1.<user>` (owner-only SDDL + reject remote clients) | Unix domain socket (`0o600`, `$XDG_RUNTIME_DIR` or `<data>` or temp if >96B) | same (`0o600` socket, `0o700` data subdirs) | ✅ Done (core/cli/mcp already pass the Linux cross-compile check) |
+| Single instance | named mutex | lock file (`flock` on `agentbell.<hash>.lock`) | same | ✅ Done |
+| Alert sound | MessageBeep / WAV / MP3 | `afplay` (custom audio + Ping/Sosumi/Basso system sounds) | custom audio via `paplay` / `aplay` / `ffplay`; system sounds via `canberra-gtk-play` (silent when missing) | ✅ Done |
+| Voice announcement | SAPI (SpVoice, `SPF_IS_NOT_XML`; Chinese depends on the system voice pack) | `say -r 160 -- <text>` | `espeak-ng` / `spd-say` / `espeak` tried in order (with `--`) | ✅ Done; Chinese voice on Linux depends on the system install |
 | Card positioning | Win32: topmost + no focus steal; coordinate scaling auto-detected per monitor's real pixels (verified on multi-monitor mixed scaling) | Tauri window API | same | ⚠️ The Windows branch has been tested for real; the Unix branch is unverified on real machines, "no focus steal" is not guaranteed |
 | Autostart at login | registry HKCU Run | not done | not done | ⚠️ See §4 |
 | Open project folder | explorer.exe | `open` | `xdg-open` | ✅ Done |
@@ -31,7 +31,7 @@ Date: 2026-11-11
 
 ## 4. Remaining Work (by priority)
 
-1. **CI build matrix for all three platforms** (.github/workflows/ci.yml is already configured): the first real compilation of the GUI crate on macOS/Linux runners; fix any compile issues in the window/audio branches.
+1. **CI lint, test, and package matrix for all three platforms** (`.github/workflows/ci.yml`): runs `lint` (`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings`) on Linux, then `cargo test --workspace --locked` and packaging (`scripts/package.ps1` / `scripts/package.sh` with `SHA256SUMS.txt`) across Windows, macOS, and Linux runners.
 2. **Real-machine acceptance checklist** (per platform):
    - Single-instance lock works; the lock recovers after killing the process (Linux/macOS)
    - Stale-socket cleanup logic (after a crash and restart it can bind again)
@@ -42,7 +42,7 @@ Date: 2026-11-11
 3. **Autostart at login**:
    - macOS: write `~/Library/LaunchAgents/com.agentbell.desktop.plist` (LaunchAgent, `launchctl load`)
    - Linux: write `~/.config/autostart/agentbell.desktop` (XDG Autostart, works on mainstream desktops)
-4. **Distribution**: GitHub Releases attachments (win-x64 zip / macos-universal tar.gz / linux x64 tar.gz); .dmg and .deb to be considered later.
+4. **Distribution**: GitHub Releases attachments (`win-<arch>.zip` / `darwin-<arch>.tar.gz` / `linux-<arch>.tar.gz` + `SHA256SUMS.txt`); .dmg and .deb to be considered later.
 5. **Optional enhancements**: Linux adds `notify-send` as a supplementary channel to the system notification center; macOS adds `osascript` display notification.
 
 ## 5. Risks and Known Issues

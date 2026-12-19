@@ -4,6 +4,7 @@
 //!   （台湾/香港/澳门/繁体通用）映射繁中，其余中文映射简中，日语映射日文，西语
 //! - 非 Windows：读 LC_ALL / LC_MESSAGES / LANG 环境变量，同一套映射纯函数
 //!   （在 core::i18n）负责判定。
+//!
 //! 探测结果进程内缓存（OnceLock）：「跟随系统」档在每次取生效语言时直接拿
 //! 缓存值，不重复调系统接口；Settings::default() 绝不做探测（保持零耗时，
 //! 见 settings.rs 里 Default 的既有约定）。
@@ -64,7 +65,10 @@ mod tests {
     #[test]
     fn detect_returns_a_valid_lang() {
         let lang = detect_system_lang();
-        assert!(Lang::all().contains(&lang), "探测结果应是三档之一：{lang:?}");
+        assert!(
+            Lang::all().contains(&lang),
+            "探测结果应是三档之一：{lang:?}"
+        );
         // 带缓存的入口与直接探测一致（同一进程同一系统）。
         assert_eq!(system_lang(), lang);
     }

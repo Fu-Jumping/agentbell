@@ -74,6 +74,7 @@ impl ResidentTier {
 /// - 静音/一键暂停中 → 灰（完全无声的更强一档，压过一切颜色）；
 /// - 待处理里有出错档 → 红；
 /// - 其余（只有待确认）→ 琥珀。
+///
 /// 完成档不在其中：完成通报几秒自动收起、不进清单，不会常驻点亮。
 pub fn resident_tier(count: usize, has_error: bool, muted: bool) -> Option<ResidentTier> {
     if count == 0 {
@@ -117,8 +118,12 @@ pub fn create_windows(app: &AppHandle) {
 /// 边缘光晕窗口：透明置顶、不进任务栏、不抢焦点，盖满主屏工作区后整窗鼠标
 /// 穿透（光带只是视觉信号，点上去直接穿过）。穿透设置若失败则永久停用光晕。
 fn create_glow_window(app: &AppHandle) -> tauri::Result<()> {
+    let lang = agentbell_core::lang_pref::current_lang();
     let window = WebviewWindowBuilder::new(app, "glow", WebviewUrl::App("glow.html".into()))
-        .title("AgentBell 边缘光晕")
+        .title(agentbell_core::i18n::t(
+            agentbell_core::i18n::Key::GlowWindowTitle,
+            lang,
+        ))
         .inner_size(400.0, 300.0)
         .decorations(false)
         .transparent(true)
@@ -143,8 +148,12 @@ fn create_glow_window(app: &AppHandle) -> tauri::Result<()> {
 /// 悬浮胶囊窗口：常驻小窗（不穿透、可点击，停靠角落由设置决定，默认右下），
 /// 同样不抢键盘焦点——点胶囊不该把用户正在打字的窗口顶掉。
 fn create_capsule_window(app: &AppHandle) -> tauri::Result<()> {
+    let lang = agentbell_core::lang_pref::current_lang();
     WebviewWindowBuilder::new(app, "capsule", WebviewUrl::App("capsule.html".into()))
-        .title("AgentBell 悬浮胶囊")
+        .title(agentbell_core::i18n::t(
+            agentbell_core::i18n::Key::CapsuleWindowTitle,
+            lang,
+        ))
         .inner_size(CAPSULE_WIDTH, CAPSULE_HEIGHT)
         .decorations(false)
         .transparent(true)
@@ -177,7 +186,7 @@ fn sync_with(state: &AppState, flash_title: Option<&str>) {
         return;
     };
     let (glow_on, capsule_on) = {
-        let s = state.settings.lock().unwrap();
+        let s = crate::state::lock_or_recover(&state.settings);
         (s.indicator_edge_glow, s.indicator_capsule)
     };
     let count = state.pending();
@@ -194,6 +203,7 @@ fn sync_glow(app: &AppHandle, state: &AppState, enabled: bool, tier: Option<Resi
     };
     // 开关关闭，或穿透设置没成功：直接收起，不留幽灵窗口。
     if !enabled || GLOW_CLICK_THROUGH_OK.get().copied() != Some(true) {
+        bump_epoch(&state.glow_epoch);
         let _ = window.hide();
         return;
     }
@@ -205,7 +215,7 @@ fn sync_glow(app: &AppHandle, state: &AppState, enabled: bool, tier: Option<Resi
             // 新状态到达：作废还挂着的「渐隐后隐藏」定时，重新点亮并盖满主屏。
             bump_epoch(&state.glow_epoch);
             let payload = json!({ "tier": tier.key() }).to_string();
-            let _ = window.eval(&format!(
+            let _ = window.eval(format!(
                 "window.agentbellGlow && window.agentbellGlow({payload});"
             ));
             crate::win::anchor_fullscreen_primary(&window);
@@ -213,9 +223,8 @@ fn sync_glow(app: &AppHandle, state: &AppState, enabled: bool, tier: Option<Resi
         None => {
             // 全部确认：页面先播渐隐动画，到点宿主再藏窗口；期间新提醒到达会
             // 把这次隐藏作废（代数变了），不会把刚亮起的光晕藏掉。
-            let _ = window.eval(
-                "window.agentbellGlow && window.agentbellGlow({\"tier\":\"off\"});",
-            );
+            let _ =
+                window.eval("window.agentbellGlow && window.agentbellGlow({\"tier\":\"off\"});");
             schedule_glow_hide(state);
         }
     }
@@ -234,11 +243,14 @@ fn sync_capsule(
         return;
     };
     if !enabled {
+        bump_epoch(&state.capsule_epoch);
         let _ = window.hide();
         return;
     }
-    // 展示前同步一次主题档：启动那一刻的推送可能落在页面脚本加载完成之前。
+    // 展示前同步一次主题、减弱动态与界面语言。
     crate::win::push_current_theme(state, &window);
+    crate::win::push_current_reduce_motion(state, &window);
+    crate::win::push_current_lang(state, &window);
     match tier {
         Some(tier) => {
             bump_epoch(&state.capsule_epoch);
@@ -249,7 +261,7 @@ fn sync_capsule(
                 "flash": flash_title,
             })
             .to_string();
-            let _ = window.eval(&format!(
+            let _ = window.eval(format!(
                 "window.agentbellCapsule && window.agentbellCapsule({payload});"
             ));
             if flash_title.is_some() {
@@ -261,9 +273,8 @@ fn sync_capsule(
             }
         }
         None => {
-            let _ = window.eval(
-                "window.agentbellCapsule && window.agentbellCapsule({\"tier\":\"off\"});",
-            );
+            let _ = window
+                .eval("window.agentbellCapsule && window.agentbellCapsule({\"tier\":\"off\"});");
             schedule_capsule_hide(state);
         }
     }
@@ -276,17 +287,14 @@ fn sync_capsule(
 /// 注：卡片默认也落右下角，弹卡期间会短暂盖住胶囊——卡片是更重的一档临时信号，
 /// 几秒收起后胶囊自然露出，不额外错开位置（避让沿用现状写法）。
 fn anchor_capsule(state: &AppState, window: &WebviewWindow, width: f64) {
-    let pos = state
-        .settings
-        .lock()
-        .unwrap()
+    let pos = crate::state::lock_or_recover(&state.settings)
         .capsule_position
         .to_position();
     crate::win::anchor_and_show(window, width, CAPSULE_HEIGHT, pos, CardScreen::Primary);
 }
 
 fn bump_epoch(epoch: &std::sync::Mutex<u64>) {
-    let mut epoch = epoch.lock().unwrap();
+    let mut epoch = crate::state::lock_or_recover(epoch);
     *epoch += 1;
 }
 
@@ -301,7 +309,10 @@ fn schedule_capsule_shrink(state: &AppState) {
     let epoch = next_epoch(&state.capsule_epoch);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(CAPSULE_FLASH_MS)).await;
-        if *this.capsule_epoch.lock().unwrap() != epoch {
+        if *crate::state::lock_or_recover(&this.capsule_epoch) != epoch {
+            return;
+        }
+        if !crate::state::lock_or_recover(&this.settings).indicator_capsule {
             return;
         }
         if let Some(app) = this.app.get() {
@@ -320,7 +331,7 @@ fn schedule_capsule_hide(state: &AppState) {
     let epoch = next_epoch(&state.capsule_epoch);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(CAPSULE_FADE_MS)).await;
-        if *this.capsule_epoch.lock().unwrap() != epoch {
+        if *crate::state::lock_or_recover(&this.capsule_epoch) != epoch {
             return;
         }
         if let Some(app) = this.app.get() {
@@ -339,7 +350,7 @@ fn schedule_glow_hide(state: &AppState) {
     let epoch = next_epoch(&state.glow_epoch);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(GLOW_FADE_MS)).await;
-        if *this.glow_epoch.lock().unwrap() != epoch {
+        if *crate::state::lock_or_recover(&this.glow_epoch) != epoch {
             return;
         }
         if let Some(app) = this.app.get() {
@@ -351,7 +362,7 @@ fn schedule_glow_hide(state: &AppState) {
 }
 
 fn next_epoch(epoch: &std::sync::Mutex<u64>) -> u64 {
-    let mut epoch = epoch.lock().unwrap();
+    let mut epoch = crate::state::lock_or_recover(epoch);
     *epoch += 1;
     *epoch
 }

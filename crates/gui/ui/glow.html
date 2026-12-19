@@ -50,6 +50,11 @@
   html.reduce-motion .strip { transition: none; }
   html.reduce-motion .strip.on { animation: none; opacity: 0.7; }
   html.reduce-motion .strip.muted { animation: none; opacity: 0.35; }
+  @media (prefers-reduced-motion: reduce) {
+    .strip { transition: none; }
+    .strip.on { animation: none; opacity: 0.7; }
+    .strip.muted { animation: none; opacity: 0.35; }
+  }
 </style>
 </head>
 <body>
@@ -72,7 +77,9 @@
       const tier = state && state.tier ? state.tier : "off";
       const color = COLORS[tier] || "transparent";
       for (const strip of STRIPS) {
-        strip.style.background = color;
+        if (tier !== "off") {
+          strip.style.background = color;
+        }
         strip.classList.toggle("on", tier !== "off" && tier !== "gray");
         strip.classList.toggle("muted", tier === "gray");
         if (tier === "off") {

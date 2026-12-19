@@ -71,8 +71,8 @@ mod imp {
     };
     use windows::Win32::Media::Multimedia::{mciGetErrorStringW, mciSendStringW};
     use windows::Win32::Media::Speech::{
-        SPF_ASYNC, SPF_DEFAULT, SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING, ISpDataKey,
-        ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory, SpVoice,
+        ISpDataKey, ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory,
+        SpVoice, SPF_ASYNC, SPF_DEFAULT, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING,
         SPVOICESTATUS,
     };
     use windows::Win32::System::Com::{
@@ -100,10 +100,35 @@ mod imp {
     /// Windows 语音接口里「朗读人声」这一类的注册表位置（SAPI5 约定）。
     const SPCAT_VOICES: &str = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices";
 
-    pub fn run(rx: Receiver<AudioJob>) {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    /// COM 套间守卫：只有 CoInitializeEx 返回 S_OK 或 S_FALSE 时才在作用域结束时 CoUninitialize。
+    struct ComGuard(bool);
+    impl ComGuard {
+        fn init_sta() -> Self {
+            // SAFETY: 仅初始化当前线程 COM 套间。
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            Self(hr.0 == 0 || hr.0 == 1)
         }
+    }
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: 与同一线程的成功 CoInitializeEx 配对调用。
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// 朗读文本清洗：去掉控制字符与 NUL，限制长度，防止畸形文本拖住音频线程。
+    fn sanitize_speech_text(text: &str) -> String {
+        let cleaned: String = text
+            .chars()
+            .filter(|c| !c.is_control() || *c == ' ')
+            .collect();
+        agentbell_core::util::truncate(cleaned.trim(), 500)
+    }
+
+    pub fn run(rx: Receiver<AudioJob>) {
+        let _com = ComGuard::init_sta();
 
         let voice: Option<ISpVoice> = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok() };
         // 当前嗓音对应的（标识, 语种）组合：任务要求和上次不同（或回默认）时
@@ -138,10 +163,21 @@ mod imp {
             };
 
             match job {
-                Some(AudioJob::Sound { level, file, volume }) => {
+                Some(AudioJob::Sound {
+                    level,
+                    file,
+                    volume,
+                }) => {
+                    if holding {
+                        let _ = mci(&format!("close {ALIAS}"));
+                    }
                     holding = play_sound(level, file.as_deref(), volume);
                 }
                 Some(AudioJob::Alarm { level }) => {
+                    if holding {
+                        let _ = mci(&format!("close {ALIAS}"));
+                        holding = false;
+                    }
                     play_double_beep(level);
                 }
                 Some(AudioJob::Speak {
@@ -152,14 +188,18 @@ mod imp {
                     interrupt,
                     lang,
                 }) => {
+                    let safe_text = sanitize_speech_text(&text);
+                    if safe_text.is_empty() || volume == 0 {
+                        continue;
+                    }
                     if let Some(sp) = &voice {
                         // 参数先行、发声在后（第 2 波打断模式的要求）：音量、语速
                         // 与嗓音都改完，最后才让新的语音出口——正在被停止的旧语音
                         // 不会撞上改到一半的参数。
                         unsafe {
                             let _ = sp.SetVolume(volume.clamp(1, 100) as u16);
-                            // 语速按任务携带的设置执行，不再写死。
-                            let _ = sp.SetRate(rate);
+                            // 语速按 SAPI 范围 [-10, 10] 收边，防止越界值。
+                            let _ = sp.SetRate(rate.clamp(-10, 10));
                         }
                         // 嗓音按任务携带的标识执行；「系统默认（跟随语言）」档
                         // （没指定标识）按任务携带的语种挑匹配桌面人声（第 4 波），
@@ -178,7 +218,7 @@ mod imp {
                             }
                             loaded_voice = Some((effective, lang));
                         }
-                        speak(sp, &text, interrupt);
+                        speak(sp, &safe_text, interrupt);
                         // 打断式语音异步跑：发起后线程继续收任务；普通语音
                         // 仍是同步念完才回来，与本项改动之前完全一致。
                         async_speaking = interrupt;
@@ -200,19 +240,14 @@ mod imp {
             }
         }
 
-        // 退出时放开自定义音频的文件句柄。
+        // 退出时先放开自定义音频文件句柄，再显式释放 COM 对象，最后由 _com 析构执行 CoUninitialize。
         let _ = mci(&format!("close {ALIAS}"));
-
-        unsafe {
-            CoUninitialize();
-        }
+        drop(voice);
     }
 
     /// 按任务携带的嗓音标识解析出人声对象；没指定或找不到时返回 None（系统默认人声）。
     fn resolve_voice_token(id: Option<&str>) -> Option<ISpObjectToken> {
-        let Some(id) = id else {
-            return None;
-        };
+        let id = id?;
         match find_voice_token(id) {
             Some(token) => Some(token),
             None => {
@@ -237,7 +272,9 @@ mod imp {
                 return None;
             }
             let token = token?;
-            let raw = unsafe { token.GetId() }.ok()?;
+            let Ok(raw) = (unsafe { token.GetId() }) else {
+                continue;
+            };
             let found = match unsafe { raw.to_string() } {
                 Ok(token_id) => token_id == id,
                 Err(_) => false,
@@ -280,9 +317,7 @@ mod imp {
     /// 现场算出语种（`voice_lang`），认不出的语种当场筛掉——设置页下拉与
     /// 「跟随语言」挑人声都只需要这五档。
     fn enumerate_voices() -> Vec<VoiceInfo> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
+        let _com = ComGuard::init_sta();
         let out = (|| -> Option<Vec<VoiceInfo>> {
             let category: ISpObjectTokenCategory =
                 unsafe { CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL).ok() }?;
@@ -293,11 +328,15 @@ mod imp {
             loop {
                 let mut token: Option<ISpObjectToken> = None;
                 let mut fetched = 0u32;
-                unsafe { tokens.Next(1, &mut token, Some(&mut fetched)) }.ok()?;
+                if unsafe { tokens.Next(1, &mut token, Some(&mut fetched)) }.is_err() {
+                    break;
+                }
                 if fetched == 0 {
                     break;
                 }
-                let token = token?;
+                let Some(token) = token else {
+                    continue;
+                };
 
                 // 展示名优先用 Attributes\Name（如「Microsoft Huihui Desktop」），
                 // 其次用注册表默认值，最后退回标识本身，保证下拉框总有字可显示。
@@ -318,16 +357,15 @@ mod imp {
                     continue;
                 };
 
-                let raw_id = unsafe { token.GetId() }.ok()?;
+                let Ok(raw_id) = (unsafe { token.GetId() }) else {
+                    continue;
+                };
                 let id = unsafe { raw_id.to_string() }.unwrap_or_default();
                 unsafe { CoTaskMemFree(Some(raw_id.0 as *mut core::ffi::c_void)) };
                 out.push(VoiceInfo { id, name, lang });
             }
             Some(out)
         })();
-        unsafe {
-            CoUninitialize();
-        }
         out.unwrap_or_default()
     }
 
@@ -360,14 +398,16 @@ mod imp {
         let lower = value.to_ascii_lowercase();
         if lower.contains("zh") {
             // 带地区或写法的繁中标记（TW/HK/MO/Hant）归繁中，其余中文归简中。
-            return Some(if ["tw", "hk", "mo", "hant"]
-                .iter()
-                .any(|mark| lower.contains(mark))
-            {
-                Lang::ZhTw
-            } else {
-                Lang::ZhCn
-            });
+            return Some(
+                if ["tw", "hk", "mo", "hant"]
+                    .iter()
+                    .any(|mark| lower.contains(mark))
+                {
+                    Lang::ZhTw
+                } else {
+                    Lang::ZhCn
+                },
+            );
         }
         // 英文按开头判（"English …" / "en-US"）：用「含 en」会把 French 这类
         // 恰好带 en 字样的语言误收进来。
@@ -380,10 +420,7 @@ mod imp {
         if lower.starts_with("japanese") || lower.starts_with("ja-") || lower.starts_with("ja_") {
             return Some(Lang::Ja);
         }
-        if lower.starts_with("spanish")
-            || lower.starts_with("es-")
-            || lower.starts_with("es_")
-        {
+        if lower.starts_with("spanish") || lower.starts_with("es-") || lower.starts_with("es_") {
             return Some(Lang::Es);
         }
         None
@@ -499,7 +536,11 @@ mod imp {
 
     /// WAV 走 PlaySound：异步、不占文件句柄，也不需要维护 MCI 别名。
     fn play_wav(path: &Path) -> bool {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         unsafe {
             PlaySoundW(
                 PCWSTR(wide.as_ptr()),
@@ -532,13 +573,13 @@ mod imp {
     /// 打开 MCI 别名（MP3 指定 mpegvideo 设备，其余按扩展名自动识别，WAV 即
     /// waveaudio）。成功后由调用方 play / setaudio / close。
     fn mci_open(path: &Path, ext: &str) -> bool {
+        let path_text = path.to_string_lossy();
+        if !path.is_file() || path_text.contains('"') || path_text.chars().any(|c| c.is_control()) {
+            return false;
+        }
         let _ = mci(&format!("close {ALIAS}"));
-        let dev = if ext == "mp3" {
-            " type mpegvideo"
-        } else {
-            ""
-        };
-        let open = mci(&format!("open \"{}\"{dev} alias {ALIAS}", path.display()));
+        let dev = if ext == "mp3" { " type mpegvideo" } else { "" };
+        let open = mci(&format!("open \"{path_text}\"{dev} alias {ALIAS}"));
         if open != 0 {
             crate::pipe::log(&format!(
                 "sound mci open {} {}",
@@ -556,6 +597,7 @@ mod imp {
     /// - WAV：waveaudio 设备实测不支持 setaudio（返回 261），改走软件衰减——
     ///   把 PCM 采样按音量缩放后用 PlaySound 的内存形态播放；缩不了的压缩
     ///   编码如实降级，按系统音量放完并在流水账记录，不假装调过。
+    ///
     /// 满音量与「跟随 Windows」等价，直接走原播放路径。
     pub fn play_with_volume(path: &Path, percent: u8) -> Outcome {
         let percent = percent.clamp(1, 100);
@@ -569,8 +611,11 @@ mod imp {
         if is_wav(path) {
             return match scaled_wav_bytes(path, percent) {
                 Some(bytes) => {
-                    play_wav_memory(&bytes);
-                    Outcome::Played
+                    if play_wav_memory(&bytes) {
+                        Outcome::Played
+                    } else {
+                        Outcome::Failed
+                    }
                 }
                 None => {
                     // 压缩编码的 WAV（ADPCM 等）缩不了采样：如实降级为全音量。
@@ -628,11 +673,27 @@ mod imp {
     /// 降级为全音量播放。
     pub fn scaled_wav_bytes(path: &Path, volume: u8) -> Option<Vec<u8>> {
         use std::io::Read;
-        let mut raw = Vec::new();
-        std::fs::File::open(path).ok()?.read_to_end(&mut raw).ok()?;
-        if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
+        const MAX_WAV_BYTES: u64 = 10 * 1024 * 1024;
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_WAV_BYTES {
             return None;
         }
+        let mut raw = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(MAX_WAV_BYTES + 1)
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() as u64 > MAX_WAV_BYTES
+            || raw.len() < 12
+            || &raw[0..4] != b"RIFF"
+            || &raw[8..12] != b"WAVE"
+        {
+            return None;
+        }
+        // 校正 RIFF 外层长度字段，防止 PlaySoundW(SND_MEMORY) 信任异常头部而越界读取。
+        let riff_size = (raw.len() - 8) as u32;
+        raw[4..8].copy_from_slice(&riff_size.to_le_bytes());
         // 走一遍块目录：fmt 拿编码与采样位宽，data 拿采样区位置。
         let mut fmt: Option<(u16, u16)> = None; // (编码, 位宽)
         let mut data: Option<(usize, usize)> = None; // (起点, 长度)
@@ -685,15 +746,15 @@ mod imp {
                     }
                 }
                 (1, 16) => {
-                    for chunk in samples.chunks_exact_mut(2) {
-                        let s = i16::from_le_bytes([chunk[0], chunk[1]]);
+                    for chunk in samples.as_chunks_mut::<2>().0 {
+                        let s = i16::from_le_bytes(*chunk);
                         let scaled =
                             ((s as i32 * factor) / 100).clamp(i16::MIN as i32, i16::MAX as i32);
                         chunk.copy_from_slice(&(scaled as i16).to_le_bytes());
                     }
                 }
                 (1, 24) => {
-                    for chunk in samples.chunks_exact_mut(3) {
+                    for chunk in samples.as_chunks_mut::<3>().0 {
                         let raw24 = (chunk[0] as i32)
                             | ((chunk[1] as i32) << 8)
                             | ((chunk[2] as i32) << 16);
@@ -709,16 +770,17 @@ mod imp {
                     }
                 }
                 (1, 32) => {
-                    for chunk in samples.chunks_exact_mut(4) {
-                        let s = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    for chunk in samples.as_chunks_mut::<4>().0 {
+                        let s = i32::from_le_bytes(*chunk);
                         let scaled = ((s as i64 * factor as i64) / 100)
-                            .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                            .clamp(i32::MIN as i64, i32::MAX as i64)
+                            as i32;
                         chunk.copy_from_slice(&scaled.to_le_bytes());
                     }
                 }
                 (3, 32) => {
-                    for chunk in samples.chunks_exact_mut(4) {
-                        let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    for chunk in samples.as_chunks_mut::<4>().0 {
+                        let s = f32::from_le_bytes(*chunk);
                         let scaled = s * (factor as f32 / 100.0);
                         chunk.copy_from_slice(&scaled.to_le_bytes());
                     }
@@ -787,16 +849,12 @@ mod imp {
     }
 
     /// 打断式朗读的标志位组装（第 2 波 voice-queue-mode）：
-    /// - 普通语音 `SPF_DEFAULT`（0）：同步念完才回来，与改动之前完全一致；
-    /// - 打断式 `SPF_ASYNC | SPF_PURGEBEFORESPEAK`：异步发起（发声线程不再被
-    ///   这一句堵住，新任务随时能到），且念这句之前先清掉排队的旧语音、
-    ///   打断正在念的前一句——「只念最新一条」的真正开关。两个标志按数值
-    ///   合并（windows crate 的标志类型没有实现按位或）。
+    /// 始终带 SPF_IS_NOT_XML，防止不可信的标题/正文被 SAPI 5 当作 XML/SSML 解析（如超长静音或改音量）。
     pub fn speak_flags(interrupt: bool) -> u32 {
         if interrupt {
-            (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32
+            (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0) as u32
         } else {
-            SPF_DEFAULT.0 as u32
+            (SPF_DEFAULT.0 | SPF_IS_NOT_XML.0) as u32
         }
     }
 
@@ -845,12 +903,19 @@ mod imp {
     }
 
     fn spawn_quiet(program: &str, args: &[&str]) -> bool {
-        Command::new(program)
+        let Ok(mut child) = Command::new(program)
             .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .is_ok()
+        else {
+            return false;
+        };
+        // 回收子进程，避免长时间运行累积僵尸进程。
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        true
     }
 
     fn beep(level: u8) {
@@ -861,10 +926,8 @@ mod imp {
                 2 => "Sosumi",
                 _ => "Ping",
             };
-            spawn_quiet(
-                "afplay",
-                &[format!("/System/Library/Sounds/{sound}.aiff")],
-            );
+            let path = format!("/System/Library/Sounds/{sound}.aiff");
+            spawn_quiet("afplay", &["--", &path]);
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -884,32 +947,40 @@ mod imp {
         let file = path.to_string_lossy().to_string();
         #[cfg(target_os = "macos")]
         {
-            spawn_quiet("afplay", &[&file])
+            spawn_quiet("afplay", &["--", &file])
         }
         #[cfg(not(target_os = "macos"))]
         {
             if which_exists("paplay") {
-                return spawn_quiet("paplay", &[&file]);
+                return spawn_quiet("paplay", &["--", &file]);
             }
             if which_exists("aplay") {
-                return spawn_quiet("aplay", &["-q", &file]);
+                return spawn_quiet("aplay", &["-q", "--", &file]);
             }
             if which_exists("ffplay") {
-                return spawn_quiet("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet", &file]);
+                return spawn_quiet(
+                    "ffplay",
+                    &["-nodisp", "-autoexit", "-loglevel", "quiet", "--", &file],
+                );
             }
             false
         }
     }
 
-    /// 按任务携带的语种调朗读命令（第 4 波）：espeak / espeak-ng 的嗓音参数
-    /// 不再写死中文——中文（简繁同走普通话）用 `zh`，英文用 `en`，日语用 `ja`，
-    /// 西班牙语用 `es`；spd-say 没有语种参数、macOS 的 say 按文本自动选音，
-    /// 两者保持原样。
+    /// 按任务携带的语种调朗读命令（第 4 波）：用 `--` 隔离参数，防止不可信文本被当作命令行选项。
     fn speak(text: &str, lang: Lang) {
+        let cleaned: String = text
+            .chars()
+            .filter(|c| !c.is_control() || *c == ' ')
+            .collect();
+        let safe_text = agentbell_core::util::truncate(cleaned.trim(), 500);
+        if safe_text.is_empty() {
+            return;
+        }
         #[cfg(target_os = "macos")]
         {
             let _ = lang;
-            spawn_quiet("say", &["-r", "160", text]);
+            spawn_quiet("say", &["-r", "160", "--", &safe_text]);
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -921,11 +992,14 @@ mod imp {
             };
             // 依次尝试常见朗读器；具体语音取决于系统是否安装。
             if which_exists("espeak-ng") {
-                spawn_quiet("espeak-ng", &["-v", voice_code, "-s", "150", text]);
+                spawn_quiet(
+                    "espeak-ng",
+                    &["-v", voice_code, "-s", "150", "--", &safe_text],
+                );
             } else if which_exists("spd-say") {
-                spawn_quiet("spd-say", &["-w", "-r", "-20", text]);
+                spawn_quiet("spd-say", &["-w", "-r", "-20", "--", &safe_text]);
             } else if which_exists("espeak") {
-                spawn_quiet("espeak", &["-v", voice_code, "-s", "150", text]);
+                spawn_quiet("espeak", &["-v", voice_code, "-s", "150", "--", &safe_text]);
             }
         }
     }
@@ -965,9 +1039,8 @@ mod tests {
     #[test]
     #[ignore = "会真的出声，按需运行：cargo test -p agentbell-gui -- --ignored"]
     fn plays_mp3_through_mci() {
-        let path = std::path::Path::new(
-            r"C:\Windows\ImmersiveControlPanel\SystemSettings\Assets\Guy.mp3",
-        );
+        let path =
+            std::path::Path::new(r"C:\Windows\ImmersiveControlPanel\SystemSettings\Assets\Guy.mp3");
         if !path.is_file() {
             return;
         }
@@ -1048,25 +1121,58 @@ mod tests {
         let en = ("id-en".to_string(), Lang::En);
         let ja = ("id-ja".to_string(), Lang::Ja);
         let es = ("id-es".to_string(), Lang::Es);
-        let all = [zh_cn.clone(), zh_tw.clone(), en.clone(), ja.clone(), es.clone()];
+        let all = [
+            zh_cn.clone(),
+            zh_tw.clone(),
+            en.clone(),
+            ja.clone(),
+            es.clone(),
+        ];
 
         // 简中：优先简中人声。
-        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &all).as_deref(), Some("id-zh-cn"));
+        assert_eq!(
+            pick_voice_for_lang(Lang::ZhCn, &all).as_deref(),
+            Some("id-zh-cn")
+        );
         // 繁中：优先繁中人声。
-        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &all).as_deref(), Some("id-zh-tw"));
+        assert_eq!(
+            pick_voice_for_lang(Lang::ZhTw, &all).as_deref(),
+            Some("id-zh-tw")
+        );
         // 英文 / 日语 / 西班牙语：各优先同语种人声。
-        assert_eq!(pick_voice_for_lang(Lang::En, &all).as_deref(), Some("id-en"));
-        assert_eq!(pick_voice_for_lang(Lang::Ja, &all).as_deref(), Some("id-ja"));
-        assert_eq!(pick_voice_for_lang(Lang::Es, &all).as_deref(), Some("id-es"));
+        assert_eq!(
+            pick_voice_for_lang(Lang::En, &all).as_deref(),
+            Some("id-en")
+        );
+        assert_eq!(
+            pick_voice_for_lang(Lang::Ja, &all).as_deref(),
+            Some("id-ja")
+        );
+        assert_eq!(
+            pick_voice_for_lang(Lang::Es, &all).as_deref(),
+            Some("id-es")
+        );
 
         // 本机只有繁中人声：繁中档照常挑到；简中档退繁中（同是普通话，能出声）。
         let tw_only = [zh_tw.clone()];
-        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &tw_only).as_deref(), Some("id-zh-tw"));
-        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &tw_only).as_deref(), Some("id-zh-tw"));
+        assert_eq!(
+            pick_voice_for_lang(Lang::ZhTw, &tw_only).as_deref(),
+            Some("id-zh-tw")
+        );
+        assert_eq!(
+            pick_voice_for_lang(Lang::ZhCn, &tw_only).as_deref(),
+            Some("id-zh-tw")
+        );
         // 本机只有简中人声：繁中档退简中（拍板口径：找不到 zh-TW/zh-HK 退 zh-CN）。
         let cn_only = [zh_cn.clone()];
-        assert_eq!(pick_voice_for_lang(Lang::ZhTw, &cn_only).as_deref(), Some("id-zh-cn"));
-        assert_eq!(pick_voice_for_lang(Lang::ZhCn, &cn_only).as_deref(), Some("id-zh-cn"));
+        assert_eq!(
+            pick_voice_for_lang(Lang::ZhTw, &cn_only).as_deref(),
+            Some("id-zh-cn")
+        );
+        assert_eq!(
+            pick_voice_for_lang(Lang::ZhCn, &cn_only).as_deref(),
+            Some("id-zh-cn")
+        );
 
         // 本机一个中文/英文人声都没有：各档全部回 None（系统默认人声）。
         let empty: [(String, Lang); 0] = [];
@@ -1077,14 +1183,16 @@ mod tests {
         assert_eq!(pick_voice_for_lang(Lang::Es, &empty), None);
         let english_only = [en.clone()];
         assert_eq!(pick_voice_for_lang(Lang::ZhCn, &english_only), None);
-        assert_eq!(pick_voice_for_lang(Lang::En, &english_only).as_deref(), Some("id-en"));
+        assert_eq!(
+            pick_voice_for_lang(Lang::En, &english_only).as_deref(),
+            Some("id-en")
+        );
         // 日语/西班牙语不跨语种退让：别的语种人声念日语/西语基本无声，
         // 宁可回系统默认人声。
         let no_ja_es = [zh_cn.clone(), en.clone()];
         assert_eq!(pick_voice_for_lang(Lang::Ja, &no_ja_es), None);
         assert_eq!(pick_voice_for_lang(Lang::Es, &no_ja_es), None);
     }
-
 
     // ---------------- 提示音音量（2.4） ----------------
 
@@ -1114,7 +1222,11 @@ mod tests {
     #[test]
     fn percent_maps_to_mci_volume_scale() {
         assert_eq!(imp::mci_volume(1), 10, "刻度下限 1 → 10");
-        assert_eq!(imp::mci_volume(50), 500, "线性映射：界面 1–100 → MCI 0–1000");
+        assert_eq!(
+            imp::mci_volume(50),
+            500,
+            "线性映射：界面 1–100 → MCI 0–1000"
+        );
         assert_eq!(imp::mci_volume(100), 1000, "刻度上限 100 → 1000");
         assert_eq!(imp::mci_volume(0), 10, "越界值钳回下限");
         assert_eq!(imp::mci_volume(255), 1000, "越界值钳回上限");
@@ -1122,17 +1234,21 @@ mod tests {
 
     // ---------------- 打断式朗读的标志位（第 2 波） ----------------
 
-    /// 普通语音保持 0（同步念完才回来，与现状完全一致）；打断式语音用
-    /// 「异步发起（SPF_ASYNC=1）+ 念前清队（SPF_PURGEBEFORESPEAK=2）」组合——
+    /// 普通语音仅带 SPF_IS_NOT_XML（防止提醒文本被当作 XML/SSML 解析）；
+    /// 打断式语音在此基础上叠加「异步发起（SPF_ASYNC）+ 念前清队（SPF_PURGEBEFORESPEAK）」——
     /// 打断正在念的前一句，同时让发声线程不再被这一句堵住。
     #[test]
     fn speak_flags_enable_async_purge_only_for_interrupt() {
-        use windows::Win32::Media::Speech::{SPF_ASYNC, SPF_PURGEBEFORESPEAK};
-        assert_eq!(imp::speak_flags(false), 0, "普通语音标志不变");
+        use windows::Win32::Media::Speech::{SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK};
+        assert_eq!(
+            imp::speak_flags(false),
+            SPF_IS_NOT_XML.0 as u32,
+            "普通语音带 SPF_IS_NOT_XML 防 SSML 注入"
+        );
         assert_eq!(
             imp::speak_flags(true),
-            (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32,
-            "打断式＝异步 + 念前清队"
+            (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0) as u32,
+            "打断式＝异步 + 念前清队 + SPF_IS_NOT_XML"
         );
     }
 
@@ -1185,9 +1301,8 @@ mod tests {
                 "缩放后的 WAV 应能播放"
             );
         }
-        let mp3 = std::path::Path::new(
-            r"C:\Windows\ImmersiveControlPanel\SystemSettings\Assets\Guy.mp3",
-        );
+        let mp3 =
+            std::path::Path::new(r"C:\Windows\ImmersiveControlPanel\SystemSettings\Assets\Guy.mp3");
         if mp3.is_file() {
             let outcome = imp::play_with_volume(mp3, 30);
             // 别一直占着这个文件。

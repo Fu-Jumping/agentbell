@@ -172,12 +172,27 @@ mod tests {
     fn event_label_has_three_language_variant() {
         use crate::i18n::Lang;
         for event in ["completed", "needs_input", "error", "usage", "notify"] {
-            assert_eq!(crate::i18n::event_label_for(event, Lang::ZhCn), event_label(event));
+            assert_eq!(
+                crate::i18n::event_label_for(event, Lang::ZhCn),
+                event_label(event)
+            );
         }
-        assert_eq!(crate::i18n::event_label_for("completed", Lang::En), "Completed");
-        assert_eq!(crate::i18n::event_label_for("needs_input", Lang::ZhTw), "待處理");
-        assert_eq!(crate::i18n::event_label_for("usage", Lang::ZhTw), "用量警報");
-        assert_eq!(crate::i18n::event_label_for("unknown-kind", Lang::En), "Notice");
+        assert_eq!(
+            crate::i18n::event_label_for("completed", Lang::En),
+            "Completed"
+        );
+        assert_eq!(
+            crate::i18n::event_label_for("needs_input", Lang::ZhTw),
+            "待處理"
+        );
+        assert_eq!(
+            crate::i18n::event_label_for("usage", Lang::ZhTw),
+            "用量警報"
+        );
+        assert_eq!(
+            crate::i18n::event_label_for("unknown-kind", Lang::En),
+            "Notice"
+        );
     }
 
     /// 语音话术的三语出口（复核第 3 条）：简中与静态 event_speech 逐字一致，
@@ -186,13 +201,31 @@ mod tests {
     fn event_speech_has_three_language_variant() {
         use crate::i18n::Lang;
         for event in ["completed", "needs_input", "error", "usage", "notify"] {
-            assert_eq!(crate::i18n::event_speech_for(event, Lang::ZhCn), event_speech(event));
+            assert_eq!(
+                crate::i18n::event_speech_for(event, Lang::ZhCn),
+                event_speech(event)
+            );
         }
-        assert_eq!(crate::i18n::event_speech_for("completed", Lang::En), "has finished");
-        assert_eq!(crate::i18n::event_speech_for("needs_input", Lang::En), "needs your input");
-        assert_eq!(crate::i18n::event_speech_for("error", Lang::ZhTw), "執行出錯");
-        assert_eq!(crate::i18n::event_speech_for("usage", Lang::ZhTw), "額度快用完了");
-        assert_eq!(crate::i18n::event_speech_for("unknown-kind", Lang::En), "sent a reminder");
+        assert_eq!(
+            crate::i18n::event_speech_for("completed", Lang::En),
+            "has finished"
+        );
+        assert_eq!(
+            crate::i18n::event_speech_for("needs_input", Lang::En),
+            "needs your input"
+        );
+        assert_eq!(
+            crate::i18n::event_speech_for("error", Lang::ZhTw),
+            "執行出錯"
+        );
+        assert_eq!(
+            crate::i18n::event_speech_for("usage", Lang::ZhTw),
+            "額度快用完了"
+        );
+        assert_eq!(
+            crate::i18n::event_speech_for("unknown-kind", Lang::En),
+            "sent a reminder"
+        );
     }
 
     /// 工具确认结构是可选字段：不带它的事件 JSON（旧版 CLI / 旧留底）照常

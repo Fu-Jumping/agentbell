@@ -9,17 +9,37 @@
 
 use crate::i18n::Lang;
 // 两个平台各用只在自己那边用到的转换函数，按平台引入，避免另一边报「引入未使用」。
-#[cfg(windows)]
-use crate::i18n::lang_from_langid;
 #[cfg(not(windows))]
 use crate::i18n::lang_from_env_value;
-use std::sync::OnceLock;
+#[cfg(windows)]
+use crate::i18n::lang_from_langid;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 static RESOLVED: OnceLock<Lang> = OnceLock::new();
+static CACHED_BY_MTIME: OnceLock<Mutex<(Option<SystemTime>, Lang)>> = OnceLock::new();
 
-/// 本次运行使用的语言（进程内第一次用到时判定，之后复用）。
+/// 本次运行使用的语言（进程内第一次用到时判定，之后复用；适合命令行等短进程）。
 pub fn lang() -> Lang {
     *RESOLVED.get_or_init(resolve)
+}
+
+/// 动态语言判定：按 settings.json 修改时间缓存，适合长驻的 MCP 服务即时跟随界面语言切换。
+pub fn current_lang() -> Lang {
+    let settings_path = crate::paths::data_dir().join("settings.json");
+    let mtime = std::fs::metadata(&settings_path)
+        .and_then(|m| m.modified())
+        .ok();
+    let cache = CACHED_BY_MTIME.get_or_init(|| Mutex::new((None, resolve())));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.0 == mtime {
+            return guard.1;
+        }
+        let fresh = resolve();
+        *guard = (mtime, fresh);
+        return fresh;
+    }
+    resolve()
 }
 
 fn resolve() -> Lang {
@@ -71,6 +91,27 @@ pub fn system_lang() -> Lang {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(output) = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleLanguages"])
+                .output()
+            {
+                if output.status.success() {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    if let Some(first) = text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && *l != "(" && *l != ")")
+                    {
+                        let cleaned = first.trim_matches(|c| c == '"' || c == ',' || c == ' ');
+                        if !cleaned.is_empty() {
+                            return lang_from_env_value(cleaned);
+                        }
+                    }
+                }
+            }
+        }
         Lang::En
     }
 }
@@ -90,7 +131,11 @@ mod tests {
             ("es", Lang::Es),
         ] {
             let raw = format!(r#"{{"autostart": true, "ui_language": "{code}"}}"#);
-            assert_eq!(resolve_from_settings_json(&raw, Lang::ZhCn), lang, "设置写了 {code}");
+            assert_eq!(
+                resolve_from_settings_json(&raw, Lang::ZhCn),
+                lang,
+                "设置写了 {code}"
+            );
         }
     }
 
@@ -104,8 +149,16 @@ mod tests {
             r#"{"ui_language": "klingon"}"#,
             r#"{"ui_language": 42}"#,
         ] {
-            assert_eq!(resolve_from_settings_json(raw, Lang::Ja), Lang::Ja, "输入：{raw}");
-            assert_eq!(resolve_from_settings_json(raw, Lang::En), Lang::En, "输入：{raw}");
+            assert_eq!(
+                resolve_from_settings_json(raw, Lang::Ja),
+                Lang::Ja,
+                "输入：{raw}"
+            );
+            assert_eq!(
+                resolve_from_settings_json(raw, Lang::En),
+                Lang::En,
+                "输入：{raw}"
+            );
         }
     }
 

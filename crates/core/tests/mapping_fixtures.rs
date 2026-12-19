@@ -14,7 +14,8 @@ fn fixture(rel: &str) -> Value {
         .join("tests")
         .join("fixtures")
         .join(rel);
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读取 {} 失败：{e}", path.display()));
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("读取 {} 失败：{e}", path.display()));
     serde_json::from_str(&raw).unwrap_or_else(|e| panic!("{} 不是合法 JSON：{e}", path.display()))
 }
 
@@ -39,7 +40,13 @@ fn zcode_stop_fixture_maps_to_completed_with_fallback_title() {
 
 #[test]
 fn zcode_permission_fixture_maps_to_needs_input_with_params() {
-    let ev = map_event("zcode", "permission", &fixture("zcode/permission.json"), None).unwrap();
+    let ev = map_event(
+        "zcode",
+        "permission",
+        &fixture("zcode/permission.json"),
+        None,
+    )
+    .unwrap();
     assert_eq!(ev.event, "needs_input");
     // payload 无 message 字段时，由工具名 + tool_input 组出「要做什么＋参数」，
     // 命令做参数、助手写的 description 做理由（1.3 第 8 条），不再只报工具名。
@@ -92,7 +99,11 @@ fn workbuddy_stop_fixture_maps_to_completed() {
     assert_eq!(ev.agent, "workbuddy");
     assert_eq!(ev.title_hint.as_deref(), Some("agentbell"));
     assert!(ev.transcript_path.is_some());
-    assert!(ev.message.as_deref().unwrap_or_default().contains("7 项自检"));
+    assert!(ev
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("7 项自检"));
 }
 
 #[test]
@@ -106,7 +117,11 @@ fn workbuddy_rate_limit_fixture_is_error_not_completed() {
     .unwrap();
     assert_eq!(ev.event, "error");
     assert_eq!(ev.transient, Some(true));
-    assert!(ev.message.as_deref().unwrap_or_default().contains("频率限制"));
+    assert!(ev
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("频率限制"));
 }
 
 #[test]
@@ -219,6 +234,19 @@ fn workbuddy_permission_fixture_composes_command() {
 fn workbuddy_notification_fixture_keeps_agent_wording() {
     // Notification 类待确认只有 message、没有 tool_input：沿用助手原话，不硬凑参数。
     let ev = map_event(
+        "workbuddy",
+        "permission",
+        &fixture("workbuddy/notification.json"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ev.event, "needs_input");
+    assert!(ev.message.as_deref().is_some_and(|m| !m.trim().is_empty()));
+}
+
+#[test]
+fn claudecode_notification_fixture_keeps_agent_wording() {
+    let ev = map_event(
         "claudecode",
         "permission",
         &fixture("claudecode/notification.json"),
@@ -230,4 +258,50 @@ fn workbuddy_notification_fixture_keeps_agent_wording() {
         .as_deref()
         .unwrap_or_default()
         .contains("permission"));
+}
+
+#[test]
+fn normal_completion_mentioning_rate_limit_or_timeout_is_not_error() {
+    let payload = serde_json::json!({
+        "session_id": "s-normal",
+        "cwd": "E:/work/demo",
+        "last_assistant_message": "I refactored the overloaded method, added rate limit protection, and fixed the timed out retry test across 4 modules. All checks pass now and the documentation has been updated accordingly."
+    });
+    let ev = map_event("claudecode", "stop", &payload, None).unwrap();
+    assert_eq!(ev.event, "completed");
+}
+
+#[test]
+fn structured_error_object_and_canceled_stop_reason_map_to_error() {
+    let obj_err = serde_json::json!({
+        "session_id": "s-err",
+        "error": {"message": "upstream 503"}
+    });
+    let ev = map_event("codex", "stop", &obj_err, None).unwrap();
+    assert_eq!(ev.event, "error");
+    assert_eq!(ev.message.as_deref(), Some("upstream 503"));
+
+    let canceled = serde_json::json!({
+        "session_id": "s-cancel",
+        "stop_reason": "Canceled",
+        "last_assistant_message": "Stopped"
+    });
+    let ev = map_event("trae", "stop", &canceled, None).unwrap();
+    assert_eq!(ev.event, "error");
+}
+
+#[test]
+fn duplicate_long_params_deduplicate_after_truncation() {
+    let long_cmd = "x".repeat(120);
+    let payload = serde_json::json!({
+        "session_id": "s-dedup",
+        "tool_name": "Bash",
+        "tool_input": {
+            "command": long_cmd,
+            "path": long_cmd
+        }
+    });
+    let ev = map_event("zcode", "permission", &payload, None).unwrap();
+    let confirm = ev.tool_confirm.expect("should have tool_confirm");
+    assert_eq!(confirm.params.len(), 1, "truncation before dedup");
 }

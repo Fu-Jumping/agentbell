@@ -40,13 +40,14 @@
       if (which === "list") {
         win.agentbellShowList(mocks.list);
       } else {
-        win.agentbellShow(mocks[which]);
+        const mock = Object.hasOwn(mocks, which) ? mocks[which] : mocks.c2;
+        win.agentbellShow(mock, { autoHideSecs: 8 });
       }
       const card = doc.getElementById("card");
       card.style.animationDuration = "0.001s";
       const drain = doc.getElementById("drain");
       drain.style.animation = "none";
-      drain.style.width = "55%";
+      drain.style.transform = "scaleX(0.55)";
     });
   </script>
 </body>

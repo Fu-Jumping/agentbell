@@ -8,14 +8,8 @@
   /* ---- 主题变量：与卡片窗口（index.html）同一套，light-dark() 跟随系统深浅色 ---- */
   :root {
     color-scheme: light dark;
-    --accent: light-dark(#047857, #34d399);
-    --accent-soft: light-dark(rgba(4, 120, 87, 0.12), rgba(52, 211, 153, 0.14));
-    --accent-glow: light-dark(rgba(4, 120, 87, 0.08), rgba(52, 211, 153, 0.10));
-    --accent-ink: light-dark(#ffffff, #062018);
-    --text: light-dark(#26262c, #f5f5f7);
-    --text-title: light-dark(#16161b, #f8f8fa);
-    --text-dim: light-dark(rgba(0, 0, 0, 0.64), rgba(255, 255, 255, 0.55));
-    --text-faint: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.42));
+    --text-dim: light-dark(rgba(0, 0, 0, 0.68), rgba(255, 255, 255, 0.66));
+    --text-faint: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
     --border: light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.09));
     --border-soft: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.07));
     --bg-top: light-dark(rgba(250, 250, 252, 0.98), rgba(34, 36, 40, 0.97));
@@ -41,14 +35,8 @@
      整页固定为深色侧取值——如实降级，不假装还能跟随系统。 */
   html.no-lightdark {
     color-scheme: dark;
-    --accent: #34d399;
-    --accent-soft: rgba(52, 211, 153, 0.14);
-    --accent-glow: rgba(52, 211, 153, 0.10);
-    --accent-ink: #062018;
-    --text: #f5f5f7;
-    --text-title: #f8f8fa;
-    --text-dim: rgba(255, 255, 255, 0.55);
-    --text-faint: rgba(255, 255, 255, 0.42);
+    --text-dim: rgba(255, 255, 255, 0.66);
+    --text-faint: rgba(255, 255, 255, 0.56);
     --border: rgba(255, 255, 255, 0.09);
     --border-soft: rgba(255, 255, 255, 0.07);
     --bg-top: rgba(34, 36, 40, 0.97);
@@ -168,18 +156,26 @@
     transition: background 120ms ease, transform 120ms ease, filter 120ms ease;
   }
   button:active { transform: scale(0.97); }
+  button:focus-visible { outline: 2px solid var(--level-accent); outline-offset: 2px; }
   .primary { color: var(--level-ink); background: var(--level-accent); border-color: rgba(0, 0, 0, 0.16); }
   .primary:hover { filter: brightness(1.09); }
   .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
   .ghost:hover { background: var(--ghost-bg-hover); }
 
-  /* 点遮罩空白处的退回提示：一行小字，收回后随窗口隐藏 */
+  /* 点遮罩空白处的退回提示：加半透明深底胶囊，浅色壁纸上也清晰可读 */
   .back-hint {
     position: fixed;
-    left: 0; right: 0; bottom: 22px;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    max-width: calc(100% - 48px);
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(12, 14, 18, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     text-align: center;
     font-size: 12.5px;
-    color: rgba(255, 255, 255, 0.62);
+    color: rgba(255, 255, 255, 0.82);
     opacity: 0;
     transition: opacity 260ms ease;
     pointer-events: none;
@@ -191,11 +187,14 @@
   html.reduce-motion #veil { transition: none; }
   html.reduce-motion #panel { transition: none; }
   html.reduce-motion .back-hint { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    #veil, #panel, .back-hint, button { transition: none !important; }
+  }
 </style>
 </head>
 <body class="level-2">
   <div id="veil" title="点空白处退回"></div>
-  <main id="panel">
+  <main id="panel" role="dialog" aria-modal="true" aria-labelledby="title" aria-describedby="message">
     <div class="top">
       <div class="agent"><span id="icon"></span><span id="agent">AgentBell</span></div>
       <div class="right">
@@ -224,61 +223,61 @@
       zh_cn: {
         veil_title: "点空白处退回",
         badge_default: "提醒", time_just_now: "刚刚",
-        time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前",
-        title_waiting: "等待提醒", project_local: "本机",
+        time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前", time_day_ago: "{} 天前",
+        project_local: "本机",
         btn_open_session: "打开对话", btn_ack: "知道了",
         handoff_session: "打开对话", handoff_workspace: "打开项目",
         handoff_app: "打开窗口", handoff_directory: "打开目录",
         handoff_trae: "回到 Trae", handoff_dsh: "打开 DSH",
-        fallback_agent: "智能体", fallback_event: "提醒", fallback_title: "未命名对话",
+        fallback_agent: "智能体", fallback_title: "未命名对话",
         back_hint: "点遮罩空白处退回，这条提醒仍留在托盘待处理里"
       },
       zh_tw: {
         veil_title: "點空白處退回",
         badge_default: "提醒", time_just_now: "剛剛",
-        time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前",
-        title_waiting: "等待提醒", project_local: "本機",
+        time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前", time_day_ago: "{} 天前",
+        project_local: "本機",
         btn_open_session: "開啟對話", btn_ack: "知道了",
         handoff_session: "開啟對話", handoff_workspace: "開啟專案",
         handoff_app: "開啟視窗", handoff_directory: "開啟資料夾",
         handoff_trae: "回到 Trae", handoff_dsh: "開啟 DSH",
-        fallback_agent: "智慧型助理", fallback_event: "提醒", fallback_title: "未命名對話",
+        fallback_agent: "智慧型助理", fallback_title: "未命名對話",
         back_hint: "點遮罩空白處退回，這筆提醒仍留在系統列待處理裡"
       },
       en: {
         veil_title: "Click empty space to go back",
         badge_default: "Notice", time_just_now: "just now",
-        time_min_ago: "{} min ago", time_hour_ago: "{} hr ago",
-        title_waiting: "Waiting for reminders", project_local: "This device",
+        time_min_ago: "{} min ago", time_hour_ago: "{} hr ago", time_day_ago: "{} d ago",
+        project_local: "This device",
         btn_open_session: "Open chat", btn_ack: "Got it",
         handoff_session: "Open chat", handoff_workspace: "Open project",
         handoff_app: "Open window", handoff_directory: "Open folder",
         handoff_trae: "Back to Trae", handoff_dsh: "Open DSH",
-        fallback_agent: "Assistant", fallback_event: "Notice", fallback_title: "Unnamed conversation",
+        fallback_agent: "Assistant", fallback_title: "Unnamed conversation",
         back_hint: "Click the empty area to go back; this reminder stays in the tray pending list"
       },
       ja: {
         veil_title: "空いている場所をクリックして戻る",
         badge_default: "通知", time_just_now: "たった今",
-        time_min_ago: "{} 分前", time_hour_ago: "{} 時間前",
-        title_waiting: "通知を待機中", project_local: "この PC",
+        time_min_ago: "{} 分前", time_hour_ago: "{} 時間前", time_day_ago: "{} 日前",
+        project_local: "この PC",
         btn_open_session: "チャットを開く", btn_ack: "確認",
         handoff_session: "チャットを開く", handoff_workspace: "プロジェクトを開く",
         handoff_app: "ウィンドウを開く", handoff_directory: "フォルダーを開く",
         handoff_trae: "Trae に戻る", handoff_dsh: "DSH を開く",
-        fallback_agent: "アシスタント", fallback_event: "通知", fallback_title: "無題の会話",
+        fallback_agent: "アシスタント", fallback_title: "無題の会話",
         back_hint: "空いている場所をクリックして戻ります。この通知はトレイの未対応リストに残ります"
       },
       es: {
         veil_title: "Haz clic en un espacio vacío para volver",
         badge_default: "Aviso", time_just_now: "ahora mismo",
-        time_min_ago: "hace {} min", time_hour_ago: "hace {} h",
-        title_waiting: "Esperando recordatorios", project_local: "Este equipo",
+        time_min_ago: "hace {} min", time_hour_ago: "hace {} h", time_day_ago: "hace {} d",
+        project_local: "Este equipo",
         btn_open_session: "Abrir chat", btn_ack: "Entendido",
         handoff_session: "Abrir chat", handoff_workspace: "Abrir proyecto",
         handoff_app: "Abrir ventana", handoff_directory: "Abrir carpeta",
         handoff_trae: "Volver a Trae", handoff_dsh: "Abrir DSH",
-        fallback_agent: "Asistente", fallback_event: "Aviso", fallback_title: "Conversación sin título",
+        fallback_agent: "Asistente", fallback_title: "Conversación sin título",
         back_hint: "Haz clic en un espacio vacío para volver; este recordatorio sigue en la lista de pendientes de la bandeja"
       }
     };
@@ -299,12 +298,25 @@
       const HTML_LANG = { zh_cn: "zh-CN", zh_tw: "zh-TW", en: "en", ja: "ja", es: "es" };
       document.documentElement.lang = HTML_LANG[uiLang] || "zh-CN";
     }
+    function relocalizeMask(reminder) {
+      document.getElementById("agent").textContent = reminder.agent_name || tr("fallback_agent");
+      document.getElementById("badge").textContent = reminder.event_label || tr("badge_default");
+      document.getElementById("title").textContent = reminder.title || tr("fallback_title");
+      document.getElementById("message").textContent = (reminder.message || "").trim();
+      document.getElementById("project").textContent = reminder.project || tr("project_local");
+      document.getElementById("time").textContent = relativeTime(reminder.occurred_at);
+      const label = agentHandoffLabel(reminder.agent) || handoffLabel(reminder.handoff) || "";
+      const openBtn = document.getElementById("open");
+      openBtn.textContent = label || tr("btn_open_session");
+      openBtn.style.display = label || reminder.cwd ? "" : "none";
+      openBtn.title = label || "";
+    }
     window.agentbellLang = function (code) {
       const next = I18N[code] ? code : "zh_cn";
       if (next === uiLang) return;
       uiLang = next;
       applyI18nDom();
-      if (lastMaskData) window.agentbellMask(lastMaskData);
+      if (lastMaskData) relocalizeMask(lastMaskData);
     };
 
     const ICONS = {
@@ -357,7 +369,8 @@
       const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
       if (seconds < 60) return tr("time_just_now");
       if (seconds < 3600) return trf("time_min_ago", Math.floor(seconds / 60));
-      return trf("time_hour_ago", Math.floor(seconds / 3600));
+      if (seconds < 86400) return trf("time_hour_ago", Math.floor(seconds / 3600));
+      return trf("time_day_ago", Math.floor(seconds / 86400));
     }
 
     // 宿主在升级展示与收起时调用：reminder = 提醒数据，null = 收起复位。
@@ -398,8 +411,13 @@
     document.getElementById("open").addEventListener("click", () =>
       invoke("mask_open", { id: shownId })
     );
-    // 点遮罩任意空白处（暗幕）退回：收起，这一条不再自动重试。
+    // 点遮罩任意空白处（暗幕）或按 Escape 退回：收起，这一条不再自动重试。
     document.getElementById("veil").addEventListener("click", () => invoke("mask_back"));
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && document.body.classList.contains("on")) {
+        invoke("mask_back");
+      }
+    });
   </script>
 </body>
 </html>

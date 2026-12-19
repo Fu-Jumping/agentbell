@@ -25,11 +25,17 @@ fn skill_markdown_maps_lang_to_file() {
 #[test]
 fn both_skill_files_have_frontmatter_and_all_five_tools() {
     for (name, md) in [("zh-CN", SKILL_MD_ZH), ("en", SKILL_MD_EN)] {
-        assert!(md.starts_with("---\n"), "{name} 缺 frontmatter 开头");
+        assert!(
+            md.starts_with("---\n") || md.starts_with("---\r\n"),
+            "{name} 缺 frontmatter 开头"
+        );
         assert!(md.contains("name: agentbell-notify"), "{name} 缺 name:");
         assert!(md.contains("description:"), "{name} 缺 description:");
         for tool in ["notify", "status", "ack", "list_pending", "mute"] {
-            assert!(md.contains(&format!("`{tool}`")), "{name} 没提到工具 `{tool}`");
+            assert!(
+                md.contains(&format!("`{tool}`")),
+                "{name} 没提到工具 `{tool}`"
+            );
         }
     }
 }

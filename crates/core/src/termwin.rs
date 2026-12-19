@@ -75,9 +75,14 @@ const TERMINAL_EXES: &[&str] = &[
 /// 自带终端的编辑器（如 Sublime、Nova 的用户自报家门）。匹配与内置名单
 /// 同一套「路径以名单里的名字结尾」口径，大小写差异由调用方归一。
 fn process_matches_list(process: &str, extras: &[String]) -> bool {
-    let path_suffix = |exe: &str| match process.strip_suffix(exe) {
-        Some(prefix) => prefix.is_empty() || prefix.ends_with('\\') || prefix.ends_with('/'),
-        None => false,
+    let path_suffix = |exe: &str| {
+        if exe.is_empty() {
+            return false;
+        }
+        match process.strip_suffix(exe) {
+            Some(prefix) => prefix.is_empty() || prefix.ends_with('\\') || prefix.ends_with('/'),
+            None => false,
+        }
     };
     TERMINAL_EXES.iter().any(|exe| path_suffix(exe))
         || extras
@@ -113,7 +118,7 @@ pub fn agent_runs_in_terminal(agent: &str) -> bool {
         .any(|known| known == &agent.trim().to_lowercase())
 }
 
-/// 路径的归一化：小写、斜杠统一为反斜杠、去掉首尾空白与结尾分隔符。
+/// 路径的归一化：小写、斜杠统一为反斜杠、去掉首尾空白与结尾分隔符（保留盘符根如 `c:\`）。
 /// 标题与目录两侧都用它，`E:\x\y`、`e:/x/y`、`E:/x/y\` 才能对上。
 fn normalize_path(input: &str) -> String {
     let trimmed = input.trim().trim_matches('"');
@@ -125,7 +130,47 @@ fn normalize_path(input: &str) -> String {
             c => out.push(c),
         }
     }
-    out.trim_end_matches('\\').to_string()
+    let stripped = out.trim_end_matches('\\');
+    if stripped.len() == 2
+        && stripped.as_bytes()[0].is_ascii_alphabetic()
+        && stripped.as_bytes()[1] == b':'
+        && out.len() > 2
+    {
+        format!("{stripped}\\")
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// 检查 needle 在 haystack 中出现时，前后边界是否符合路径/词语边界，
+/// 避免 `e:\work\app` 误中 `e:\work\app-v2`、或短目录 `ai` 误中 `gmail`/`main.rs`。
+fn contains_bounded(haystack: &str, needle: &str, is_path: bool) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let is_path_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let before = haystack[..pos].chars().next_back();
+        let after = haystack[end..].chars().next();
+        let before_ok = match before {
+            None => true,
+            Some(c) if is_path => !(c.is_alphanumeric() || c == '_'),
+            Some(c) => !is_path_word(c),
+        };
+        let after_ok = match after {
+            None => true,
+            Some(c) if is_path => !is_path_word(c),
+            Some(c) => !is_path_word(c),
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        start = pos + needle.chars().next().map(char::len_utf8).unwrap_or(1);
+    }
+    false
 }
 
 /// 把标题里的 MSYS 风格路径段（Git Bash 的 `/e/work/…`）换成 Windows 形态
@@ -169,16 +214,15 @@ fn msys_path_to_windows(title: &str) -> String {
     out
 }
 
-/// 项目目录的末级文件夹名（小写）。太短的名字（单个字符）做标题匹配只会
+/// 项目目录的末级文件夹名（小写，跨平台拆分 `/` 与 `\`）。太短的名字（单个字符）做标题匹配只会
 /// 误中一堆无关窗口，按「对不上」处理。
 pub fn folder_name(cwd: &str) -> String {
-    let name = std::path::Path::new(cwd.trim())
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    (name.chars().count() >= 2).then_some(name).unwrap_or_default()
+    let name = crate::util::path_last_segment(cwd).to_lowercase();
+    if name.chars().count() >= 2 {
+        name
+    } else {
+        String::new()
+    }
 }
 
 /// 终端窗口匹配规则（第 7 波 terminal-match-rules）。
@@ -187,21 +231,12 @@ pub fn folder_name(cwd: &str) -> String {
 /// /编辑器进程（内置名单 + 补充名单）拥有的窗口——记事本、浏览器这类标题
 /// 碰巧带项目文件夹名的窗口不再误中；`extra_exes` 是用户补充的常用编辑器
 /// /终端程序名，与内置名单同一套「路径以名单里的名字结尾」口径。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchRules {
     /// 严格模式：非已知终端/编辑器进程的窗口一律不算候选。
     pub strict: bool,
     /// 用户补充的程序名清单（如 `idea64.exe`、`warp.exe`），比对前转小写。
     pub extra_exes: Vec<String>,
-}
-
-impl Default for MatchRules {
-    fn default() -> Self {
-        Self {
-            strict: false,
-            extra_exes: Vec::new(),
-        }
-    }
 }
 
 impl MatchRules {
@@ -234,16 +269,19 @@ pub fn match_window_with_rules(
         return None;
     }
     let title_norm = normalize_path(&probe.title);
-    if title_norm.contains(&cwd_norm) {
+    if cwd_norm.len() >= 4 && contains_bounded(&title_norm, &cwd_norm, true) {
         return Some(MatchTier::ExactPath);
     }
     // Git Bash 的标题是 MSYS 路径，先换算再试一遍完整路径匹配。
     let title_msys = normalize_path(&msys_path_to_windows(&probe.title));
-    if title_msys != title_norm && title_msys.contains(&cwd_norm) {
+    if cwd_norm.len() >= 4
+        && title_msys != title_norm
+        && contains_bounded(&title_msys, &cwd_norm, true)
+    {
         return Some(MatchTier::ExactPath);
     }
     let folder = folder_name(cwd);
-    if !folder.is_empty() && title_norm.contains(&folder) {
+    if !folder.is_empty() && contains_bounded(&title_norm, &folder, false) {
         return Some(MatchTier::FolderName);
     }
     if rules.process_is_known(&probe.process) {
@@ -328,8 +366,12 @@ mod tests {
             r"C:\Program Files\WindowsApps\...\WindowsTerminal.exe"
         ));
         assert!(is_known_terminal_process(r"C:\Windows\system32\cmd.exe"));
-        assert!(is_known_terminal_process(r"C:\Program Files\Git\usr\bin\mintty.exe"));
-        assert!(is_known_terminal_process(r"E:\Apps\Microsoft VS Code\Code.exe"));
+        assert!(is_known_terminal_process(
+            r"C:\Program Files\Git\usr\bin\mintty.exe"
+        ));
+        assert!(is_known_terminal_process(
+            r"E:\Apps\Microsoft VS Code\Code.exe"
+        ));
         assert!(is_known_terminal_process(r"E:\...\Trae CN\Trae CN.exe"));
         // 大小写差异要吃下（枚举时已转小写，这里再兜一层）。
         assert!(is_known_terminal_process(r"C:\TOOLS\Alacritty.EXE"));
@@ -370,7 +412,10 @@ mod tests {
             "MINGW64:E:\\project\\demo"
         );
         assert_eq!(msys_path_to_windows("/e/x"), "E:\\x");
-        assert_eq!(msys_path_to_windows("bash - /c/Users me"), "bash - C:\\Users me");
+        assert_eq!(
+            msys_path_to_windows("bash - /c/Users me"),
+            "bash - C:\\Users me"
+        );
         // 网址里的 /a/ 不该被误当盘符。
         assert_eq!(msys_path_to_windows("https://a/b"), "https://a/b");
         assert_eq!(msys_path_to_windows("plain title"), "plain title");
@@ -413,7 +458,10 @@ mod tests {
         // VS Code 系窗口标题的默认形态：「文件名 - 文件夹名 - Visual Studio Code」。
         assert_eq!(
             match_window(
-                &probe("main.rs - agentbell - Visual Studio Code", r"E:\VS Code\Code.exe"),
+                &probe(
+                    "main.rs - agentbell - Visual Studio Code",
+                    r"E:\VS Code\Code.exe"
+                ),
                 CWD
             ),
             Some(MatchTier::FolderName)
@@ -429,12 +477,24 @@ mod tests {
     fn known_terminal_without_title_match_counts_only_as_last_tier() {
         // 默认标题的 PowerShell 窗口：标题只有应用名，进程认得出是终端。
         assert_eq!(
-            match_window(&probe("Windows PowerShell", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"), r"E:\proj"),
+            match_window(
+                &probe(
+                    "Windows PowerShell",
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+                ),
+                r"E:\proj"
+            ),
             Some(MatchTier::KnownTerminal)
         );
         // cmd 自己的默认标题是它的完整路径，不含项目目录。
         assert_eq!(
-            match_window(&probe(r"C:\Windows\system32\cmd.exe", r"C:\Windows\system32\cmd.exe"), r"E:\proj"),
+            match_window(
+                &probe(
+                    r"C:\Windows\system32\cmd.exe",
+                    r"C:\Windows\system32\cmd.exe"
+                ),
+                r"E:\proj"
+            ),
             Some(MatchTier::KnownTerminal)
         );
         // 非终端进程 + 标题对不上：完全不算候选。
@@ -463,9 +523,9 @@ mod tests {
     #[test]
     fn pick_best_prefers_exact_path_over_folder_over_known_terminal() {
         let probes = vec![
-            probe("e:/proj/demo - pwsh", "pwsh.exe"),            // 完整路径
+            probe("e:/proj/demo - pwsh", "pwsh.exe"), // 完整路径
             probe("demo - Visual Studio Code", r"C:\Code\Code.exe"), // 文件夹名
-            probe("Windows PowerShell", r"C:\...\powershell.exe"),   // 仅终端
+            probe("Windows PowerShell", r"C:\...\powershell.exe"), // 仅终端
         ];
         assert_eq!(
             pick_best_window(&probes, r"E:\proj\demo"),
@@ -502,7 +562,10 @@ mod tests {
         // 两扇终端标题都对不上项目：不知道是哪扇，不猜，退回打开目录。
         let probes = vec![
             probe("Windows PowerShell", r"C:\...\powershell.exe"),
-            probe(r"C:\Windows\system32\cmd.exe", r"C:\Windows\system32\cmd.exe"),
+            probe(
+                r"C:\Windows\system32\cmd.exe",
+                r"C:\Windows\system32\cmd.exe",
+            ),
         ];
         assert_eq!(pick_best_window(&probes, r"E:\proj\demo"), None);
         // 只有一扇对不上标题的终端时才按已知终端档切过去。
@@ -533,17 +596,29 @@ mod tests {
         assert!(is_known_terminal_process(
             r"D:\tools\PyCharm 2024.1\bin\pycharm64.exe"
         ));
-        assert!(is_known_terminal_process(r"E:\...\WebStorm\bin\webstorm64.exe"));
-        assert!(is_known_terminal_process(r"E:\...\GoLand 2024.2\bin\goland64.exe"));
+        assert!(is_known_terminal_process(
+            r"E:\...\WebStorm\bin\webstorm64.exe"
+        ));
+        assert!(is_known_terminal_process(
+            r"E:\...\GoLand 2024.2\bin\goland64.exe"
+        ));
         assert!(is_known_terminal_process(r"E:\...\CLion\bin\clion64.exe"));
         assert!(is_known_terminal_process(r"E:\...\Rider\bin\rider64.exe"));
-        assert!(is_known_terminal_process(r"E:\...\PhpStorm\bin\phpstorm64.exe"));
-        assert!(is_known_terminal_process(r"E:\...\RubyMine\bin\rubymine64.exe"));
-        assert!(is_known_terminal_process(r"E:\...\DataGrip\bin\datagrip64.exe"));
+        assert!(is_known_terminal_process(
+            r"E:\...\PhpStorm\bin\phpstorm64.exe"
+        ));
+        assert!(is_known_terminal_process(
+            r"E:\...\RubyMine\bin\rubymine64.exe"
+        ));
+        assert!(is_known_terminal_process(
+            r"E:\...\DataGrip\bin\datagrip64.exe"
+        ));
         assert!(is_known_terminal_process(
             r"C:\Program Files\Android\Android Studio\bin\studio64.exe"
         ));
-        assert!(is_known_terminal_process(r"C:\Users\me\AppData\Local\warp\warp.exe"));
+        assert!(is_known_terminal_process(
+            r"C:\Users\me\AppData\Local\warp\warp.exe"
+        ));
         // 结尾必须是整段名字：`myidea64.exe` 不能因为以 `idea64.exe` 结尾就算成 IDEA。
         assert!(!is_known_terminal_process(r"E:\Apps\myidea64.exe"));
     }
@@ -556,9 +631,14 @@ mod tests {
             &extras,
             r"C:\Program Files\Sublime Text\sublime_text.exe"
         ));
-        assert!(is_known_terminal_process_with(&extras, r"C:\SUBLIME_TEXT.EXE"));
+        assert!(is_known_terminal_process_with(
+            &extras,
+            r"C:\SUBLIME_TEXT.EXE"
+        ));
         // 没配补充名单时同样的进程不算（内置名单没有它）。
-        assert!(!is_known_terminal_process(r"C:\Program Files\Sublime Text\sublime_text.exe"));
+        assert!(!is_known_terminal_process(
+            r"C:\Program Files\Sublime Text\sublime_text.exe"
+        ));
         // 大小写差异在比对前归一。
         assert!(is_known_terminal_process_with(
             &extras,
@@ -575,8 +655,10 @@ mod tests {
     fn strict_rules_exclude_unknown_process_windows() {
         const CWD: &str = r"E:\Work\agentbell";
         let loose = MatchRules::default();
-        let mut strict = MatchRules::default();
-        strict.strict = true;
+        let strict = MatchRules {
+            strict: true,
+            ..Default::default()
+        };
 
         // 记事本标题碰巧带文件夹名：宽松模式按文件夹名档算（改动前的误中现象），
         // 严格模式一律不算候选。
@@ -601,9 +683,10 @@ mod tests {
         );
 
         // 补充名单让小众编辑器在严格模式下同样算已知：不配就不算。
-        let mut strict_with_extras = MatchRules::default();
-        strict_with_extras.strict = true;
-        strict_with_extras.extra_exes = vec!["sublime_text.exe".to_string()];
+        let strict_with_extras = MatchRules {
+            strict: true,
+            extra_exes: vec!["sublime_text.exe".to_string()],
+        };
         let sublime = probe("agentbell - Sublime Text", r"C:\...\sublime_text.exe");
         assert_eq!(
             match_window_with_rules(&sublime, CWD, &strict_with_extras),
@@ -633,8 +716,10 @@ mod tests {
         );
 
         // 严格模式：记事本出局，只剩已知终端。
-        let mut strict = MatchRules::default();
-        strict.strict = true;
+        let strict = MatchRules {
+            strict: true,
+            ..Default::default()
+        };
         assert_eq!(
             pick_best_window_with_rules(&probes, r"E:\proj\demo", &strict),
             Some((0, MatchTier::FolderName)),
@@ -643,9 +728,10 @@ mod tests {
 
         // 补充名单让名单外的编辑器参与排序：严格模式下，未登记程序名的窗口
         // 即使标题含完整路径也不算候选；登记进补充名单后按完整路径挑中。
-        let mut strict_with_extras = MatchRules::default();
-        strict_with_extras.strict = true;
-        strict_with_extras.extra_exes = vec!["sublime_text.exe".to_string()];
+        let strict_with_extras = MatchRules {
+            strict: true,
+            extra_exes: vec!["sublime_text.exe".to_string()],
+        };
         let outsider = vec![probe(
             "E:/proj/demo — Sublime Text",
             r"C:\Program Files\Sublime Text\sublime_text.exe",
@@ -665,7 +751,10 @@ mod tests {
     fn agent_is_terminal_first_matches_case_insensitive() {
         let list = vec!["codex".to_string(), "mybot".to_string()];
         assert!(agent_is_terminal_first("codex", &list));
-        assert!(agent_is_terminal_first("Codex", &list), "大小写写歪也认得出");
+        assert!(
+            agent_is_terminal_first("Codex", &list),
+            "大小写写歪也认得出"
+        );
         assert!(agent_is_terminal_first(" codex ", &list), "首尾空白不影响");
         assert!(!agent_is_terminal_first("workbuddy", &list));
         assert!(!agent_is_terminal_first("", &list));

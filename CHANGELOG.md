@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- Restricted local IPC access to the current user: Windows named pipe now applies an explicit owner-only SDDL (`D:P(A;;GA;;;{sid})`), `reject_remote_clients(true)`, and QoS flags; Unix domain sockets use `0o600` permissions inside `0o700` data subdirectories.
+- Added strict Content Security Policy (CSP) in `crates/gui/tauri.conf.json`, removed unused Tauri capabilities (`notification:default`, `global-shortcut:default`), restricted privileged `main_*` / settings commands to the settings window, and constrained custom sound paths to the managed `sounds/` directory with MP3 magic checks.
+- Hardened process launches and hook command generation against argument injection and control characters (`Command::args` argument vectors, `is_safe_local_dir_path`, trusted session ID checks rejecting `adhoc-`/`cli-`, envelope-key protection, and `cmd /C` quoting), plus removed HTML injection (`innerHTML`) in settings `data-i18n-html` rendering.
+- Bounded untrusted input sizes across IPC (512 KiB), MCP stdin (2 MiB), CLI `run_hook` stdin (4 MiB / 2 s timeout), spool replay (256 KiB), settings import (1 MiB), WAV processing (10 MiB), and child-process stdout/stderr drain (1 MiB), with log rotation at 5 MiB.
+
+### Changed
+
+- Hardened CI (`.github/workflows/ci.yml`) with read-only permissions, concurrency cancellation, a `lint` job (`cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`), a 3-OS `cargo test --workspace --locked` matrix, and archive + `SHA256SUMS.txt` artifact uploads on Windows, macOS, and Linux.
+- Updated `scripts/package.ps1` and `scripts/package.sh` to use `--locked`, detect Windows architecture dynamically (`win-x64` / `win-arm64`), set `COPYFILE_DISABLE=1` on Unix tarballs, bundle `CHANGELOG.md` / `CONTRIBUTING*.md` / `SECURITY.md` when present, document exact Unix install paths and Windows `uninstall-app --yes`, and generate `SHA256SUMS.txt`.
+- Centralized Windows Registry autostart helpers in `agentbell_core::autostart`, atomic writes with `fsync` + retry in `agentbell_core::util::atomic_write`, and backup-snapshot preservation (retaining the first pre-install snapshot with FNV-1a hashed filenames) in `agentbell-cli`.
+- Updated paired EN/ZH documentation (`README`, `docs/cross-platform.md`, `skills/agentbell-notify/SKILL.md`), `SECURITY.md`, and this changelog to reflect current behavior, 5-language UI, full `data_dir` inventory, and CI/packaging workflows.
+
+### Fixed
+
+- Fixed MCP JSON-RPC 2.0 compliance (proper `-32700` / `-32600` / `-32602` errors, `2025-03-26` / `2024-11-05` version negotiation, `notify`/`mute` validation, `ok: false` propagation, dynamic language reading).
+- Fixed GUI backend concurrency and resource bugs: poison-recovering mutexes, pipe listener pre-creation with `Semaphore(32)`, startup spool replay ordering, graceful `settings::flush_pending_saves()` and single-instance handle/lock release on exit, RAII COM guards, SAPI `SPF_IS_NOT_XML` escaping, `spawn_blocking` offloading for disk/voice/dialog calls, O(N) agents/projects summary, and 5-second quota cache.
+- Fixed CLI integration bugs across Codex, DSH (`--profile` support, CLI/patch health checks), Trae, Qoder CN, ZCode (`--dry-run` uninstall parity), `doctor` temp-file cleanup and dual Trae+CC warning, `uninstall-app` cleanup retries and conservative purge refusal, `mute` default 30 min, and 5-language i18n audit coverage (including `gui/pipe.rs` and `gui/win.rs`).
+- Fixed frontend UI accessibility, privacy, localization, and interaction defects across all 5 HTML pages: keyboard-accessible controls and `:focus-visible`, `prefers-reduced-motion`, WCAG contrast upgrades, GPU `scaleX` progress drain, startup privacy-flash race in `settings.html`, safe save/load error recovery, pagination dedup, hotkey status refresh, timer cleanup, and EN/ES/JA/ZH copy fixes.
+- Fixed CRLF/LF YAML frontmatter handling in `skill_md_tests`, fenced-code-block skipping in `docs_pairs`, and all workspace Clippy warnings.
+
 ## [0.1.0] - 2026-12-17
 
 First public release. AgentBell tells you — with a pop-up card, a sound and a voice announcement — when an AI coding assistant finishes a task, waits for your confirmation or runs into an error, so you can step away from the terminal without losing track of it. Windows is fully supported today; the macOS and Linux code paths are in place and pending on-device verification (see `docs/cross-platform.md`).

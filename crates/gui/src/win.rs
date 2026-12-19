@@ -6,61 +6,105 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
 
-// ---------------- 单实例 ----------------
+// ---------------- 单实例与窗口鉴权 ----------------
+
+/// 仅允许主设置窗口调用敏感的设置/历史/控制命令，防止其他只读展示窗口越权调用。
+pub(crate) fn require_settings_window(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "settings" {
+        Ok(())
+    } else {
+        Err("forbidden window".into())
+    }
+}
+
+#[cfg(windows)]
+static SINGLE_INSTANCE_HANDLE: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
 
 #[cfg(windows)]
 pub fn acquire_single_instance() -> bool {
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
     use windows::core::HSTRING;
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
     let name = HSTRING::from(agentbell_core::paths::instance_name());
-    // 上一个实例收到 quit 后释放互斥量需要一点时间：短暂重试，避免重启抢跑。
+    // 上一个实例收到 quit 后释放互斥量需要一点时间：每次重试前必须关闭已有句柄，否则自身会一直占住互斥量！
     for _ in 0..10 {
         match unsafe { CreateMutexW(None, false, &name) } {
             Ok(handle) => {
                 let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
                 if !already {
-                    // HANDLE 是裸句柄（Copy）：不关闭即持有，互斥量随进程存活。
-                    let _ = handle;
+                    SINGLE_INSTANCE_HANDLE.store(handle.0 as isize, Ordering::SeqCst);
                     return true;
+                }
+                unsafe {
+                    let _ = CloseHandle(handle);
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
-            Err(_) => return true,
+            Err(_) => return false,
         }
     }
     false
 }
 
-/// Unix：锁文件实现；超过 24 小时的残留锁视为上次崩溃遗留，可以抢占。
+#[cfg(windows)]
+pub fn release_single_instance() {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    let raw = SINGLE_INSTANCE_HANDLE.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = CloseHandle(HANDLE(raw as *mut core::ffi::c_void));
+        }
+    }
+}
+
+/// Unix：用 flock 文件锁实现单实例（进程正常退出或崩溃都由内核自动释放，不再锁死 24 小时）。
+#[cfg(unix)]
+static SINGLE_INSTANCE_FILE: std::sync::OnceLock<std::sync::Mutex<Option<std::fs::File>>> =
+    std::sync::OnceLock::new();
+
 #[cfg(unix)]
 pub fn acquire_single_instance() -> bool {
     use std::io::Write;
+    use std::os::unix::io::AsRawFd;
+
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+
     let path = agentbell_core::paths::lock_path();
     let _ = agentbell_core::paths::ensure_dirs();
-    let try_lock = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(std::process::id().to_string().as_bytes()))
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+    else {
+        return false;
     };
-    if try_lock().is_ok() {
-        return true;
+    let locked = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0;
+    if !locked {
+        return false;
     }
-    let stale = std::fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|at| at.elapsed().ok())
-        .map(|age| age.as_secs() > 24 * 3600)
-        .unwrap_or(false);
-    if stale {
-        let _ = std::fs::remove_file(&path);
-        return try_lock().is_ok();
+    let _ = file.set_len(0);
+    let _ = file.write_all(std::process::id().to_string().as_bytes());
+    let slot = SINGLE_INSTANCE_FILE.get_or_init(|| std::sync::Mutex::new(None));
+    *crate::state::lock_or_recover(slot) = Some(file);
+    true
+}
+
+#[cfg(unix)]
+pub fn release_single_instance() {
+    if let Some(slot) = SINGLE_INSTANCE_FILE.get() {
+        let _ = crate::state::lock_or_recover(slot).take();
     }
-    false
+    let _ = std::fs::remove_file(agentbell_core::paths::lock_path());
 }
 
 // ---------------- 窗口与托盘 ----------------
@@ -141,11 +185,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             // 左键动作可配置（第 4 波）：默认「智能切换」沿用改动前写死的规则
             // （多条待处理开列表、否则显示最后一条）；其余档固定走单一入口，
             // 与托盘菜单点了对应项完全一样。
-            let action = click_state
-                .settings
-                .lock()
-                .unwrap()
-                .tray_click_action;
+            let action = click_state.settings.lock().unwrap().tray_click_action;
             match tray_click_target(action, click_state.pending()) {
                 TrayClickTarget::ShowLast => click_state.show_last(),
                 TrayClickTarget::PendingList => click_state.open_pending_list(),
@@ -157,7 +197,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                     // 与托盘菜单「主界面」同一入口：已开着就聚焦，没开就按
                     // 记忆落点新建（概览/列表/设置三区工作台）。
                     if let Some(app) = click_state.app.get() {
-                        open_main(&app, None, None);
+                        open_main(app, None, None);
                     }
                 }
             }
@@ -179,21 +219,48 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
 
 /// 托盘右键菜单的全部文字（第 2 波三语）：按传入语言从静态词典取词。
 /// 菜单项编号（id）三语一致——点击处理只认编号，与显示文字无关。
-fn build_tray_menu(app: &AppHandle, lang: agentbell_core::i18n::Lang) -> tauri::Result<Menu<tauri::Wry>> {
+fn build_tray_menu(
+    app: &AppHandle,
+    lang: agentbell_core::i18n::Lang,
+) -> tauri::Result<Menu<tauri::Wry>> {
     use agentbell_core::i18n::{t, Key};
     use tauri::menu::Submenu;
 
     let test = MenuItem::with_id(app, "test", t(Key::TrayTest, lang), true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", t(Key::TrayShowLast, lang), true, None::<&str>)?;
-    let list = MenuItem::with_id(app, "list", t(Key::TrayPendingList, lang), true, None::<&str>)?;
+    let list = MenuItem::with_id(
+        app,
+        "list",
+        t(Key::TrayPendingList, lang),
+        true,
+        None::<&str>,
+    )?;
     // 历史提醒（4.6 第一步）：回看本机留底的过往提醒，条目可点击回到对应对话。
-    let history = MenuItem::with_id(app, "history", t(Key::TrayHistory, lang), true, None::<&str>)?;
+    let history = MenuItem::with_id(
+        app,
+        "history",
+        t(Key::TrayHistory, lang),
+        true,
+        None::<&str>,
+    )?;
     let unmute = MenuItem::with_id(app, "unmute", t(Key::TrayUnmute, lang), true, None::<&str>)?;
     let m30 = MenuItem::with_id(app, "mute30", t(Key::TrayMute30, lang), true, None::<&str>)?;
     let m60 = MenuItem::with_id(app, "mute60", t(Key::TrayMute60, lang), true, None::<&str>)?;
-    let m180 = MenuItem::with_id(app, "mute180", t(Key::TrayMute180, lang), true, None::<&str>)?;
+    let m180 = MenuItem::with_id(
+        app,
+        "mute180",
+        t(Key::TrayMute180, lang),
+        true,
+        None::<&str>,
+    )?;
     // 一键暂停（不限时）：点一下静音、再点一下恢复，不受固定时长约束（2.6）。
-    let pause = MenuItem::with_id(app, "pause", t(Key::TrayPauseResume, lang), true, None::<&str>)?;
+    let pause = MenuItem::with_id(
+        app,
+        "pause",
+        t(Key::TrayPauseResume, lang),
+        true,
+        None::<&str>,
+    )?;
     let mute_menu = Submenu::with_items(
         app,
         t(Key::TrayMute, lang),
@@ -203,10 +270,34 @@ fn build_tray_menu(app: &AppHandle, lang: agentbell_core::i18n::Lang) -> tauri::
     // 会议模式（本次任务 5 + 三区工作台）：时长三档 30 分钟/1 小时/2 小时
     // （第三档 120 分钟），菜单文字带时长；开启中点别的时长即换时长重新计时，
     // 提前结束走菜单里的「关闭会议模式」。到点自动恢复（3.7）。
-    let meeting30 = MenuItem::with_id(app, "meeting30", t(Key::TrayMeeting30, lang), true, None::<&str>)?;
-    let meeting60 = MenuItem::with_id(app, "meeting60", t(Key::TrayMeeting60, lang), true, None::<&str>)?;
-    let meeting120 = MenuItem::with_id(app, "meeting120", t(Key::TrayMeeting120, lang), true, None::<&str>)?;
-    let meeting_off = MenuItem::with_id(app, "meeting_off", t(Key::TrayMeetingOff, lang), true, None::<&str>)?;
+    let meeting30 = MenuItem::with_id(
+        app,
+        "meeting30",
+        t(Key::TrayMeeting30, lang),
+        true,
+        None::<&str>,
+    )?;
+    let meeting60 = MenuItem::with_id(
+        app,
+        "meeting60",
+        t(Key::TrayMeeting60, lang),
+        true,
+        None::<&str>,
+    )?;
+    let meeting120 = MenuItem::with_id(
+        app,
+        "meeting120",
+        t(Key::TrayMeeting120, lang),
+        true,
+        None::<&str>,
+    )?;
+    let meeting_off = MenuItem::with_id(
+        app,
+        "meeting_off",
+        t(Key::TrayMeetingOff, lang),
+        true,
+        None::<&str>,
+    )?;
     let meeting_menu = Submenu::with_items(
         app,
         t(Key::TrayMeeting, lang),
@@ -215,7 +306,13 @@ fn build_tray_menu(app: &AppHandle, lang: agentbell_core::i18n::Lang) -> tauri::
     )?;
     // 托盘「主界面」（三区工作台）：打开主界面窗口（概览/列表/设置三区工作台），
     // 已开着就聚焦，没开就按上次停留的落点新建。
-    let settings_item = MenuItem::with_id(app, "settings", t(Key::TrayMainUi, lang), true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(
+        app,
+        "settings",
+        t(Key::TrayMainUi, lang),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", t(Key::TrayQuit, lang), true, None::<&str>)?;
     Menu::with_items(
         app,
@@ -256,7 +353,10 @@ pub fn apply_language(state: &AppState) {
     // 不借用函数参数。
     let run_app = app.clone();
     let run = move || {
-        let Some(state) = run_app.try_state::<Arc<AppState>>().map(|s| s.inner().clone()) else {
+        let Some(state) = run_app
+            .try_state::<Arc<AppState>>()
+            .map(|s| s.inner().clone())
+        else {
             return;
         };
         // 1. 重建托盘菜单并刷新悬停提示（tooltip 保持纯品牌 AgentBell，
@@ -265,7 +365,7 @@ pub fn apply_language(state: &AppState) {
             match build_tray_menu(&run_app, lang) {
                 Ok(menu) => {
                     let _ = tray.set_menu(Some(menu));
-                    let _ = tray.set_tooltip(Some("AgentBell"));
+                    state.refresh_tray();
                 }
                 Err(err) => crate::pipe::log(&format!("apply_language: rebuild tray menu: {err}")),
             }
@@ -403,7 +503,9 @@ pub fn privacy_display_copy(reminder: &Reminder, hide: bool) -> Reminder {
 /// 确认带结构化字段时按语言重拼句式，参数与理由仍是外部原文；没有结构的
 /// 旧数据原样保留 message。
 pub fn localized_display(reminder: &Reminder, lang: agentbell_core::i18n::Lang) -> Reminder {
-    use agentbell_core::i18n::{translate_agent_name, translate_event_label, translate_project, translate_title};
+    use agentbell_core::i18n::{
+        translate_agent_name, translate_event_label, translate_project, translate_title,
+    };
     let mut copy = reminder.clone();
     copy.agent_name = translate_agent_name(lang, &reminder.agent_name);
     copy.event_label = translate_event_label(lang, &reminder.event_label);
@@ -431,7 +533,7 @@ fn localized_for_window(state: &AppState, reminder: &Reminder) -> Reminder {
 /// 页面脚本还没定义处理函数（刚启动、仍在加载）时静默跳过——主界面每次
 /// 新建打开与展示路径都会再补推，不会永久丢档。
 fn push_lang_once(window: &WebviewWindow, code: &str) {
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellLang && window.agentbellLang(\"{code}\");"
     ));
 }
@@ -468,7 +570,7 @@ pub fn apply_card_density(state: &AppState) {
 
 /// 把密度档推给单个卡片窗口（页面侧 agentbellDensity）。
 fn push_density_once(window: &WebviewWindow, name: &str) {
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellDensity && window.agentbellDensity(\"{name}\");"
     ));
 }
@@ -535,7 +637,7 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
     // 普通级别（已完成/普通通报）可配置成屏幕底边的轻量提示条（4.4）：
     // 一行「助手名 + 事件 + 标题」，几秒后自动滑走；待确认与出错仍走完整卡片。
     if !force_card && state.uses_light_bar(reminder) {
-        let _ = window.eval(&format!(
+        let _ = window.eval(format!(
             "window.agentbellShowBar && window.agentbellShowBar({payload});"
         ));
         let (bar_w, bar_h) = state.settings.lock().unwrap().card_density.bar_size();
@@ -553,7 +655,7 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
         state.auto_hide_secs_for(reminder)
     };
     let opts = serde_json::json!({ "autoHideSecs": auto }).to_string();
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellShow && window.agentbellShow({payload}, {opts});"
     ));
 
@@ -702,24 +804,30 @@ pub fn resolve_main_target(
     (view, tab)
 }
 
-/// 指令通道 open 参数的合法性检查（纯逻辑，测试覆盖）：视图与页签只认固定
-/// 名单，空串或缺省视为「不指定」；名单外的值返回带原因的错误，让命令行
-/// 那头能直接看到哪里写错了。
-pub fn check_open_args(view: Option<&str>, tab: Option<&str>) -> Result<(), String> {
-    for (label, given, known) in [
-        ("视图", view, &MAIN_VIEW_IDS[..]),
-        ("页签", tab, &MAIN_TAB_IDS[..]),
-    ] {
-        if let Some(value) = given.map(str::trim).filter(|s| !s.is_empty()) {
-            if !known.contains(&value) {
-                return Err(format!(
-                    "{label}只认 {}，收到「{value}」",
-                    known.join(" / ")
-                ));
-            }
+/// 指令通道 open 参数的合法性检查（五语本地化版本）。
+pub fn check_open_args_lang(
+    view: Option<&str>,
+    tab: Option<&str>,
+    lang: agentbell_core::i18n::Lang,
+) -> Result<(), String> {
+    use agentbell_core::i18n::{t1, Key};
+    if let Some(value) = view.map(str::trim).filter(|s| !s.is_empty()) {
+        if !MAIN_VIEW_IDS.contains(&value) {
+            return Err(t1(Key::PipeBadOpenView, lang, value));
+        }
+    }
+    if let Some(value) = tab.map(str::trim).filter(|s| !s.is_empty()) {
+        if !MAIN_TAB_IDS.contains(&value) {
+            return Err(t1(Key::PipeBadOpenTab, lang, value));
         }
     }
     Ok(())
+}
+
+/// 指令通道 open 参数的合法性检查（简中默认入口，兼容既有测试）。
+#[cfg(test)]
+pub fn check_open_args(view: Option<&str>, tab: Option<&str>) -> Result<(), String> {
+    check_open_args_lang(view, tab, agentbell_core::i18n::Lang::ZhCn)
 }
 
 /// 设置窗口的记忆（只在本次运行期间，不落盘）：关掉重开按它恢复上次的样子，
@@ -768,10 +876,8 @@ pub fn restore_settings_rect(
     // 重叠面积最大的那块屏就是窗口「原来所在」的屏。
     let mut best: Option<(i64, (i32, i32, u32, u32))> = None;
     for &(mx, my, mw, mh) in monitors {
-        let overlap_w =
-            i64::from(sx_end.min(mx.saturating_add(mw as i32)) - sx.max(mx)).max(0);
-        let overlap_h =
-            i64::from(sy_end.min(my.saturating_add(mh as i32)) - sy.max(my)).max(0);
+        let overlap_w = i64::from(sx_end.min(mx.saturating_add(mw as i32)) - sx.max(mx)).max(0);
+        let overlap_h = i64::from(sy_end.min(my.saturating_add(mh as i32)) - sy.max(my)).max(0);
         let area = overlap_w * overlap_h;
         if area > 0 && best.map(|(prev, _)| area > prev).unwrap_or(true) {
             best = Some((area, (mx, my, mw, mh)));
@@ -871,7 +977,8 @@ pub fn open_main(app: &AppHandle, view: Option<&str>, tab: Option<&str>) {
         if target.is_some() {
             // 页面按 get_settings_ui 读回记忆里的落点切换；页面脚本还没加载完
             // 时静默忽略，加载完读记忆同样能落到目标。
-            let _ = window.eval("window.agentbellMainRefresh && window.agentbellMainRefresh(\"goto\");");
+            let _ = window
+                .eval("window.agentbellMainRefresh && window.agentbellMainRefresh(\"goto\");");
         }
         return;
     }
@@ -890,7 +997,7 @@ pub fn main_refresh(state: &AppState, reason: &str) {
     let Some(window) = app.get_webview_window("settings") else {
         return;
     };
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellMainRefresh && window.agentbellMainRefresh(\"{reason}\");"
     ));
 }
@@ -911,13 +1018,22 @@ fn restore_settings_window(app: &AppHandle, window: &WebviewWindow) {
             .available_monitors()
             .map(|list| {
                 list.iter()
-                    .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+                    .map(|m| {
+                        let work = m.work_area();
+                        (
+                            work.position.x,
+                            work.position.y,
+                            work.size.width,
+                            work.size.height,
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
         if let Some((x, y, w, h)) = restore_settings_rect(saved, &monitors) {
-            let _ = window.set_size(tauri::PhysicalSize::new(w, h));
+            // 先定位到目标显示器再设尺寸，避免跨 DPI 显示器触发缩放畸变。
             let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+            let _ = window.set_size(tauri::PhysicalSize::new(w, h));
         }
     }
     if maximized {
@@ -984,7 +1100,7 @@ pub fn show_pending_list(state: &AppState) {
     // 界面语言（第 2 波）同理补推：页面按它切整组文案。
     push_current_lang(state, &window);
     let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellShowList && window.agentbellShowList({payload});"
     ));
     // 列表高度由前端按内容量好后回调 resize_card 调整，这里只负责显示。
@@ -1019,7 +1135,7 @@ pub fn show_history(state: &AppState) {
     // 界面语言（第 2 波）同理补推。
     push_current_lang(state, &window);
     let payload = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellShowHistory && window.agentbellShowHistory({payload});"
     ));
     let _ = window.show();
@@ -1139,7 +1255,7 @@ pub fn show_mask(state: &AppState, reminder: &Reminder) {
     // 第 2 波：展示数据按当前语言现场翻译后发页面。
     let shown = localized_for_window(state, reminder);
     let payload = serde_json::to_string(&shown).unwrap_or_else(|_| "null".into());
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellMask && window.agentbellMask({payload});"
     ));
     anchor_fullscreen_primary(&window);
@@ -1159,7 +1275,7 @@ pub fn hide_mask(state: &AppState) {
 #[cfg(windows)]
 fn hwnd_of(window: &WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
     let raw = window.hwnd().ok()?;
-    Some(windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void))
+    Some(windows::Win32::Foundation::HWND(raw.0))
 }
 
 // ---------------- 提醒界面主题（形态细节 3） ----------------
@@ -1195,7 +1311,7 @@ pub fn apply_ui_theme(state: &AppState) {
 /// 把主题档推给单个网页窗口：页面脚本还没定义 agentbellTheme（刚启动、页面
 /// 仍在加载）时静默跳过，后续展示与设置变更会再推，不会永久丢档。
 fn push_theme_once(window: &WebviewWindow, mode: &str) {
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellTheme && window.agentbellTheme(\"{mode}\");"
     ));
 }
@@ -1228,7 +1344,7 @@ pub fn apply_reduce_motion(state: &AppState) {
 
 /// 把减弱动态档推给单个网页窗口（页面侧 agentbellReduceMotion）。
 fn push_reduce_motion_once(window: &WebviewWindow, on: bool) {
-    let _ = window.eval(&format!(
+    let _ = window.eval(format!(
         "window.agentbellReduceMotion && window.agentbellReduceMotion({on});"
     ));
 }
@@ -1249,7 +1365,7 @@ pub fn push_ack_arm(state: &AppState, armed: bool) {
         return;
     };
     if let Some(window) = app.get_webview_window("card") {
-        let _ = window.eval(&format!(
+        let _ = window.eval(format!(
             "window.agentbellAckArm && window.agentbellAckArm({armed});"
         ));
     }
@@ -1296,14 +1412,28 @@ pub fn input_idle_secs(last_input_tick: u32, now_tick: u32) -> u64 {
 pub fn fullscreen_window_detected() -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
+    };
 
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
+        if hwnd.0.is_null() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
             return false;
+        }
+        // 排除 Windows 桌面与任务栏宿主窗口（点空桌面或按 Win+D 时其矩形恰好铺满整屏）。
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
         }
         let mut win_rect = RECT::default();
         if GetWindowRect(hwnd, &mut win_rect).is_err() {
@@ -1355,6 +1485,7 @@ pub fn input_idle_secs_now() -> Option<u64> {
 /// 通过对比显示器信息的坐标宽度与真实物理像素宽度自动探测：
 /// - 进程按物理坐标工作（per-monitor aware）：比例 = 显示器缩放比
 /// - 进程坐标被虚拟化放大：比例 = 缩放比 × 虚拟化系数
+///
 /// 两种情况都能得到正确的 SetWindowPos 尺寸。
 #[cfg(windows)]
 unsafe fn win32_scale_for(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> f64 {
@@ -1370,14 +1501,20 @@ unsafe fn win32_scale_for(hmon: windows::Win32::Graphics::Gdi::HMONITOR) -> f64 
     if !GetMonitorInfoW(hmon, &mut info as *mut _ as *mut MONITORINFO).as_bool() {
         return 1.0;
     }
-    let mut dm = DEVMODEW::default();
-    dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    let mut dm = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
     let mut dpi: u32 = 0;
     let mut dpi_y: u32 = 0;
     let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
     let s = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-    if EnumDisplaySettingsW(PCWSTR::from_raw(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm)
-        .as_bool()
+    if EnumDisplaySettingsW(
+        PCWSTR::from_raw(info.szDevice.as_ptr()),
+        ENUM_CURRENT_SETTINGS,
+        &mut dm,
+    )
+    .as_bool()
         && dm.dmPelsWidth > 0
     {
         let gui_w = (info.monitorInfo.rcMonitor.right - info.monitorInfo.rcMonitor.left) as f64;
@@ -1402,7 +1539,7 @@ pub fn anchor_and_show(
 ) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
@@ -1419,8 +1556,9 @@ pub fn anchor_and_show(
         if screen == CardScreen::FollowMouse
             && windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).is_err()
         {
-            crate::pipe::log("anchor_and_show: GetCursorPos failed");
-            return;
+            // UAC/锁屏/远程桌面切换瞬间 GetCursorPos 可能失败，退回主屏而非丢弃提醒。
+            crate::pipe::log("anchor_and_show: GetCursorPos failed, falling back to primary");
+            point = POINT::default();
         }
         let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
@@ -1456,10 +1594,9 @@ pub fn anchor_and_show(
             height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        if placed.is_err() {
+        if let Err(err) = placed {
             crate::pipe::log(&format!(
-                "anchor_and_show: SetWindowPos failed at {x},{y} {width}x{height} err={:?}",
-                placed.unwrap_err()
+                "anchor_and_show: SetWindowPos failed at {x},{y} {width}x{height} err={err:?}"
             ));
         } else {
             crate::pipe::log(&format!(
@@ -1525,7 +1662,7 @@ pub fn anchor_and_show(
 pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
@@ -1566,6 +1703,7 @@ pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
 /// macOS / Linux：盖满主屏工作区（同上，Tauri 版写法）。未在真机验证。
 #[cfg(not(windows))]
 pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
+    use tauri::PhysicalPosition;
     let app = window.app_handle().clone();
     let Some(monitor) = app.primary_monitor().ok().flatten() else {
         return;
@@ -1582,18 +1720,76 @@ pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
 /// 占高更多，上限相应放宽避免正文被裁；标准档与改动前写死的 380×460 一致。
 #[tauri::command]
 pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
+    if !height.is_finite() {
+        return;
+    }
     let Some(app) = state.app.get() else {
         return;
     };
     if let Some(window) = app.get_webview_window("card") {
         let (width, max_h) = {
-            let s = state.settings.lock().unwrap();
+            let s = crate::state::lock_or_recover(&state.settings);
             let (width, _) = s.card_density.card_size();
             (width, s.card_density.card_max_height())
         };
         let h = height.clamp(120.0, max_h);
-        anchor_card(state.inner().as_ref(), &window, width, h, CardKind::Card);
+        anchor_card_in_place(state.inner().as_ref(), &window, width, h);
     }
+}
+
+/// 卡片内容高度重算时按卡片当前所在显示器锚定，避免鼠标晃动到副屏导致卡片跳屏/缩放畸变。
+#[cfg(windows)]
+fn anchor_card_in_place(state: &AppState, window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+    let pos = crate::state::lock_or_recover(&state.settings).position;
+    *crate::state::lock_or_recover(&state.card_size) = (logical_w, logical_h);
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            anchor_card(state, window, logical_w, logical_h, CardKind::Card);
+            return;
+        }
+        let scale = win32_scale_for(monitor);
+        let width = (logical_w * scale) as i32;
+        let height = (logical_h * scale) as i32;
+        let margin = (16.0 * scale) as i32;
+        let work = info.rcWork;
+        let (x, y) = pos.place(
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+            width,
+            height,
+            margin,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn anchor_card_in_place(state: &AppState, window: &WebviewWindow, logical_w: f64, logical_h: f64) {
+    anchor_card(state, window, logical_w, logical_h, CardKind::Card);
 }
 
 /// 列表行内撤销单条提醒。
@@ -1802,11 +1998,7 @@ pub fn mask_back(state: tauri::State<'_, Arc<AppState>>) {
 /// 人已经被带去处理了，视图还挂在屏幕上反而碍事。
 #[tauri::command]
 pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
-    open_history_entry_inner(
-        state.inner().as_ref(),
-        &id,
-        crate::state::UiSource::Card,
-    );
+    open_history_entry_inner(state.inner().as_ref(), &id, crate::state::UiSource::Card);
 }
 
 /// 历史条目点击回跳的实质逻辑（三区工作台）：按 id 从本机历史留底里找出那条
@@ -1876,7 +2068,7 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
             return true;
         }
         if let Some((program, args)) = trae_program_launch(&reminder.cwd) {
-            if open_program(&program, &args) {
+            if open_program_args(&program, &args) {
                 crate::pipe::log("handoff agent=trae tier=workspace mode=program ok");
                 return true;
             }
@@ -1889,7 +2081,7 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
     // 系统登记处定位不到 ZCode 本体或启动失败时，自然落回下面的深链分支。
     if reminder.agent == "zcode" {
         if let Some((program, args)) = zcode_program_launch(&reminder.cwd) {
-            if open_program(&program, &args) {
+            if open_program_args(&program, &args) {
                 crate::pipe::log("handoff agent=zcode tier=workspace mode=program ok");
                 return true;
             }
@@ -1980,18 +2172,49 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
     false
 }
 
-/// 交给操作系统打开 URL 协议或本地路径，返回是否成功。
+fn is_allowed_handoff_uri(target: &str) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    [
+        "workbuddy://",
+        "codex://",
+        "qoder-cn://",
+        "dsh://",
+        "trae-cn://",
+        "trae://",
+        "zcode://",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
+/// 交给操作系统打开白名单 URL 协议或已存在的本机目录，绝不直接执行任意命令、脚本或 UNC 路径。
 #[cfg(windows)]
 fn open_external(target: &str) -> bool {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let target = target.trim();
+    if target.is_empty() || target.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if is_allowed_handoff_uri(target) {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let operation = HSTRING::from("open");
-    let file = HSTRING::from(target);
-    // ShellExecuteW 返回 HINSTANCE：大于 32 才是成功，小于等于 32 是错误码。
-    let result = unsafe { ShellExecuteW(None, &operation, &file, None, None, SW_SHOWNORMAL) };
-    result.0 as isize > 32
+        let operation = HSTRING::from("open");
+        let file = HSTRING::from(target);
+        // ShellExecuteW 返回 HINSTANCE：大于 32 才是成功，小于等于 32 是错误码。
+        let result = unsafe { ShellExecuteW(None, &operation, &file, None, None, SW_SHOWNORMAL) };
+        return result.0 as isize > 32;
+    }
+    if agentbell_core::handoff::is_safe_local_dir_path(target)
+        && std::path::Path::new(target).is_dir()
+    {
+        return std::process::Command::new("explorer.exe")
+            .arg(target)
+            .spawn()
+            .is_ok();
+    }
+    crate::pipe::log(&format!("blocked unsafe open_external target={target}"));
+    false
 }
 
 /// 交给操作系统打开路径的公开入口（本次任务 3）：设置页「打开数据文件夹」
@@ -2002,24 +2225,49 @@ pub fn open_external_public(target: &str) -> bool {
 
 #[cfg(not(windows))]
 fn open_external(target: &str) -> bool {
+    let target = target.trim();
+    if target.is_empty() || target.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let allowed = is_allowed_handoff_uri(target)
+        || (agentbell_core::handoff::is_safe_local_dir_path(target)
+            && std::path::Path::new(target).is_dir());
+    if !allowed {
+        crate::pipe::log(&format!("blocked unsafe open_external target={target}"));
+        return false;
+    }
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    std::process::Command::new(opener)
-        .arg(target)
-        .spawn()
-        .is_ok()
+    let mut cmd = std::process::Command::new(opener);
+    if is_allowed_handoff_uri(target) {
+        cmd.arg(target);
+    } else {
+        cmd.arg("--").arg(target);
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// ZCode 工作区落点的「程序直达」目标：从系统登记处读出链接规则里的 ZCode
-/// 本体路径，拼出 `--open-workspace` 参数。读不到或程序已不在时返回 None，
+/// 本体路径，拼出 `--open-workspace` 参数列表。读不到或程序已不在时返回 None，
 /// 调用方退回深链。
 #[cfg(windows)]
-fn zcode_program_launch(cwd: &str) -> Option<(String, String)> {
+fn zcode_program_launch(cwd: &str) -> Option<(String, Vec<String>)> {
+    if !std::path::Path::new(cwd.trim()).is_dir() {
+        return None;
+    }
     let registered = registered_protocol_command("zcode")?;
-    let (program, args) = agentbell_core::handoff::zcode_direct_launch(&registered, cwd)?;
+    let (program, args) = agentbell_core::handoff::zcode_direct_launch_args(&registered, cwd)?;
     // 登记里的路径可能指向已被卸载或挪走的程序，确认还在再直启。
     std::path::Path::new(&program)
         .is_file()
@@ -2031,8 +2279,7 @@ fn zcode_program_launch(cwd: &str) -> Option<(String, String)> {
 /// 自己的窗口（卡片、设置页等）跳过——它们永远不该成为「发起会话的终端」。
 /// 枚举次序即屏幕叠放次序（最近动过的靠前），并列候选优先取靠前的一扇。
 #[cfg(windows)]
-fn enumerate_visible_windows()
--> Vec<(windows::Win32::Foundation::HWND, String, String)> {
+fn enumerate_visible_windows() -> Vec<(windows::Win32::Foundation::HWND, String, String)> {
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
     use windows::Win32::System::Threading::{
@@ -2166,8 +2413,7 @@ fn focus_trae_window(cwd: &str) -> bool {
     let Some(hwnd) = target else {
         return false;
     };
-    let _ = raise_window(hwnd);
-    true
+    raise_window(hwnd)
 }
 
 /// 把 DSH 桌面窗口带到前台，返回是否成功。
@@ -2261,7 +2507,11 @@ fn focus_terminal_window(state: &AppState, reminder: &Reminder) -> bool {
             | agentbell_core::termwin::MatchTier::FolderName
     );
     if confident {
-        state.terminal_windows.lock().unwrap().insert(
+        let mut mem = crate::state::lock_or_recover(&state.terminal_windows);
+        if mem.len() >= 256 {
+            mem.clear();
+        }
+        mem.insert(
             key,
             crate::state::TerminalWindowMemory {
                 hwnd: hwnd.0 as isize,
@@ -2284,8 +2534,9 @@ fn focus_terminal_window(_state: &AppState, _reminder: &Reminder) -> bool {
 /// 从存下来的窗口编号还原句柄；编号为 0 视为没有（还原失败走重新识别）。
 #[cfg(windows)]
 fn hwnd_from_isize(value: isize) -> Option<windows::Win32::Foundation::HWND> {
-    (value != 0)
-        .then_some(windows::Win32::Foundation::HWND(value as *mut core::ffi::c_void))
+    (value != 0).then_some(windows::Win32::Foundation::HWND(
+        value as *mut core::ffi::c_void,
+    ))
 }
 
 /// 核对一扇窗口的所属进程是否还是当初那个（可执行文件路径精确相等，小写）。
@@ -2339,13 +2590,17 @@ fn focus_dsh_window() -> bool {
 /// 以项目目录为参数启动（与官方 `bin/trae-cn.cmd` 打开目录等价）。
 /// 读不到登记或程序已不在时返回 None，调用方退回深链。
 #[cfg(windows)]
-fn trae_program_launch(cwd: &str) -> Option<(String, String)> {
+fn trae_program_launch(cwd: &str) -> Option<(String, Vec<String>)> {
+    if !std::path::Path::new(cwd.trim()).is_dir() {
+        return None;
+    }
     // 国内版注册 `trae-cn`，国际版注册 `trae`；都试一遍，取第一个可用的。
     for protocol in ["trae-cn", "trae"] {
         let Some(registered) = registered_protocol_command(protocol) else {
             continue;
         };
-        let Some((program, args)) = agentbell_core::handoff::trae_direct_launch(&registered, cwd)
+        let Some((program, args)) =
+            agentbell_core::handoff::trae_direct_launch_args(&registered, cwd)
         else {
             continue;
         };
@@ -2359,12 +2614,12 @@ fn trae_program_launch(cwd: &str) -> Option<(String, String)> {
 /// 非 Windows 没有系统登记处可查：ZCode 官方在 macOS 上就是走深链
 /// （`open "zcode://workspace/open?path=…"`），维持深链路径不变。
 #[cfg(not(windows))]
-fn zcode_program_launch(_cwd: &str) -> Option<(String, String)> {
+fn zcode_program_launch(_cwd: &str) -> Option<(String, Vec<String>)> {
     None
 }
 
 #[cfg(not(windows))]
-fn trae_program_launch(_cwd: &str) -> Option<(String, String)> {
+fn trae_program_launch(_cwd: &str) -> Option<(String, Vec<String>)> {
     None
 }
 
@@ -2398,24 +2653,17 @@ fn registered_protocol_command(protocol: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// 用完整参数串启动一个程序（走 ShellExecuteW 的参数通道），返回是否成功。
-/// ZCode 自带单实例机制：已在运行时新进程把参数转发给运行中的窗口即退出。
+/// 用独立参数列表启动程序（交由 Command::args 按 Windows 规则安全转义，避免尾随反斜杠吞引号与参数注入）。
 #[cfg(windows)]
-fn open_program(program: &str, parameters: &str) -> bool {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let operation = HSTRING::from("open");
-    let file = HSTRING::from(program);
-    let args = HSTRING::from(parameters);
-    // ShellExecuteW 返回 HINSTANCE：大于 32 才是成功，小于等于 32 是错误码。
-    let result = unsafe { ShellExecuteW(None, &operation, &file, &args, None, SW_SHOWNORMAL) };
-    result.0 as isize > 32
+fn open_program_args(program: &str, args: &[String]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(not(windows))]
-fn open_program(_program: &str, _parameters: &str) -> bool {
+fn open_program_args(_program: &str, _args: &[String]) -> bool {
     false
 }
 
@@ -2451,9 +2699,19 @@ mod tests {
             let (agent, label, title, project) = match lang {
                 Lang::ZhCn => ("通用", "待处理", "未命名对话 · a1b2c3", "本机"),
                 Lang::ZhTw => ("一般", "待處理", "未命名對話 · a1b2c3", "本機"),
-                Lang::En => ("Generic", "Needs input", "Unnamed conversation · a1b2c3", "This device"),
+                Lang::En => (
+                    "Generic",
+                    "Needs input",
+                    "Unnamed conversation · a1b2c3",
+                    "This device",
+                ),
                 Lang::Ja => ("汎用", "確認待ち", "無題の会話 · a1b2c3", "この PC"),
-                Lang::Es => ("General", "Requiere confirmación", "Conversación sin título · a1b2c3", "Este equipo"),
+                Lang::Es => (
+                    "General",
+                    "Requiere confirmación",
+                    "Conversación sin título · a1b2c3",
+                    "Este equipo",
+                ),
             };
             assert_eq!(shown.agent_name, agent, "{lang:?}");
             assert_eq!(shown.event_label, label, "{lang:?}");
@@ -2641,7 +2899,10 @@ mod tests {
         );
         // 落在左边那块负坐标副屏上：按重叠最多的屏算，位置照旧。
         assert_eq!(
-            restore_settings_rect((-1500, 100, 960, 680), &[(-1920, 0, 1920, 1080), (0, 0, 1920, 1080)]),
+            restore_settings_rect(
+                (-1500, 100, 960, 680),
+                &[(-1920, 0, 1920, 1080), (0, 0, 1920, 1080)]
+            ),
             Some((-1500, 100, 960, 680)),
         );
     }
@@ -2649,7 +2910,10 @@ mod tests {
     #[test]
     fn settings_rect_off_every_monitor_is_dropped() {
         // 显示器拔掉或分辨率变小：矩形与所有屏都不相交，回 None 让窗口默认居中。
-        assert_eq!(restore_settings_rect((5000, 200, 960, 680), &[(0, 0, 1920, 1080)]), None);
+        assert_eq!(
+            restore_settings_rect((5000, 200, 960, 680), &[(0, 0, 1920, 1080)]),
+            None
+        );
         // 拿不到显示器列表同样按不恢复处理。
         assert_eq!(restore_settings_rect((100, 80, 960, 680), &[]), None);
     }
@@ -2694,16 +2958,31 @@ mod tests {
     #[test]
     fn fullscreen_requires_exact_rect_match() {
         // 窗口矩形与显示器矩形完全重合才算铺满整块屏幕。
-        assert!(is_fullscreen_rects((0, 0, 1920, 1080), Some((0, 0, 1920, 1080))));
+        assert!(is_fullscreen_rects(
+            (0, 0, 1920, 1080),
+            Some((0, 0, 1920, 1080))
+        ));
         // 多显示器里坐标为负的那块屏同样按矩形重合判定。
-        assert!(is_fullscreen_rects((-1920, 0, 0, 1080), Some((-1920, 0, 0, 1080))));
+        assert!(is_fullscreen_rects(
+            (-1920, 0, 0, 1080),
+            Some((-1920, 0, 0, 1080))
+        ));
 
         // 最大化窗口带着看不见的调整边框（约 8 像素）：不算全屏，不误静音。
-        assert!(!is_fullscreen_rects((-8, -8, 1928, 1088), Some((0, 0, 1920, 1080))));
+        assert!(!is_fullscreen_rects(
+            (-8, -8, 1928, 1088),
+            Some((0, 0, 1920, 1080))
+        ));
         // 工作区大小的窗口（留了任务栏）不算全屏。
-        assert!(!is_fullscreen_rects((0, 0, 1920, 1040), Some((0, 0, 1920, 1080))));
+        assert!(!is_fullscreen_rects(
+            (0, 0, 1920, 1040),
+            Some((0, 0, 1920, 1080))
+        ));
         // 一边差一像素也不算。
-        assert!(!is_fullscreen_rects((0, 0, 1920, 1079), Some((0, 0, 1920, 1080))));
+        assert!(!is_fullscreen_rects(
+            (0, 0, 1920, 1079),
+            Some((0, 0, 1920, 1080))
+        ));
 
         // 显示器矩形取不到（查询失败、特殊窗口）：一律按非全屏——宁可不静音也不误静音。
         assert!(!is_fullscreen_rects((0, 0, 1920, 1080), None));
@@ -2805,8 +3084,11 @@ mod tests {
         let shown = privacy_display_copy(&reminder, true);
         // 露信息的那两个格子被换掉：正文清空、项目名换成占位。
         assert_eq!(shown.message, "", "正文详情应清空");
-        assert_eq!(shown.project, PRIVACY_PROJECT_PLACEHOLDER, "项目名应换成占位");
-        assert_eq!(shown.message.is_empty(), true, "页面靠空正文隐藏整格");
+        assert_eq!(
+            shown.project, PRIVACY_PROJECT_PLACEHOLDER,
+            "项目名应换成占位"
+        );
+        assert!(shown.message.is_empty(), "页面靠空正文隐藏整格");
 
         // 其余字段全部原样：标题、助手、类型、级别、跳转落点、重复计数都不动。
         assert_eq!(shown.title, reminder.title);
@@ -2858,8 +3140,7 @@ mod tests {
         assert_eq!(shown[0].project, PRIVACY_PROJECT_PLACEHOLDER);
         assert_eq!(shown[1].message, "", "本来没正文的条目保持为空");
         assert_eq!(
-            shown[1].project,
-            PRIVACY_PROJECT_PLACEHOLDER,
+            shown[1].project, PRIVACY_PROJECT_PLACEHOLDER,
             "空项目名同样换成占位，页面不留「本机」的假象"
         );
 

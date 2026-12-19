@@ -1,6 +1,6 @@
+use crate::i18n_cli::{tr, trf, CliKey};
 use agentbell_core::i18n::Lang;
 use agentbell_core::{paths, VERSION};
-use crate::i18n_cli::{tr, trf, CliKey};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -66,49 +66,78 @@ impl Journal {
         self.paths.push(path.to_string_lossy().to_string());
     }
 
-    fn write(&mut self, path: &Path, data: &[u8]) -> Result<(), String> {
+    fn write(&mut self, path: &Path, data: &[u8]) -> Result<bool, String> {
         let unchanged = std::fs::read(path).map(|cur| cur == data).unwrap_or(false);
         if unchanged {
-            return Ok(());
+            return Ok(false);
         }
         self.note_path(path);
         if self.dry_run {
-            return Ok(());
+            return Ok(true);
         }
-        if path.exists() && self.record_backups && !agentbell_owned(path) {
-            if let Some(backup) = backup_to_data_dir(self.agent, path)? {
-                self.backups.push(backup.to_string_lossy().to_string());
+        if self.record_backups && !agentbell_owned(path) {
+            if path.exists() {
+                if let Some(backup) = backup_to_data_dir(self.agent, path)? {
+                    self.backups.push(backup.to_string_lossy().to_string());
+                }
+            } else {
+                // 新创建的宿主配置文件记录到 manifest，卸载还原时可精确清理。
+                record_created_file(self.agent, path)?;
             }
         }
-        atomic_write(path, data)
+        atomic_write(path, data)?;
+        Ok(true)
     }
 
-    fn write_str(&mut self, path: &Path, text: &str) -> Result<(), String> {
+    fn write_owned(&mut self, path: &Path, data: &[u8]) -> Result<bool, String> {
+        let unchanged = std::fs::read(path).map(|cur| cur == data).unwrap_or(false);
+        if unchanged {
+            return Ok(false);
+        }
+        self.note_path(path);
+        if self.dry_run {
+            return Ok(true);
+        }
+        atomic_write(path, data)?;
+        Ok(true)
+    }
+
+    fn write_str(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         self.write(path, text.as_bytes())
     }
 
-    fn write_json(&mut self, path: &Path, value: &Value) -> Result<(), String> {
+    fn write_owned_str(&mut self, path: &Path, text: &str) -> Result<bool, String> {
+        self.write_owned(path, text.as_bytes())
+    }
+
+    fn write_json(&mut self, path: &Path, value: &Value) -> Result<bool, String> {
         let mut rendered = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
         rendered.push('\n');
         self.write(path, rendered.as_bytes())
     }
 
-    fn remove_dir(&mut self, dir: &Path) -> Result<(), String> {
+    fn remove_dir(&mut self, dir: &Path) -> Result<bool, String> {
         if !dir.exists() {
-            return Ok(());
+            return Ok(false);
         }
         self.note_path(dir);
         if self.dry_run {
-            return Ok(());
+            return Ok(true);
         }
-        std::fs::remove_dir_all(dir).map_err(|e| trf(CliKey::ErrDeleteDirFailed, &[&dir.display().to_string(), &e.to_string()]))
+        std::fs::remove_dir_all(dir).map_err(|e| {
+            trf(
+                CliKey::ErrDeleteDirFailed,
+                &[&dir.display().to_string(), &e.to_string()],
+            )
+        })?;
+        Ok(true)
     }
 
-    fn install_cli(&mut self, plugin_root: &Path) -> Result<(), String> {
+    fn install_cli(&mut self, plugin_root: &Path) -> Result<bool, String> {
         self.install_cli_from(plugin_root, &cli_source()?)
     }
 
-    fn install_cli_from(&mut self, plugin_root: &Path, src: &Path) -> Result<(), String> {
+    fn install_cli_from(&mut self, plugin_root: &Path, src: &Path) -> Result<bool, String> {
         let exe_name = paths::cli_exe_name();
         let dest = plugin_root.join(exe_name);
         self.cli_source = Some(src.to_string_lossy().to_string());
@@ -118,17 +147,31 @@ impl Journal {
             _ => false,
         };
         if unchanged {
-            return Ok(());
+            return Ok(false);
         }
         self.note_path(&dest);
         if self.dry_run {
-            return Ok(());
+            return Ok(true);
         }
-        std::fs::create_dir_all(plugin_root)
-            .map_err(|e| trf(CliKey::ErrCreateDirFailed, &[&plugin_root.display().to_string(), &e.to_string()]))?;
+        std::fs::create_dir_all(plugin_root).map_err(|e| {
+            trf(
+                CliKey::ErrCreateDirFailed,
+                &[&plugin_root.display().to_string(), &e.to_string()],
+            )
+        })?;
         let tmp = plugin_root.join(format!("{exe_name}.agentbell-tmp"));
-        std::fs::copy(src, &tmp).map_err(|e| trf(CliKey::ErrCopyFailed, &[exe_name, &e.to_string()]))?;
-        std::fs::rename(&tmp, &dest).map_err(|e| trf(CliKey::ErrReplaceFailedName, &[exe_name, &e.to_string()]))
+        if let Err(e) = std::fs::copy(src, &tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(trf(CliKey::ErrCopyFailed, &[exe_name, &e.to_string()]));
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(trf(
+                CliKey::ErrReplaceFailedName,
+                &[exe_name, &e.to_string()],
+            ));
+        }
+        Ok(true)
     }
 
     fn finish(self) -> Value {
@@ -159,7 +202,10 @@ fn ensure_exists(path: &Path, hint: &str) -> Result<(), String> {
     if path.exists() {
         Ok(())
     } else {
-        Err(trf(CliKey::ErrNotFoundAt, &[hint, &path.display().to_string()]))
+        Err(trf(
+            CliKey::ErrNotFoundAt,
+            &[hint, &path.display().to_string()],
+        ))
     }
 }
 
@@ -193,17 +239,25 @@ fn agent_backup_dir_in(root: &Path, agent: &str) -> PathBuf {
     root.join(agent)
 }
 
-/// 备份文件名沿用原配置文件名，不带时间戳：同一文件重复安装时直接覆盖，
-/// 天然只保留最近一次备份，不会越积越多。
+/// 备份文件名带原路径短哈希：既不含时间戳（同一文件重复计算路径稳定），
+/// 又能避免同目录下不同子路径的同名配置文件（如多个 settings.json）互相碰撞。
 fn backup_file_name(original: &Path) -> String {
-    original
+    let base = original
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("config")
-        .to_string()
+        .unwrap_or("config");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in original.to_string_lossy().to_lowercase().bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:08x}-{base}")
 }
 
-/// 备份清单：<备份根>/<助手>/manifest.json，内容是「备份文件名 → 原配置完整路径」。
+/// 标记新建宿主配置文件的 manifest 键前缀（还原时据此删掉由 install 新建的文件）。
+const CREATED_PREFIX: &str = "__CREATED__:";
+
+/// 备份清单：<备份根>/<助手>/manifest.json，内容是「备份文件名（或 __CREATED__:哈希）→ 原配置完整路径」。
 /// 还原时靠它找到每个备份该回到哪里。
 fn manifest_path_in(root: &Path, agent: &str) -> PathBuf {
     agent_backup_dir_in(root, agent).join("manifest.json")
@@ -222,25 +276,66 @@ fn write_manifest_in(
     entries: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let data = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
-    std::fs::write(manifest_path_in(root, agent), data)
-        .map_err(|e| trf(CliKey::ErrWriteManifestFailed, &[&e.to_string()]))
+    atomic_write(&manifest_path_in(root, agent), data.as_bytes())
+        .map_err(|e| trf(CliKey::ErrWriteManifestFailed, &[&e]))
 }
 
-/// 把一个原配置文件备份到指定备份根；已有同名备份时覆盖（只留最近一次）。
-/// 返回备份文件路径；原文件不存在时返回 None（没有可备份的东西）。
+/// 记录由 install 新建的宿主配置文件，卸载一键还原时可删除它。
+fn record_created_file_in(root: &Path, agent: &str, original: &Path) -> Result<(), String> {
+    let mut entries = read_manifest_in(root, agent);
+    let orig_str = original.to_string_lossy().to_string();
+    if entries.values().any(|v| v == &orig_str) {
+        return Ok(());
+    }
+    let dir = agent_backup_dir_in(root, agent);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        trf(
+            CliKey::ErrCreateBackupDirFailed,
+            &[&dir.display().to_string(), &e.to_string()],
+        )
+    })?;
+    let key = format!("{CREATED_PREFIX}{}", backup_file_name(original));
+    entries.insert(key, orig_str);
+    write_manifest_in(root, agent, &entries)
+}
+
+fn record_created_file(agent: &str, original: &Path) -> Result<(), String> {
+    record_created_file_in(&paths::backups_dir(), agent, original)
+}
+
+/// 把一个原配置文件备份到指定备份根；若清单里已记录该文件的安装前快照且文件仍在，
+/// 保留最初那份安装前快照不被重复安装覆盖。返回备份文件路径（保留旧快照时也返回）。
 fn backup_into(root: &Path, agent: &str, original: &Path) -> Result<Option<PathBuf>, String> {
     if !original.is_file() {
         return Ok(None);
     }
     let dir = agent_backup_dir_in(root, agent);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| trf(CliKey::ErrCreateBackupDirFailed, &[&dir.display().to_string(), &e.to_string()]))?;
     let name = backup_file_name(original);
     let backup = dir.join(&name);
-    std::fs::copy(original, &backup)
-        .map_err(|e| trf(CliKey::ErrBackupFailed, &[&original.display().to_string(), &e.to_string()]))?;
     let mut entries = read_manifest_in(root, agent);
-    entries.insert(name, original.to_string_lossy().to_string());
+    let orig_str = original.to_string_lossy().to_string();
+    if entries.get(&name).map(String::as_str) == Some(orig_str.as_str()) && backup.is_file() {
+        return Ok(Some(backup));
+    }
+    if entries
+        .iter()
+        .any(|(k, v)| k.starts_with(CREATED_PREFIX) && v == &orig_str)
+    {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        trf(
+            CliKey::ErrCreateBackupDirFailed,
+            &[&dir.display().to_string(), &e.to_string()],
+        )
+    })?;
+    std::fs::copy(original, &backup).map_err(|e| {
+        trf(
+            CliKey::ErrBackupFailed,
+            &[&original.display().to_string(), &e.to_string()],
+        )
+    })?;
+    entries.insert(name, orig_str);
     write_manifest_in(root, agent, &entries)?;
     Ok(Some(backup))
 }
@@ -250,7 +345,7 @@ pub fn backup_to_data_dir(agent: &str, original: &Path) -> Result<Option<PathBuf
     backup_into(&paths::backups_dir(), agent, original)
 }
 
-/// 还原结果：成功复制回去的（原路径, 备份路径），以及因原文件已不存在而跳过的。
+/// 还原结果：成功恢复或清理的（原路径, 备份路径），以及因原文件目录已不存在而跳过的。
 pub struct RestoreReport {
     pub restored: Vec<(PathBuf, PathBuf)>,
     pub skipped: Vec<PathBuf>,
@@ -262,36 +357,74 @@ fn backup_restorable(backup: &Path, original: &Path) -> bool {
     backup.is_file() && original.parent().map(|p| p.is_dir()).unwrap_or(false)
 }
 
-/// 一键还原：把该助手记录的每个备份复制回原路径。dry-run 只核对、不落盘。
-/// 全部成功后删除该助手的备份目录（已还原，留着只会让自检误报「还有备份可还原」）；
-/// 有条目还原失败时不删目录，备份保留，修好路径后重跑卸载仍可还原。
+/// 一键还原：把该助手记录的每个备份原子写回原路径（新建的宿主文件则删除）。dry-run 只核对、不落盘。
+/// 全部成功且没有跳过条目时才删除该助手的备份目录；有跳过条目时保留备份以便后续处理。
 fn restore_from(root: &Path, agent: &str, dry_run: bool) -> Result<RestoreReport, String> {
     let entries = read_manifest_in(root, agent);
     let mut report = RestoreReport {
         restored: Vec::new(),
         skipped: Vec::new(),
     };
+    let mut created_to_remove: Vec<PathBuf> = Vec::new();
     for (name, original) in &entries {
+        let target = PathBuf::from(original);
+        if name.starts_with(CREATED_PREFIX) {
+            if target.exists() {
+                created_to_remove.push(target);
+            }
+            continue;
+        }
         let backup = agent_backup_dir_in(root, agent).join(name);
         if !backup.is_file() {
-            return Err(trf(CliKey::ErrBackupFileMissing, &[&backup.display().to_string()]));
+            return Err(trf(
+                CliKey::ErrBackupFileMissing,
+                &[&backup.display().to_string()],
+            ));
         }
-        let target = PathBuf::from(original);
         if !backup_restorable(&backup, &target) {
             report.skipped.push(target);
             continue;
         }
         report.restored.push((target, backup));
     }
-    if dry_run || report.restored.is_empty() {
+    if dry_run {
+        for p in created_to_remove {
+            report.restored.push((p, PathBuf::new()));
+        }
+        return Ok(report);
+    }
+    if report.restored.is_empty() && created_to_remove.is_empty() {
         return Ok(report);
     }
     for (target, backup) in &report.restored {
-        std::fs::copy(backup, target)
-            .map_err(|e| trf(CliKey::ErrRestoreFailed, &[&target.display().to_string(), &e.to_string()]))?;
+        let data = std::fs::read(backup).map_err(|e| {
+            trf(
+                CliKey::ErrRestoreFailed,
+                &[&target.display().to_string(), &e.to_string()],
+            )
+        })?;
+        atomic_write(target, &data).map_err(|e| {
+            trf(
+                CliKey::ErrRestoreFailed,
+                &[&target.display().to_string(), &e],
+            )
+        })?;
     }
-    let dir = agent_backup_dir_in(root, agent);
-    let _ = std::fs::remove_dir_all(&dir);
+    for target in created_to_remove {
+        if let Err(e) = std::fs::remove_file(&target) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(trf(
+                    CliKey::ErrRestoreFailed,
+                    &[&target.display().to_string(), &e.to_string()],
+                ));
+            }
+        }
+        report.restored.push((target, PathBuf::new()));
+    }
+    if report.skipped.is_empty() {
+        let dir = agent_backup_dir_in(root, agent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     Ok(report)
 }
 
@@ -307,7 +440,10 @@ fn restore_note(agent: &str, dry_run: bool, j: &mut Journal) {
         Ok(report) => {
             for (original, _) in &report.restored {
                 j.change(if dry_run {
-                    trf(CliKey::ChangeWillRestore, &[&original.display().to_string()])
+                    trf(
+                        CliKey::ChangeWillRestore,
+                        &[&original.display().to_string()],
+                    )
                 } else {
                     trf(CliKey::ChangeRestored, &[&original.display().to_string()])
                 });
@@ -319,10 +455,7 @@ fn restore_note(agent: &str, dry_run: bool, j: &mut Journal) {
                 ));
             }
         }
-        Err(e) => j.change(trf(
-            CliKey::ChangeRestoreInterrupted,
-            &[&e]
-        )),
+        Err(e) => j.change(trf(CliKey::ChangeRestoreInterrupted, &[&e])),
     }
 }
 
@@ -332,8 +465,19 @@ pub fn backup_health() -> Value {
     let mut restorable: Vec<String> = Vec::new();
     let mut stale: Vec<String> = Vec::new();
     let mut broken: Vec<String> = Vec::new();
-    for agent in ["zcode", "claudecode", "qodercn", "workbuddy", "codex", "trae", "dsh"] {
+    for agent in [
+        "zcode",
+        "claudecode",
+        "qodercn",
+        "workbuddy",
+        "codex",
+        "trae",
+        "dsh",
+    ] {
         for (name, original) in read_manifest_in(&root, agent) {
+            if name.starts_with(CREATED_PREFIX) {
+                continue;
+            }
             let backup = agent_backup_dir_in(&root, agent).join(&name);
             let target = PathBuf::from(&original);
             if !backup.is_file() {
@@ -341,7 +485,10 @@ pub fn backup_health() -> Value {
             } else if backup_restorable(&backup, &target) {
                 restorable.push(format!("{agent} → {}", target.display()));
             } else {
-                stale.push(trf(CliKey::HealthBackupStale, &[agent, &target.display().to_string()]));
+                stale.push(trf(
+                    CliKey::HealthBackupStale,
+                    &[agent, &target.display().to_string()],
+                ));
             }
         }
     }
@@ -351,14 +498,23 @@ pub fn backup_health() -> Value {
     } else {
         trf(
             CliKey::HealthRestorable,
-            &[&restorable.len().to_string(), &restorable.join(tr(CliKey::SepItems))],
+            &[
+                &restorable.len().to_string(),
+                &restorable.join(tr(CliKey::SepItems)),
+            ],
         )
     };
     if !stale.is_empty() {
-        detail.push_str(&trf(CliKey::HealthStaleSuffix, &[&stale.join(tr(CliKey::SepItems))]));
+        detail.push_str(&trf(
+            CliKey::HealthStaleSuffix,
+            &[&stale.join(tr(CliKey::SepItems))],
+        ));
     }
     if !broken.is_empty() {
-        detail.push_str(&trf(CliKey::HealthBrokenSuffix, &[&broken.join(tr(CliKey::SepItems))]));
+        detail.push_str(&trf(
+            CliKey::HealthBrokenSuffix,
+            &[&broken.join(tr(CliKey::SepItems))],
+        ));
     }
     json!({
         "item": tr(CliKey::ItemBackupSafetyNet),
@@ -390,27 +546,33 @@ pub(crate) fn count_user_hook_entries(
 }
 
 fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| trf(CliKey::ErrCreateDirFailed, &[&parent.display().to_string(), &e.to_string()]))?;
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| trf(CliKey::ErrIllegalPath, &[&path.display().to_string()]))?;
-    let tmp = path.with_file_name(format!("{name}.agentbell-tmp"));
-    std::fs::write(&tmp, data).map_err(|e| trf(CliKey::ErrWritePathFailed, &[&tmp.display().to_string(), &e.to_string()]))?;
-    std::fs::rename(&tmp, path).map_err(|e| trf(CliKey::ErrReplaceFailedName, &[&path.display().to_string(), &e.to_string()]))
+    agentbell_core::util::atomic_write(path, data).map_err(|e| {
+        trf(
+            CliKey::ErrWritePathFailed,
+            &[&path.display().to_string(), &e.to_string()],
+        )
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| trf(CliKey::ErrReadFailed, &[&path.display().to_string(), &e.to_string()]))?;
-    serde_json::from_str(&raw)
-        .map_err(|e| trf(CliKey::ErrNotValidJson, &[&path.display().to_string(), &e.to_string()]))
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        trf(
+            CliKey::ErrReadFailed,
+            &[&path.display().to_string(), &e.to_string()],
+        )
+    })?;
+    serde_json::from_str(&raw).map_err(|e| {
+        trf(
+            CliKey::ErrNotValidJson,
+            &[&path.display().to_string(), &e.to_string()],
+        )
+    })
 }
 
-fn plugins_object<'a>(cfg: &'a mut Value, path: &Path) -> Result<&'a mut Map<String, Value>, String> {
+fn plugins_object<'a>(
+    cfg: &'a mut Value,
+    path: &Path,
+) -> Result<&'a mut Map<String, Value>, String> {
     cfg.get_mut("plugins")
         .and_then(|p| p.as_object_mut())
         .ok_or_else(|| trf(CliKey::ErrNoPluginsObject, &[&path.display().to_string()]))
@@ -444,14 +606,22 @@ fn enable_plugin_in_settings(settings: &Path, key: &str, j: &mut Journal) -> Res
         return Ok(());
     }
     let mut cfg = read_json(settings)?;
-    let root = cfg
-        .as_object_mut()
-        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &[&settings.display().to_string()]))?;
+    let root = cfg.as_object_mut().ok_or_else(|| {
+        trf(
+            CliKey::ErrTopLevelNotObject,
+            &[&settings.display().to_string()],
+        )
+    })?;
     let enabled = root
         .entry("enabledPlugins")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| trf(CliKey::ErrEnabledPluginsNotObject, &[&settings.display().to_string()]))?;
+        .ok_or_else(|| {
+            trf(
+                CliKey::ErrEnabledPluginsNotObject,
+                &[&settings.display().to_string()],
+            )
+        })?;
     if enabled.get(key).and_then(|v| v.as_bool()) == Some(true) {
         return Ok(());
     }
@@ -459,7 +629,10 @@ fn enable_plugin_in_settings(settings: &Path, key: &str, j: &mut Journal) -> Res
     j.write_json(settings, &cfg)?;
     j.change(format!(
         "{}: enabledPlugins[{key}] = true",
-        settings.file_name().and_then(|n| n.to_str()).unwrap_or("settings.json")
+        settings
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("settings.json")
     ));
     Ok(())
 }
@@ -491,25 +664,28 @@ fn cc_home() -> Result<PathBuf, String> {
 }
 
 /// Claude Code 的 hook command 是 shell 字符串（非 argv），
-/// 用双引号包住正斜杠路径，避免反斜杠转义与空格问题。
-fn cc_hook_command(event: &str) -> String {
-    let exe = paths::cli_source()
-        .map(|p| forward_slash(&p))
-        .map_err(|e| e.to_string())
-        .unwrap_or_else(|_| "agentbell-cli".into());
-    format!("\"{exe}\" hook --agent claudecode --event {event} --managed-by agentbell")
+/// 校验不含控制字符或换行，并转义双引号避免注入。
+fn cc_hook_command(event: &str) -> Result<String, String> {
+    let exe = cli_source().map(|p| forward_slash(&p))?;
+    if exe.chars().any(|c| c.is_control()) {
+        return Err(trf(CliKey::ErrIllegalPath, &[&exe]));
+    }
+    let escaped = exe.replace('"', "\\\"");
+    Ok(format!(
+        "\"{escaped}\" hook --agent claudecode --event {event} --managed-by agentbell"
+    ))
 }
 
-fn cc_hooks() -> Value {
+fn cc_hooks() -> Result<Value, String> {
     // Claude Code 没有 PermissionRequest / PostToolUseFailure：
     // 审批等待用 Notification 事件承接。
-    json!({
+    Ok(json!({
         "hooks": {
-            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": cc_hook_command("prompt"), "timeout": 2 }] }],
-            "Stop": [{ "hooks": [{ "type": "command", "command": cc_hook_command("stop"), "timeout": 2 }] }],
-            "Notification": [{ "hooks": [{ "type": "command", "command": cc_hook_command("permission"), "timeout": 2 }] }],
+            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": cc_hook_command("prompt")?, "timeout": 2 }] }],
+            "Stop": [{ "hooks": [{ "type": "command", "command": cc_hook_command("stop")?, "timeout": 2 }] }],
+            "Notification": [{ "hooks": [{ "type": "command", "command": cc_hook_command("permission")?, "timeout": 2 }] }],
         }
-    })
+    }))
 }
 
 fn is_cc_managed(entry: &Value) -> bool {
@@ -520,7 +696,11 @@ fn is_cc_managed(entry: &Value) -> bool {
             hooks.iter().any(|hook| {
                 hook.get("command")
                     .and_then(|c| c.as_str())
-                    .map(|c| c.contains("agentbell"))
+                    .map(|c| {
+                        c.contains("--managed-by agentbell")
+                            || c.contains("agentbell-cli hook --agent claudecode")
+                            || c.contains("agentbell-cli.exe hook --agent claudecode")
+                    })
                     .unwrap_or(false)
             })
         })
@@ -530,7 +710,10 @@ fn is_cc_managed(entry: &Value) -> bool {
 pub fn install_claudecode(dry_run: bool) -> Result<Value, String> {
     let home = cc_home()?;
     let settings = home.join("settings.json");
-    let skill_target = home.join("skills").join("agentbell-notify").join("SKILL.md");
+    let skill_target = home
+        .join("skills")
+        .join("agentbell-notify")
+        .join("SKILL.md");
 
     let mut j = Journal::new("claudecode", dry_run);
 
@@ -552,20 +735,20 @@ pub fn install_claudecode(dry_run: bool) -> Result<Value, String> {
         })
         .unwrap_or(0);
     if user_hooks > 0 {
-        j.change(trf(
-            CliKey::ChangeUserHooksKept,
-            &[&user_hooks.to_string()],
-        ));
+        j.change(trf(CliKey::ChangeUserHooksKept, &[&user_hooks.to_string()]));
     }
-    let root = cfg
-        .as_object_mut()
-        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &[&settings.display().to_string()]))?;
+    let root = cfg.as_object_mut().ok_or_else(|| {
+        trf(
+            CliKey::ErrTopLevelNotObject,
+            &[&settings.display().to_string()],
+        )
+    })?;
     let hooks = root
         .entry("hooks".to_string())
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(|| tr(CliKey::ErrHooksNotObject).to_string())?;
-    for (event, entries) in cc_hooks()
+    for (event, entries) in cc_hooks()?
         .get("hooks")
         .and_then(|h| h.as_object())
         .ok_or_else(|| tr(CliKey::ErrGeneratedHooksInvalid).to_string())?
@@ -582,17 +765,25 @@ pub fn install_claudecode(dry_run: bool) -> Result<Value, String> {
             j.change(trf(CliKey::ChangeHooksEventUpdated, &[event]));
         }
     }
-    j.write_json(&settings, &cfg)?;
-    j.change(trf(CliKey::ChangeWrittenPath, &[&settings.display().to_string()]));
+    if j.write_json(&settings, &cfg)? {
+        j.change(trf(
+            CliKey::ChangeWrittenPath,
+            &[&settings.display().to_string()],
+        ));
+    }
 
-    j.write_str(&skill_target, crate::skill_markdown())?;
-    j.change(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.claude/skills"]));
+    if j.write_owned_str(&skill_target, crate::skill_markdown())? {
+        j.change(trf(
+            CliKey::ChangeSkillWritten,
+            &["agentbell-notify", "~/.claude/skills"],
+        ));
+    }
     j.change(tr(CliKey::ChangeNewSessionClaude));
     Ok(j.finish())
 }
 
 pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
-    let home = cc_home()?;
+    let home = home_dir()?.join(".claude");
     let settings = home.join("settings.json");
     let skill_dir = home.join("skills").join("agentbell-notify");
 
@@ -602,10 +793,7 @@ pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
     if settings.exists() {
         let mut cfg = read_json(&settings)?;
         let mut removed = 0usize;
-        if let Some(events) = cfg
-            .get_mut("hooks")
-            .and_then(|h| h.as_object_mut())
-        {
+        if let Some(events) = cfg.get_mut("hooks").and_then(|h| h.as_object_mut()) {
             for (_, value) in events.iter_mut() {
                 if let Some(arr) = value.as_array_mut() {
                     let before = arr.len();
@@ -615,64 +803,72 @@ pub fn uninstall_claudecode(dry_run: bool) -> Result<Value, String> {
             }
         }
         if removed > 0 {
-            j.write_json(&settings, &cfg)?;
-            j.change(trf(CliKey::ChangeRemovedHooks, &[&removed.to_string()]));
+            if j.write_json(&settings, &cfg)? {
+                j.change(trf(CliKey::ChangeRemovedHooks, &[&removed.to_string()]));
+            }
         } else {
             j.change(tr(CliKey::ChangeNoManagedEntries));
         }
     }
 
-    j.remove_dir(&skill_dir)?;
-    j.change(tr(CliKey::ChangeDeletedSkillDir));
+    if j.remove_dir(&skill_dir)? {
+        j.change(tr(CliKey::ChangeDeletedSkillDir));
+    }
     Ok(j.finish())
 }
 
 /* ---------------- Trae ---------------- */
 
 fn trae_home() -> Result<PathBuf, String> {
-    let dir = paths::trae_dir()
-        .ok_or_else(|| tr(CliKey::ErrNoHomeDir).to_string())?;
+    let dir = paths::trae_dir().ok_or_else(|| tr(CliKey::ErrNoHomeDir).to_string())?;
     ensure_exists(&dir, tr(CliKey::HintTraeCn))?;
     Ok(dir)
 }
 
 /// Trae 的 hook 命令在 PowerShell（Windows）/ Bash 中执行。
-/// Windows 下必须以 `&` 调用运算符开头，否则 PowerShell 会把引号路径当成
-/// 字符串表达式，报「意外的标记 hook」并以退出码 1 结束（实测）。
-fn trae_hook_command(event: &str) -> String {
-    let exe = paths::cli_source()
-        .map(|p| forward_slash(&p))
-        .map_err(|e| e.to_string())
-        .unwrap_or_else(|_| "agentbell-cli".into());
+/// Windows 下使用单引号并把 `'` 转义为 `''`，避免 `$`、双引号与反引号被 shell 展开。
+fn trae_hook_command(event: &str) -> Result<String, String> {
+    let exe = cli_source().map(|p| forward_slash(&p))?;
+    if exe.chars().any(|c| c.is_control()) {
+        return Err(trf(CliKey::ErrIllegalPath, &[&exe]));
+    }
     #[cfg(windows)]
-    let call = format!("& \"{exe}\"");
+    let call = {
+        let sq = exe.replace('\'', "''");
+        format!("& '{sq}'")
+    };
     #[cfg(not(windows))]
-    let call = format!("\"{exe}\"");
-    format!("{call} hook --agent trae --event {event} --managed-by agentbell")
+    let call = {
+        let sq = exe.replace('\'', "'\"'\"'");
+        format!("'{sq}'")
+    };
+    Ok(format!(
+        "{call} hook --agent trae --event {event} --managed-by agentbell"
+    ))
 }
 
 /// Trae 官方支持的事件里，AgentBell 只需要三个：
 /// UserPromptSubmit（记录标题）、Stop（完成）、Notification（审批等待）。
 /// 不注册 SessionStart：它只在新建会话时触发，与任务结果无关。
-fn trae_hooks() -> Value {
-    json!({
+fn trae_hooks() -> Result<Value, String> {
+    Ok(json!({
         "version": 1,
         "hooks": {
             "UserPromptSubmit": [{
                 "matcher": "",
-                "hooks": [{ "type": "command", "command": trae_hook_command("prompt"), "timeout": 5 }]
+                "hooks": [{ "type": "command", "command": trae_hook_command("prompt")?, "timeout": 5 }]
             }],
             "Stop": [{
                 "matcher": "",
                 "loop_limit": 5,
-                "hooks": [{ "type": "command", "command": trae_hook_command("stop"), "timeout": 5 }]
+                "hooks": [{ "type": "command", "command": trae_hook_command("stop")?, "timeout": 5 }]
             }],
             "Notification": [{
                 "matcher": "",
-                "hooks": [{ "type": "command", "command": trae_hook_command("permission"), "timeout": 5 }]
+                "hooks": [{ "type": "command", "command": trae_hook_command("permission")?, "timeout": 5 }]
             }],
         }
-    })
+    }))
 }
 
 fn is_trae_managed(entry: &Value) -> bool {
@@ -693,7 +889,10 @@ fn is_trae_managed(entry: &Value) -> bool {
 pub fn install_trae(dry_run: bool) -> Result<Value, String> {
     let home = trae_home()?;
     let hooks_path = home.join("hooks.json");
-    let skill_target = home.join("skills").join("agentbell-notify").join("SKILL.md");
+    let skill_target = home
+        .join("skills")
+        .join("agentbell-notify")
+        .join("SKILL.md");
 
     let mut j = Journal::new("trae", dry_run);
 
@@ -715,21 +914,22 @@ pub fn install_trae(dry_run: bool) -> Result<Value, String> {
         })
         .unwrap_or(0);
     if user_hooks > 0 {
-        j.change(trf(
-            CliKey::ChangeUserHooksKept,
-            &[&user_hooks.to_string()],
-        ));
+        j.change(trf(CliKey::ChangeUserHooksKept, &[&user_hooks.to_string()]));
     }
-    let root = cfg
-        .as_object_mut()
-        .ok_or_else(|| trf(CliKey::ErrTopLevelNotObject, &[&hooks_path.display().to_string()]))?;
-    root.entry("version".to_string()).or_insert_with(|| json!(1));
+    let root = cfg.as_object_mut().ok_or_else(|| {
+        trf(
+            CliKey::ErrTopLevelNotObject,
+            &[&hooks_path.display().to_string()],
+        )
+    })?;
+    root.entry("version".to_string())
+        .or_insert_with(|| json!(1));
     let hooks = root
         .entry("hooks".to_string())
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(|| tr(CliKey::ErrHooksNotObject).to_string())?;
-    for (event, entries) in trae_hooks()
+    for (event, entries) in trae_hooks()?
         .get("hooks")
         .and_then(|h| h.as_object())
         .ok_or_else(|| tr(CliKey::ErrGeneratedHooksInvalid).to_string())?
@@ -747,18 +947,26 @@ pub fn install_trae(dry_run: bool) -> Result<Value, String> {
             j.change(trf(CliKey::ChangeHooksEventUpdated, &[event]));
         }
     }
-    j.write_json(&hooks_path, &cfg)?;
-    j.change(trf(CliKey::ChangeWrittenPath, &[&hooks_path.display().to_string()]));
+    if j.write_json(&hooks_path, &cfg)? {
+        j.change(trf(
+            CliKey::ChangeWrittenPath,
+            &[&hooks_path.display().to_string()],
+        ));
+    }
 
-    j.write_str(&skill_target, crate::skill_markdown())?;
-    j.change(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.trae-cn/skills"]));
+    if j.write_owned_str(&skill_target, crate::skill_markdown())? {
+        j.change(trf(
+            CliKey::ChangeSkillWritten,
+            &["agentbell-notify", "~/.trae-cn/skills"],
+        ));
+    }
     j.change(tr(CliKey::ChangeTraeEnableHint));
     j.change(tr(CliKey::ChangeTraeNoHooksPage));
     Ok(j.finish())
 }
 
 pub fn uninstall_trae(dry_run: bool) -> Result<Value, String> {
-    let home = trae_home()?;
+    let home = paths::trae_dir().ok_or_else(|| tr(CliKey::ErrNoHomeDir).to_string())?;
     let hooks_path = home.join("hooks.json");
     let skill_dir = home.join("skills").join("agentbell-notify");
 
@@ -778,15 +986,17 @@ pub fn uninstall_trae(dry_run: bool) -> Result<Value, String> {
             }
         }
         if removed > 0 {
-            j.write_json(&hooks_path, &cfg)?;
-            j.change(trf(CliKey::ChangeRemovedHooks, &[&removed.to_string()]));
+            if j.write_json(&hooks_path, &cfg)? {
+                j.change(trf(CliKey::ChangeRemovedHooks, &[&removed.to_string()]));
+            }
         } else {
             j.change(tr(CliKey::ChangeNoManagedEntries));
         }
     }
 
-    j.remove_dir(&skill_dir)?;
-    j.change(tr(CliKey::ChangeDeletedSkillDir));
+    if j.remove_dir(&skill_dir)? {
+        j.change(tr(CliKey::ChangeDeletedSkillDir));
+    }
     Ok(j.finish())
 }
 
@@ -839,26 +1049,33 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
 
     let mut j = Journal::new("qodercn", dry_run);
 
-    let manifest = serde_json::to_string_pretty(&qoder_manifest()).map_err(|e| e.to_string())? + "\n";
+    let manifest =
+        serde_json::to_string_pretty(&qoder_manifest()).map_err(|e| e.to_string())? + "\n";
     let hooks = serde_json::to_string_pretty(&qoder_hooks()).map_err(|e| e.to_string())? + "\n";
-    j.write_str(&root.join(".qoder-plugin").join("plugin.json"), &manifest)?;
-    j.change(tr(CliKey::ChangeQoderPackage));
-    j.write_str(&root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change(tr(CliKey::ChangeQoderHooks));
-    j.install_cli(&root)?;
-    j.change(trf(
-        CliKey::ChangeCopyTo,
-        &[
-            paths::cli_exe_name(),
-            &root.join(paths::cli_exe_name()).display().to_string(),
-        ],
-    ));
+    if j.write_owned_str(&root.join(".qoder-plugin").join("plugin.json"), &manifest)? {
+        j.change(tr(CliKey::ChangeQoderPackage));
+    }
+    if j.write_owned_str(&root.join("hooks").join("hooks.json"), &hooks)? {
+        j.change(tr(CliKey::ChangeQoderHooks));
+    }
+    if j.install_cli(&root)? {
+        j.change(trf(
+            CliKey::ChangeCopyTo,
+            &[
+                paths::cli_exe_name(),
+                &root.join(paths::cli_exe_name()).display().to_string(),
+            ],
+        ));
+    }
 
     let mut registry_value = read_json(&registry)?;
     let plugins = plugins_object(&mut registry_value, &registry)?;
     let removed = prune_plugins(plugins, QODER_KEY, "local:plugin:agentbell");
     if removed > 0 {
-        j.change(trf(CliKey::ChangeRegistryReplaced, &["installed_plugins_v2.json", &removed.to_string()]));
+        j.change(trf(
+            CliKey::ChangeRegistryReplaced,
+            &["installed_plugins_v2.json", &removed.to_string()],
+        ));
     }
     let install_path = root.to_string_lossy().to_string();
     let installed_at = now_iso();
@@ -874,8 +1091,12 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
             "appRowId": "local:plugin:agentbell",
         }]),
     );
-    j.write_json(&registry, &registry_value)?;
-    j.change(trf(CliKey::ChangeRegistryRegistered, &["installed_plugins_v2.json", QODER_KEY]));
+    if j.write_json(&registry, &registry_value)? {
+        j.change(trf(
+            CliKey::ChangeRegistryRegistered,
+            &["installed_plugins_v2.json", QODER_KEY],
+        ));
+    }
     enable_plugin_in_settings(&settings, QODER_KEY, &mut j)?;
 
     Ok(j.finish())
@@ -884,27 +1105,31 @@ pub fn install_qoder(dry_run: bool) -> Result<Value, String> {
 pub fn uninstall_qoder(dry_run: bool) -> Result<Value, String> {
     let plugin_dir = home_dir()?.join(".qoder-cn").join("plugins");
     let registry = plugin_dir.join("installed_plugins_v2.json");
-    ensure_exists(&registry, tr(CliKey::HintQoderCn))?;
     let settings = home_dir()?.join(".qoder-cn").join("settings.json");
-    // 沿用 Qoder 本地插件先例（data@local）的安装位置：plugins/cache/local/<name>/<version>
-    let root = plugin_dir
-        .join("cache")
-        .join("local")
-        .join(QODER_NAME)
-        .join(VERSION);
+    // 卸载时清理整个 local/agentbell 目录（含可能残留的旧版本目录）。
+    let root = plugin_dir.join("cache").join("local").join(QODER_NAME);
 
     let mut j = Journal::new_without_backup("qodercn", dry_run);
     restore_note("qodercn", dry_run, &mut j);
-    let mut registry_value = read_json(&registry)?;
-    let plugins = plugins_object(&mut registry_value, &registry)?;
-    let removed = prune_plugins(plugins, QODER_KEY, "local:plugin:agentbell");
-    if removed > 0 {
-        j.write_json(&registry, &registry_value)?;
-        j.change(trf(CliKey::ChangeRegistryRemovedCount, &["installed_plugins_v2.json", &removed.to_string()]));
+    if registry.exists() {
+        let mut registry_value = read_json(&registry)?;
+        let plugins = plugins_object(&mut registry_value, &registry)?;
+        let removed = if remove_plugin_key(plugins, QODER_KEY) {
+            1
+        } else {
+            0
+        };
+        if removed > 0 && j.write_json(&registry, &registry_value)? {
+            j.change(trf(
+                CliKey::ChangeRegistryRemovedCount,
+                &["installed_plugins_v2.json", &removed.to_string()],
+            ));
+        }
     }
     disable_plugin_in_settings(&settings, QODER_KEY, &mut j)?;
-    j.remove_dir(&root)?;
-    j.change(tr(CliKey::ChangeDeletedQoderPluginDir));
+    if j.remove_dir(&root)? {
+        j.change(tr(CliKey::ChangeDeletedQoderPluginDir));
+    }
     Ok(j.finish())
 }
 
@@ -987,7 +1212,10 @@ fn wb_mcp_source() -> Result<PathBuf, String> {
     if sibling.exists() {
         Ok(sibling)
     } else {
-        Err(trf(CliKey::ErrExeNotFoundTried, &[name, &sibling.display().to_string()]))
+        Err(trf(
+            CliKey::ErrExeNotFoundTried,
+            &[name, &sibling.display().to_string()],
+        ))
     }
 }
 
@@ -1032,7 +1260,10 @@ fn wb_register_mcp(j: &mut Journal) -> Result<(), String> {
     }
     servers.insert(WB_MCP_KEY.to_string(), target);
     j.write_json(&config, &cfg)?;
-    j.change(trf(CliKey::ChangeWbMcpRegistered, &[WB_MCP_KEY, &exe.display().to_string()]));
+    j.change(trf(
+        CliKey::ChangeWbMcpRegistered,
+        &[WB_MCP_KEY, &exe.display().to_string()],
+    ));
     j.change(tr(CliKey::ChangeWbMcpTrustHint));
     Ok(())
 }
@@ -1081,28 +1312,46 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
 
     let mut j = Journal::new("workbuddy", dry_run);
 
-    let marketplace = serde_json::to_string_pretty(&wb_marketplace()).map_err(|e| e.to_string())? + "\n";
-    j.write_str(&market.join(".codebuddy-plugin").join("marketplace.json"), &marketplace)?;
-    j.change(tr(CliKey::ChangeWbMarket));
+    let marketplace =
+        serde_json::to_string_pretty(&wb_marketplace()).map_err(|e| e.to_string())? + "\n";
+    if j.write_owned_str(
+        &market.join(".codebuddy-plugin").join("marketplace.json"),
+        &marketplace,
+    )? {
+        j.change(tr(CliKey::ChangeWbMarket));
+    }
 
     let manifest = serde_json::to_string_pretty(&wb_manifest()).map_err(|e| e.to_string())? + "\n";
     let hooks = serde_json::to_string_pretty(&wb_hooks()).map_err(|e| e.to_string())? + "\n";
-    j.write_str(&plugin_root.join(".codebuddy-plugin").join("plugin.json"), &manifest)?;
-    j.change(tr(CliKey::ChangeWbManifest));
-    j.write_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change(tr(CliKey::ChangeWbHooks));
-    j.install_cli(&plugin_root)?;
-    j.change(trf(
-        CliKey::ChangeCopyTo,
-        &[
-            paths::cli_exe_name(),
-            &plugin_root.join(paths::cli_exe_name()).display().to_string(),
-        ],
-    ));
+    if j.write_owned_str(
+        &plugin_root.join(".codebuddy-plugin").join("plugin.json"),
+        &manifest,
+    )? {
+        j.change(tr(CliKey::ChangeWbManifest));
+    }
+    if j.write_owned_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)? {
+        j.change(tr(CliKey::ChangeWbHooks));
+    }
+    if j.install_cli(&plugin_root)? {
+        j.change(trf(
+            CliKey::ChangeCopyTo,
+            &[
+                paths::cli_exe_name(),
+                &plugin_root
+                    .join(paths::cli_exe_name())
+                    .display()
+                    .to_string(),
+            ],
+        ));
+    }
 
     let skill_target = wb_skill_dir()?.join(WB_SKILL_NAME).join("SKILL.md");
-    j.write_str(&skill_target, crate::skill_markdown())?;
-    j.change(trf(CliKey::ChangeSkillWritten, &[WB_SKILL_NAME, "~/.workbuddy/skills"]));
+    if j.write_owned_str(&skill_target, crate::skill_markdown())? {
+        j.change(trf(
+            CliKey::ChangeSkillWritten,
+            &[WB_SKILL_NAME, "~/.workbuddy/skills"],
+        ));
+    }
     wb_register_mcp(&mut j)?;
 
     let mut known_value = read_json(&known)?;
@@ -1142,7 +1391,10 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
         }]),
     );
     j.write_json(&registry, &registry_value)?;
-    j.change(trf(CliKey::ChangeRegistryRegistered, &["installed_plugins.json", WB_KEY]));
+    j.change(trf(
+        CliKey::ChangeRegistryRegistered,
+        &["installed_plugins.json", WB_KEY],
+    ));
     enable_plugin_in_settings(&settings, WB_KEY, &mut j)?;
 
     Ok(j.finish())
@@ -1151,26 +1403,31 @@ pub fn install_workbuddy(dry_run: bool) -> Result<Value, String> {
 pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     let plugins_dir = home_dir()?.join(".workbuddy").join("plugins");
     let registry = plugins_dir.join("installed_plugins.json");
-    ensure_exists(&registry, tr(CliKey::HintWorkbuddyRegistry))?;
     let known = plugins_dir.join("known_marketplaces.json");
     let settings = home_dir()?.join(".workbuddy").join("settings.json");
     let market = wb_market_root()?;
 
     let mut j = Journal::new_without_backup("workbuddy", dry_run);
     restore_note("workbuddy", dry_run, &mut j);
-    let mut registry_value = read_json(&registry)?;
-    let plugins = plugins_object(&mut registry_value, &registry)?;
-    if remove_plugin_key(plugins, WB_KEY) {
-        j.write_json(&registry, &registry_value)?;
-        j.change(trf(CliKey::ChangeRegistryRemoved, &["installed_plugins.json", WB_KEY]));
+    if registry.exists() {
+        let mut registry_value = read_json(&registry)?;
+        let plugins = plugins_object(&mut registry_value, &registry)?;
+        if remove_plugin_key(plugins, WB_KEY) && j.write_json(&registry, &registry_value)? {
+            j.change(trf(
+                CliKey::ChangeRegistryRemoved,
+                &["installed_plugins.json", WB_KEY],
+            ));
+        }
     }
 
     if known.exists() {
         let mut known_value = read_json(&known)?;
         if let Some(root) = known_value.as_object_mut() {
-            if root.remove(WB_MARKET).is_some() {
-                j.write_json(&known, &known_value)?;
-                j.change(trf(CliKey::ChangeRegistryRemoved, &["known_marketplaces.json", WB_MARKET]));
+            if root.remove(WB_MARKET).is_some() && j.write_json(&known, &known_value)? {
+                j.change(trf(
+                    CliKey::ChangeRegistryRemoved,
+                    &["known_marketplaces.json", WB_MARKET],
+                ));
             }
         }
     }
@@ -1178,10 +1435,15 @@ pub fn uninstall_workbuddy(dry_run: bool) -> Result<Value, String> {
     disable_plugin_in_settings(&settings, WB_KEY, &mut j)?;
     wb_unregister_mcp(&mut j)?;
     let skill_dir = wb_skill_dir()?.join(WB_SKILL_NAME);
-    j.remove_dir(&skill_dir)?;
-    j.change(trf(CliKey::ChangeDeletedSkillPath, &[&format!("~/.workbuddy/skills/{WB_SKILL_NAME}")]));
-    j.remove_dir(&market)?;
-    j.change(tr(CliKey::ChangeDeletedWbMarketDir));
+    if j.remove_dir(&skill_dir)? {
+        j.change(trf(
+            CliKey::ChangeDeletedSkillPath,
+            &[&format!("~/.workbuddy/skills/{WB_SKILL_NAME}")],
+        ));
+    }
+    if j.remove_dir(&market)? {
+        j.change(tr(CliKey::ChangeDeletedWbMarketDir));
+    }
     Ok(j.finish())
 }
 
@@ -1207,7 +1469,8 @@ mod codex_tests {
 
     #[test]
     fn codex_managed_block_preserves_unrelated_configuration() {
-        let original = "notify = [\"existing-notifier\"]\n\n[projects.example]\ntrust_level = \"trusted\"\n";
+        let original =
+            "notify = [\"existing-notifier\"]\n\n[projects.example]\ntrust_level = \"trusted\"\n";
         let configured = format!("{original}\n{}", codex_block(Path::new("market")));
         let (stripped, removed) = strip_codex_block(&configured);
         assert!(removed);
@@ -1258,8 +1521,7 @@ fn codex_hooks() -> Value {
 }
 
 fn toml_string(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
+    toml::Value::String(path.to_string_lossy().into_owned()).to_string()
 }
 
 /// 检测 config.toml 里用户是否已配置 notify 通知程序。notify 是单槽位字段
@@ -1285,19 +1547,23 @@ fn codex_block(market: &Path) -> String {
     )
 }
 
-/// 去掉托管段落；返回(新文本, 是否移除)。
+/// 按整行匹配托管标记，剥离托管段落；返回(新文本, 是否移除)。
 fn strip_codex_block(text: &str) -> (String, bool) {
-    let Some(start) = text.find(BEGIN) else {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(begin_idx) = lines.iter().position(|line| line.trim() == BEGIN) else {
         return (text.to_string(), false);
     };
-    let Some(end_rel) = text[start..].find(END) else {
+    let Some(end_rel) = lines[begin_idx + 1..]
+        .iter()
+        .position(|line| line.trim() == END)
+    else {
         return (text.to_string(), false);
     };
-    let end = start + end_rel + END.len();
-    let mut out = text[..start]
-        .trim_end_matches(|c| c == '\r' || c == '\n')
-        .to_string();
-    let rest = text[end..].trim_start_matches(|c| c == '\r' || c == '\n');
+    let end_idx = begin_idx + 1 + end_rel;
+    let before: String = lines[..begin_idx].concat();
+    let after: String = lines[end_idx + 1..].concat();
+    let mut out = before.trim_end_matches(['\r', '\n']).to_string();
+    let rest = after.trim_start_matches(['\r', '\n']);
     out.push('\n');
     if !rest.is_empty() {
         out.push('\n');
@@ -1319,42 +1585,78 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
 
     let mut j = Journal::new("codex", dry_run);
 
-    let marketplace = serde_json::to_string_pretty(&codex_marketplace()).map_err(|e| e.to_string())? + "\n";
-    j.write_str(&market.join(".agents").join("plugins").join("marketplace.json"), &marketplace)?;
-    j.change(tr(CliKey::ChangeCodexMarket));
+    let marketplace =
+        serde_json::to_string_pretty(&codex_marketplace()).map_err(|e| e.to_string())? + "\n";
+    if j.write_owned_str(
+        &market
+            .join(".agents")
+            .join("plugins")
+            .join("marketplace.json"),
+        &marketplace,
+    )? {
+        j.change(tr(CliKey::ChangeCodexMarket));
+    }
 
-    let manifest = serde_json::to_string_pretty(&codex_manifest()).map_err(|e| e.to_string())? + "\n";
+    let manifest =
+        serde_json::to_string_pretty(&codex_manifest()).map_err(|e| e.to_string())? + "\n";
     let hooks = serde_json::to_string_pretty(&codex_hooks()).map_err(|e| e.to_string())? + "\n";
-    j.write_str(&plugin_root.join(".codex-plugin").join("plugin.json"), &manifest)?;
-    j.change(tr(CliKey::ChangeCodexManifest));
-    j.write_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)?;
-    j.change(tr(CliKey::ChangeCodexHooks));
-    let cli = std::env::current_exe().map_err(|error| trf(CliKey::ErrLocateCli, &[&error.to_string()]))?;
-    j.install_cli_from(&plugin_root, &cli)?;
-    j.change(trf(
-        CliKey::ChangeCopyTo,
-        &[
-            paths::cli_exe_name(),
-            &plugin_root.join(paths::cli_exe_name()).display().to_string(),
-        ],
-    ));
+    if j.write_owned_str(
+        &plugin_root.join(".codex-plugin").join("plugin.json"),
+        &manifest,
+    )? {
+        j.change(tr(CliKey::ChangeCodexManifest));
+    }
+    if j.write_owned_str(&plugin_root.join("hooks").join("hooks.json"), &hooks)? {
+        j.change(tr(CliKey::ChangeCodexHooks));
+    }
+    let cli = cli_source()?;
+    if j.install_cli_from(&plugin_root, &cli)? {
+        j.change(trf(
+            CliKey::ChangeCopyTo,
+            &[
+                paths::cli_exe_name(),
+                &plugin_root
+                    .join(paths::cli_exe_name())
+                    .display()
+                    .to_string(),
+            ],
+        ));
+    }
 
     let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
     if detect_codex_notify(&raw) {
         j.change(tr(CliKey::ChangeCodexNotifyKept));
     }
     let (stripped, replaced) = strip_codex_block(&raw);
-    let mut next = stripped
-        .trim_end_matches(|c| c == '\r' || c == '\n')
-        .to_string();
+    if let Ok(parsed) = toml::from_str::<toml::Value>(&stripped) {
+        let dup_market = parsed
+            .get("marketplaces")
+            .and_then(|m| m.get(CODEX_MARKET))
+            .is_some();
+        let dup_plugin = parsed
+            .get("plugins")
+            .and_then(|p| p.get(CODEX_KEY))
+            .is_some();
+        if dup_market || dup_plugin {
+            return Err(trf(
+                CliKey::ErrTomlUnparseable,
+                &[&config.display().to_string()],
+            ));
+        }
+    }
+    let mut next = stripped.trim_end_matches(['\r', '\n']).to_string();
     next.push_str("\n\n");
     next.push_str(&codex_block(&market));
-    j.write_str(&config, &next)?;
-    j.change(if replaced {
-        tr(CliKey::ChangeCodexBlockReplaced).to_string()
-    } else {
-        tr(CliKey::ChangeCodexBlockAppended).to_string()
-    });
+    // 落盘前校验最终 TOML 语法合法，绝不写坏用户 config.toml。
+    toml::from_str::<toml::Value>(&next)
+        .map_err(|_| trf(CliKey::ErrTomlUnparseable, &[&config.display().to_string()]))?;
+    if j.write_str(&config, &next)? {
+        j.change(if replaced {
+            tr(CliKey::ChangeCodexBlockReplaced).to_string()
+        } else {
+            tr(CliKey::ChangeCodexBlockAppended).to_string()
+        });
+    }
     j.change(tr(CliKey::ChangeCodexUntouched));
     let mut result = j.finish();
     result["action"] = json!(tr(CliKey::ActionCodexInstall));
@@ -1363,21 +1665,27 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
 }
 
 pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
-    let config = codex_config_path()?;
+    let config = crate::codex_health::config_path()?;
     let market = codex_market_root();
 
     let mut j = Journal::new_without_backup("codex", dry_run);
     restore_note("codex", dry_run, &mut j);
-    let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
-    let (stripped, removed) = strip_codex_block(&raw);
-    if removed {
-        j.write_str(&config, &stripped)?;
-        j.change(tr(CliKey::ChangeCodexBlockRemoved));
-    } else {
-        j.change(tr(CliKey::ChangeCodexBlockMissing));
+    if config.exists() {
+        let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
+        let (stripped, removed) = strip_codex_block(&raw);
+        if removed {
+            toml::from_str::<toml::Value>(&stripped)
+                .map_err(|_| trf(CliKey::ErrTomlUnparseable, &[&config.display().to_string()]))?;
+            if j.write_str(&config, &stripped)? {
+                j.change(tr(CliKey::ChangeCodexBlockRemoved));
+            }
+        } else {
+            j.change(tr(CliKey::ChangeCodexBlockMissing));
+        }
     }
-    j.remove_dir(&market)?;
-    j.change(tr(CliKey::ChangeDeletedCodexMarketDir));
+    if j.remove_dir(&market)? {
+        j.change(tr(CliKey::ChangeDeletedCodexMarketDir));
+    }
     Ok(j.finish())
 }
 
@@ -1387,11 +1695,12 @@ pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
 /// 可能没有 agents 服务，装上去也只会 pending，因此声明下限。
 const DSH_ENGINE: &str = ">=0.2.2-rc.3";
 
-/// DSH 的家目录：优先 DSH_HOME，否则 ~/.dsh。
+/// DSH 的家目录：显式设置了非空 DSH_HOME 时必须存在（不静默退回默认目录），否则 ~/.dsh。
 fn dsh_home() -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("DSH_HOME") {
         let dir = PathBuf::from(raw);
-        if !dir.as_os_str().is_empty() && dir.is_dir() {
+        if !dir.as_os_str().is_empty() {
+            ensure_exists(&dir, tr(CliKey::HintDsh))?;
             return Ok(dir);
         }
     }
@@ -1427,14 +1736,16 @@ fn dsh_desktop_store() -> Option<PathBuf> {
     {
         let base = std::env::var_os("APPDATA").map(PathBuf::from)?;
         let store = base.join("dsh-tauri").join(".store.dat");
-        return store.is_file().then_some(store);
+        store.is_file().then_some(store)
     }
     #[cfg(not(windows))]
     {
         let home = home_dir().ok()?;
         #[cfg(target_os = "macos")]
         let candidates = vec![
-            home.join("Library").join("Application Support").join("dsh-tauri"),
+            home.join("Library")
+                .join("Application Support")
+                .join("dsh-tauri"),
             home.join(".config").join("dsh-tauri"),
         ];
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -1510,14 +1821,23 @@ fn dsh_cli() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            let shim = local.join("deepseek-harness").join("bin").join("dsh.cmd");
-            if shim.is_file() {
-                return Some(shim);
+            let bin = local.join("deepseek-harness").join("bin");
+            for name in ["dsh.exe", "dsh.cmd", "dsh.bat"] {
+                let candidate = bin.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
         let path = std::env::var_os("PATH")?;
         std::env::split_paths(&path)
-            .map(|dir| dir.join("dsh.cmd"))
+            .flat_map(|dir| {
+                [
+                    dir.join("dsh.exe"),
+                    dir.join("dsh.cmd"),
+                    dir.join("dsh.bat"),
+                ]
+            })
             .find(|candidate| candidate.is_file())
     }
     #[cfg(not(windows))]
@@ -1618,20 +1938,30 @@ function isTopLevel(agent) {{
 }}
 
 export function apply(ctx) {{
-  let lastStatus = 'idle'
-  // 去重按 agent.id 分开记：不同会话的 turn 各自从 1 开始，共用一个变量会误吞事件。
+  // 状态与去重均按 agent.id 分开记，并限制容量防止长驻进程内存增长。
+  const MAX_TRACKED = 512
+  const lastStatusByAgent = new Map()
   const lastTurnByAgent = new Map()
-  ctx.on('agent/status', ({{ status }}) => {{
-    lastStatus = status
+  function setBounded(map, key, value) {{
+    if (map.has(key)) map.delete(key)
+    map.set(key, value)
+    if (map.size > MAX_TRACKED) {{
+      const oldest = map.keys().next().value
+      map.delete(oldest)
+    }}
+  }}
+  ctx.on('agent/status', ({{ agent, status }}) => {{
+    setBounded(lastStatusByAgent, agent?.id ?? '', status)
   }})
   ctx.on('agent/turn-stopping', ({{ agent, turn }}) => {{
     const key = agent?.id ?? ''
     if (typeof turn === 'number') {{
       if (lastTurnByAgent.get(key) === turn) return
-      lastTurnByAgent.set(key, turn)
+      setBounded(lastTurnByAgent, key, turn)
     }}
     if (!isTopLevel(agent)) return
-    notify('stop', {{ session_id: agent?.id, cwd: cwdOf(agent), status: lastStatus }})
+    const status = lastStatusByAgent.get(key) ?? 'idle'
+    notify('stop', {{ session_id: agent?.id, cwd: cwdOf(agent), status }})
   }})
   ctx.on('approval/request', (request, next) => {{
     notify('permission', {{
@@ -1671,13 +2001,16 @@ fn text_for_preferences(value: &Value, preferences: &[&str]) -> Option<String> {
                         let tag = normalize_language_tag(name);
                         tag == wanted || (loose && tag.starts_with(&format!("{wanted}-")))
                     });
-                    if let Some(text) = found.and_then(|(_, value)| value.as_str()).and_then(usable) {
+                    if let Some(text) = found.and_then(|(_, value)| value.as_str()).and_then(usable)
+                    {
                         return Some(text);
                     }
                 }
             }
             if preferences.is_empty() {
-                return object.values().find_map(|value| value.as_str().and_then(usable));
+                return object
+                    .values()
+                    .find_map(|value| value.as_str().and_then(usable));
             }
             None
         }
@@ -1724,52 +2057,130 @@ pub(crate) fn apply_dsh_approval_language(payload: &mut Value, lang: Lang) -> bo
     }
 }
 
-/// 跑一条外部命令并限时收集输出：pnpm 卡住时不能让 agentbell-cli 一起挂住。
+/// 跑一条外部命令并限时收集输出（并发双线程读取，各上限 1 MiB，避免管道写满死锁）：
+/// pnpm 卡住时不能让 agentbell-cli 一起挂住，超时时结束整棵子进程树。
 fn run_command_bounded(
     program: &Path,
     args: &[&str],
     timeout: std::time::Duration,
 ) -> Result<String, String> {
-    let mut command = if cfg!(windows) {
-        // dsh 是 .cmd 垫片，必须经命令解释器启动。
-        let mut command = std::process::Command::new("cmd");
-        command.arg("/C").arg(program);
-        command
+    use std::io::Read;
+    const MAX_OUT_BYTES: u64 = 1024 * 1024;
+    let is_cmd_script = cfg!(windows)
+        && program
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "cmd" | "bat"))
+            .unwrap_or(false);
+    let mut command = if is_cmd_script {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let mut command = std::process::Command::new("cmd");
+            let prog = program.to_string_lossy();
+            let mut line = if prog.contains(' ') {
+                format!("\"{prog}\"")
+            } else {
+                prog.into_owned()
+            };
+            for arg in args {
+                line.push(' ');
+                if arg.contains(' ') {
+                    line.push('"');
+                    line.push_str(arg);
+                    line.push('"');
+                } else {
+                    line.push_str(arg);
+                }
+            }
+            command.raw_arg("/C").raw_arg(format!("\"{line}\""));
+            command.creation_flags(0x0800_0000);
+            command
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = std::process::Command::new(program);
+            command.args(args);
+            command
+        }
     } else {
-        std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command
     };
     command
-        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| trf(CliKey::ErrStartProgramFailed, &[&program.display().to_string(), &error.to_string()]))?;
+    let mut child = command.spawn().map_err(|error| {
+        trf(
+            CliKey::ErrStartProgramFailed,
+            &[&program.display().to_string(), &error.to_string()],
+        )
+    })?;
+    let stdout_handle = child.stdout.take().map(|pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.take(MAX_OUT_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.take(MAX_OUT_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
     let started = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if started.elapsed() > timeout {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let pid = child.id().to_string();
+                        let _ = std::process::Command::new("taskkill")
+                            .args(["/F", "/T", "/PID", &pid])
+                            .creation_flags(0x0800_0000)
+                            .output();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(trf(
                         CliKey::ErrProgramTimeout,
-                        &[&program.display().to_string(), &timeout.as_secs().to_string()],
+                        &[
+                            &program.display().to_string(),
+                            &timeout.as_secs().to_string(),
+                        ],
                     ));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(120));
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            Err(error) => return Err(trf(CliKey::ErrWaitProgramFailed, &[&program.display().to_string(), &error.to_string()])),
+            Err(error) => {
+                return Err(trf(
+                    CliKey::ErrWaitProgramFailed,
+                    &[&program.display().to_string(), &error.to_string()],
+                ))
+            }
         }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| trf(CliKey::ErrReadProgramOutputFailed, &[&program.display().to_string(), &error.to_string()]))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.success() {
+    };
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+    if status.success() {
         Ok(if stdout.is_empty() { stderr } else { stdout })
     } else {
         Err(if stderr.is_empty() { stdout } else { stderr })
@@ -1793,29 +2204,28 @@ pub fn install_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, String
     let mut j = Journal::new("dsh", dry_run);
 
     let package = serde_json::to_string_pretty(&dsh_package()).map_err(|e| e.to_string())? + "\n";
-    j.write_str(&root.join("package.json"), &package)?;
-    j.write_str(&root.join("cordis.patch.yml"), &dsh_bundle_patch())?;
-    j.write_str(&root.join("lib").join("index.js"), &dsh_index_js(&cli))?;
-    j.change(tr(CliKey::ChangeDshPackage));
+    let c1 = j.write_owned_str(&root.join("package.json"), &package)?;
+    let c2 = j.write_owned_str(&root.join("cordis.patch.yml"), &dsh_bundle_patch())?;
+    let c3 = j.write_owned_str(&root.join("lib").join("index.js"), &dsh_index_js(&cli))?;
+    if c1 || c2 || c3 {
+        j.change(tr(CliKey::ChangeDshPackage));
+    }
 
     let spec = format!("link:{}", forward_slash(&root));
+    let display_cmd = format!("dsh plugin --profile {profile_name} add \"{spec}\"");
     let mut installed = false;
     let mut failure = None;
     if dry_run {
-        j.change(trf(
-            CliKey::ChangeDshWillRun,
-            &[&format!("dsh plugin --profile {profile_name} add {spec}")],
-        ));
+        j.change(trf(CliKey::ChangeDshWillRun, &[&display_cmd]));
     } else if dsh_cli().is_some() {
         match dsh_plugin(&profile_name, "add", &spec) {
             Ok(output) => {
                 installed = true;
                 let tail = output.lines().last().unwrap_or_default().to_string();
-                let command = format!("dsh plugin --profile {profile_name} add {spec}");
                 j.change(if tail.is_empty() {
-                    trf(CliKey::ChangeCommandOk, &[&command])
+                    trf(CliKey::ChangeCommandOk, &[&display_cmd])
                 } else {
-                    trf(CliKey::ChangeDshAddOkWithTail, &[&command, &tail])
+                    trf(CliKey::ChangeDshAddOkWithTail, &[&display_cmd, &tail])
                 });
             }
             Err(error) => {
@@ -1827,26 +2237,23 @@ pub fn install_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, String
         failure = Some(tr(CliKey::ErrDshCliMissing).to_string());
     }
 
+    if !dry_run && !installed {
+        let msg = failure.unwrap_or_else(|| tr(CliKey::ErrDshCliMissing).to_string());
+        return Err(format!(
+            "{msg}\n{}",
+            trf(CliKey::ActionDshRunManually, &[&display_cmd])
+        ));
+    }
+
     let mut result = j.finish();
     result["profile"] = json!(profile_name);
     result["registered"] = json!(installed);
     result["runtime_verified"] = json!(false);
     if dry_run {
-        // 预览模式既没落盘也没跑 pnpm，别给出"去终端执行"这种已完成口径的提示。
         result["action"] = json!(tr(CliKey::ActionDshDryRunInstall));
         return Ok(result);
     }
-    if installed {
-        result["action"] = json!(tr(CliKey::ActionDshRestart));
-    } else {
-        result["action"] = json!(trf(
-            CliKey::ActionDshRunManually,
-            &[&format!("dsh plugin --profile {profile_name} add {spec}")],
-        ));
-        if let Some(error) = failure {
-            result["error"] = json!(error);
-        }
-    }
+    result["action"] = json!(tr(CliKey::ActionDshRestart));
     Ok(result)
 }
 
@@ -1862,35 +2269,44 @@ pub fn uninstall_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, Stri
     restore_note("dsh", dry_run, &mut j);
 
     let Some(profile_name) = profile_name else {
-        j.remove_dir(&root)?;
-        j.change(tr(CliKey::ChangeDeletedDshPackage));
+        if j.remove_dir(&root)? {
+            j.change(tr(CliKey::ChangeDeletedDshPackage));
+        }
         let mut result = j.finish();
         result["profile"] = Value::Null;
         result["action"] = json!(tr(CliKey::ActionDshNoProfileCleaned));
         return Ok(result);
     };
 
+    let remove_cmd = format!("dsh plugin --profile {profile_name} remove {DSH_PKG}");
     let mut removed = false;
     if dry_run {
-        j.change(trf(
-            CliKey::ChangeDshWillRun,
-            &[&format!("dsh plugin --profile {profile_name} remove {DSH_PKG}")],
-        ));
+        j.change(trf(CliKey::ChangeDshWillRun, &[&remove_cmd]));
     } else if dsh_cli().is_some() {
         match dsh_plugin(&profile_name, "remove", DSH_PKG) {
             Ok(_) => {
                 removed = true;
-                j.change(trf(
-                    CliKey::ChangeCommandOk,
-                    &[&format!("dsh plugin --profile {profile_name} remove {DSH_PKG}")],
-                ));
+                j.change(trf(CliKey::ChangeCommandOk, &[&remove_cmd]));
             }
             Err(error) => j.change(trf(CliKey::ErrDshRemoveFailed, &[&error])),
         }
     }
 
-    j.remove_dir(&root)?;
-    j.change(tr(CliKey::ChangeDeletedDshPackage));
+    // 只有 dry-run 或已成功从 profile 解除登记时才删除本地插件目录，避免留下悬空链接。
+    let still_linked = !dry_run
+        && !removed
+        && dsh_home()
+            .ok()
+            .map(|home| {
+                dsh_profile_dir(&home, &profile_name)
+                    .join("node_modules")
+                    .join(DSH_PKG)
+                    .exists()
+            })
+            .unwrap_or(false);
+    if !still_linked && j.remove_dir(&root)? {
+        j.change(tr(CliKey::ChangeDeletedDshPackage));
+    }
 
     let mut result = j.finish();
     result["profile"] = json!(profile_name);
@@ -1899,10 +2315,10 @@ pub fn uninstall_dsh(dry_run: bool, profile: Option<&str>) -> Result<Value, Stri
         return Ok(result);
     }
     if !removed {
-        result["action"] = json!(trf(
-            CliKey::ActionDshRemoveManually,
-            &[&format!("dsh plugin --profile {profile_name} remove {DSH_PKG}")],
-        ));
+        result["action"] = json!(trf(CliKey::ActionDshRemoveManually, &[&remove_cmd]));
+        if still_linked {
+            result["ok"] = json!(false);
+        }
     }
     Ok(result)
 }
@@ -1923,17 +2339,19 @@ pub fn dsh_health() -> Value {
         }
     };
     let root = paths::data_dir().join("plugins").join("dsh");
-    let package_ok = std::fs::read_to_string(root.join("package.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .map(|package| {
-            package
-                .get("dsh")
-                .and_then(|d| d.get("bundle"))
-                .and_then(|b| b.get("patch"))
-                .is_some()
-        })
-        .unwrap_or(false);
+    let patch_ok = root.join("cordis.patch.yml").is_file();
+    let package_ok = patch_ok
+        && std::fs::read_to_string(root.join("package.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .map(|package| {
+                package
+                    .get("dsh")
+                    .and_then(|d| d.get("bundle"))
+                    .and_then(|b| b.get("patch"))
+                    .is_some()
+            })
+            .unwrap_or(false);
 
     let profile = dsh_pick_profile(&home, None).ok();
     let profile_dir = profile.as_deref().map(|name| dsh_profile_dir(&home, name));
@@ -1961,9 +2379,13 @@ pub fn dsh_health() -> Value {
         .as_ref()
         .map(|dir| dir.join("node_modules").join(DSH_PKG).exists())
         .unwrap_or(false);
-    // 插件是否带上了审批理由的多语言原文；旧版插件没有，审批文案只会按中文 / 英文挑。
-    let approval_i18n_ok = std::fs::read_to_string(root.join("lib").join("index.js"))
-        .map(|script| script.contains("message_i18n"))
+    let index_js = std::fs::read_to_string(root.join("lib").join("index.js")).unwrap_or_default();
+    let approval_i18n_ok = index_js.contains("message_i18n");
+    let cli_ok = index_js
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const CLI = "))
+        .and_then(|v| serde_json::from_str::<String>(v).ok())
+        .map(|p| Path::new(&p).is_file())
         .unwrap_or(false);
 
     let detail = match (&profile, package_ok, registered, linked) {
@@ -1984,22 +2406,27 @@ pub fn dsh_health() -> Value {
                 } else {
                     tr(CliKey::WordPackageMissingPatch)
                 },
-                if registered { tr(CliKey::WordYes) } else { tr(CliKey::WordNo) },
-                if linked { tr(CliKey::WordYes) } else { tr(CliKey::WordNo) },
+                if registered {
+                    tr(CliKey::WordYes)
+                } else {
+                    tr(CliKey::WordNo)
+                },
+                if linked {
+                    tr(CliKey::WordYes)
+                } else {
+                    tr(CliKey::WordNo)
+                },
                 &root.display().to_string(),
             ],
         ),
         (None, _, _, _) => trf(CliKey::HealthDshNoProfile, &[&root.display().to_string()]),
     };
+    let passed = package_ok && registered && linked && approval_i18n_ok && cli_ok;
     json!({
         "item": trf(CliKey::ItemAgentIntegration, &["DSH"]),
-        "status": if package_ok && registered && linked && approval_i18n_ok {
-            "pass"
-        } else {
-            "warn"
-        },
+        "status": if passed { "pass" } else { "warn" },
         "detail": detail,
-        "fix": trf(CliKey::FixRunInstall, &["dsh"]),
+        "fix": if passed { String::new() } else { trf(CliKey::FixRunInstall, &["dsh"]) },
     })
 }
 
@@ -2051,10 +2478,14 @@ mod dsh_tests {
         // 多语言文案对象要转成字符串再上报。
         assert!(js.contains("pickText"));
         // 审批理由的各语言原文要原样带上，命令行才能按界面语言挑。
-        assert!(js.contains("message_i18n: [request?.displayReason ?? null, request?.reason ?? null]"));
+        assert!(
+            js.contains("message_i18n: [request?.displayReason ?? null, request?.reason ?? null]")
+        );
         // 子代理的结束不该逐条弹卡片；去重也要按会话分开记。
         assert!(js.contains("isTopLevel"));
-        assert!(js.contains("header.origin === 'subagent'") || js.contains("origin === 'subagent'"));
+        assert!(
+            js.contains("header.origin === 'subagent'") || js.contains("origin === 'subagent'")
+        );
         assert!(js.contains("lastTurnByAgent"));
     }
 
@@ -2074,8 +2505,14 @@ mod dsh_tests {
         assert_eq!(pick(Lang::Es).as_deref(), Some("运行这条命令？"));
         // 语言标签不分大小写、下划线与连字符等同。
         let values = [json!({ "JA_jp": "このコマンドを実行しますか？", "es-419": "¿Ejecutar?" })];
-        assert_eq!(pick_approval_text(&values, Lang::Ja).as_deref(), Some("このコマンドを実行しますか？"));
-        assert_eq!(pick_approval_text(&values, Lang::Es).as_deref(), Some("¿Ejecutar?"));
+        assert_eq!(
+            pick_approval_text(&values, Lang::Ja).as_deref(),
+            Some("このコマンドを実行しますか？")
+        );
+        assert_eq!(
+            pick_approval_text(&values, Lang::Es).as_deref(),
+            Some("¿Ejecutar?")
+        );
     }
 
     /// 展示理由挑不出时退到后面那条；一句都用不上时原来的 message 保持不动。
@@ -2083,8 +2520,14 @@ mod dsh_tests {
     fn approval_text_falls_back_then_leaves_message_alone() {
         let values = [json!({ "fr": "Lancer ?" }), Value::Null, json!("   ")];
         // 只有法语：退到对象里的第一句，总比空白强。
-        assert_eq!(pick_approval_text(&values, Lang::En).as_deref(), Some("Lancer ?"));
-        assert_eq!(pick_approval_text(&[Value::Null, json!("")], Lang::En), None);
+        assert_eq!(
+            pick_approval_text(&values, Lang::En).as_deref(),
+            Some("Lancer ?")
+        );
+        assert_eq!(
+            pick_approval_text(&[Value::Null, json!("")], Lang::En),
+            None
+        );
 
         let mut payload = json!({
             "message": "运行这条命令？",
@@ -2122,11 +2565,7 @@ mod safety_net_tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "agentbell-safety-{}-{}",
-            tag,
-            uuid::Uuid::new_v4()
-        ))
+        std::env::temp_dir().join(format!("agentbell-safety-{}-{}", tag, uuid::Uuid::new_v4()))
     }
 
     #[test]
@@ -2146,15 +2585,15 @@ mod safety_net_tests {
     }
 
     #[test]
-    fn repeat_backup_overwrites_previous_one() {
-        let root = temp_root("overwrite");
+    fn repeat_backup_preserves_original_preinstall_snapshot() {
+        let root = temp_root("preserve");
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let original = home.join("config.json");
         std::fs::write(&original, "v1").unwrap();
-        backup_into(&root, "zcode", &original).unwrap();
+        let first_backup = backup_into(&root, "zcode", &original).unwrap().unwrap();
         std::fs::write(&original, "v2").unwrap();
-        backup_into(&root, "zcode", &original).unwrap();
+        let second_backup = backup_into(&root, "zcode", &original).unwrap().unwrap();
 
         let dir = agent_backup_dir_in(&root, "zcode");
         let files: Vec<_> = std::fs::read_dir(&dir)
@@ -2162,8 +2601,9 @@ mod safety_net_tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy() != "manifest.json")
             .collect();
-        assert_eq!(files.len(), 1, "重复备份只保留最近一份");
-        assert_eq!(std::fs::read(dir.join("config.json")).unwrap(), b"v2");
+        assert_eq!(files.len(), 1, "重复备份只保留最初那份安装前快照");
+        assert_eq!(first_backup, second_backup);
+        assert_eq!(std::fs::read(&first_backup).unwrap(), b"v1");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2175,7 +2615,9 @@ mod safety_net_tests {
         let original = home.join("settings.json");
         std::fs::write(&original, r#"{"hooks":{"Stop":[]},"mine":true}"#).unwrap();
 
-        backup_into(&root, "claudecode", &original).unwrap().unwrap();
+        backup_into(&root, "claudecode", &original)
+            .unwrap()
+            .unwrap();
         // 模拟安装改动：托管条目进来了。
         std::fs::write(&original, r#"{"hooks":{"Stop":[{"agentbell":true}]}}"#).unwrap();
 
@@ -2220,7 +2662,9 @@ mod safety_net_tests {
             "dry-run 不得改动原文件"
         );
         assert!(
-            agent_backup_dir_in(&root, "trae").join("hooks.json").is_file(),
+            agent_backup_dir_in(&root, "trae")
+                .join(backup_file_name(&original))
+                .is_file(),
             "dry-run 不得删除备份"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2240,7 +2684,9 @@ mod safety_net_tests {
         assert!(report.restored.is_empty());
         assert_eq!(report.skipped, vec![original.clone()]);
         // 备份保留：用户恢复目录后重跑卸载仍可还原。
-        assert!(agent_backup_dir_in(&root, "workbuddy").join("settings.json").is_file());
+        assert!(agent_backup_dir_in(&root, "workbuddy")
+            .join(backup_file_name(&original))
+            .is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2250,7 +2696,10 @@ mod safety_net_tests {
         let mut entries = BTreeMap::new();
         entries.insert(
             "settings.json".to_string(),
-            root.join("home").join("settings.json").to_string_lossy().to_string(),
+            root.join("home")
+                .join("settings.json")
+                .to_string_lossy()
+                .to_string(),
         );
         std::fs::create_dir_all(agent_backup_dir_in(&root, "codex")).unwrap();
         write_manifest_in(&root, "codex", &entries).unwrap();
@@ -2272,7 +2721,10 @@ mod safety_net_tests {
     }
 
     fn fake_managed(entry: &Value) -> bool {
-        entry.get("managed").and_then(|v| v.as_bool()).unwrap_or(false)
+        entry
+            .get("managed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 
     #[test]
@@ -2292,8 +2744,14 @@ mod safety_net_tests {
             2
         );
         assert_eq!(count_user_hook_entries(&events, &["Stop"], fake_managed), 2);
-        assert_eq!(count_user_hook_entries(&events, &["Missing"], fake_managed), 0);
-        assert_eq!(count_user_hook_entries(&json!(null), &["Stop"], fake_managed), 0);
+        assert_eq!(
+            count_user_hook_entries(&events, &["Missing"], fake_managed),
+            0
+        );
+        assert_eq!(
+            count_user_hook_entries(&json!(null), &["Stop"], fake_managed),
+            0
+        );
     }
 
     #[test]

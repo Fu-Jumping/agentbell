@@ -53,12 +53,59 @@ impl Handoff {
 /// 自造的 `adhoc-` 前缀必须继续排除——放宽字符集后它恰好落进合法集合，
 /// 若不显式拦，缺 session_id 时就会拼出一条以自造 ID 结尾的死链接。
 fn is_trusted_id(id: &str) -> bool {
-    const SYNTHETIC_PREFIX: &str = "adhoc-";
+    let lower = id.to_ascii_lowercase();
     (8..=64).contains(&id.len())
-        && !id.starts_with(SYNTHETIC_PREFIX)
+        && !lower.starts_with("adhoc-")
+        && !lower.starts_with("cli-")
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 校验路径是否为安全的本机绝对目录路径（拒绝控制字符、引号、前导短横线、UNC/设备路径及 URI 协议）。
+pub fn is_safe_local_dir_path(cwd: &str) -> bool {
+    let s = cwd.trim();
+    if s.is_empty()
+        || s.starts_with('-')
+        || s.contains('"')
+        || s.contains("://")
+        || s.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    // 拒绝 UNC/设备路径（\\server\share、//server/share、\\?\、\\.\）。
+    if s.starts_with(r"\\") || s.starts_with("//") {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let is_windows_abs = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if is_windows_abs {
+        // 盘符后不允许再出现冒号（如备用数据流 NTFS ADS 或拼接协议）。
+        return !s[2..].contains(':');
+    }
+    // Unix 绝对路径：不许含冒号（避免误把 scheme 形态当目录）。
+    bytes[0] == b'/' && !s.contains(':')
+}
+
+/// 归一化待传递给外部程序的目录参数：去掉非根目录的尾随斜杠（避免 Windows `\"` 转义吞引号）。
+fn normalize_launch_dir(cwd: &str) -> Option<String> {
+    if !is_safe_local_dir_path(cwd) {
+        return None;
+    }
+    let trimmed = cwd.trim();
+    let bytes = trimmed.as_bytes();
+    let is_windows_root = bytes.len() == 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if is_windows_root || trimmed == "/" {
+        return Some(trimmed.to_string());
+    }
+    let clean = trimmed.trim_end_matches(['\\', '/']);
+    (!clean.is_empty()).then(|| clean.to_string())
 }
 
 /// RFC 3986 的最小百分号编码：只放行 unreserved，其余按字节转义。
@@ -101,13 +148,24 @@ pub fn registered_program(registered: &str) -> Option<String> {
 /// 「Trae 没启动时把项目打开」。登记处命令行形如
 /// `"E:\...\Trae CN.exe" "--open-url" "--" "%1"`，只取程序本体。
 /// 解析不出程序路径或 cwd 含引号时返回 None，调用方退回深链。
-pub fn trae_direct_launch(registered: &str, cwd: &str) -> Option<(String, String)> {
-    let cwd = cwd.trim();
-    if cwd.is_empty() || cwd.contains('"') {
-        return None;
-    }
+/// Trae 工作区直达参数列表（供 `std::process::Command::args` 安全传参，不经过 shell 拼接）。
+pub fn trae_direct_launch_args(registered: &str, cwd: &str) -> Option<(String, Vec<String>)> {
+    let dir = normalize_launch_dir(cwd)?;
     let program = registered_program(registered)?;
-    Some((program, format!("--reuse-window \"{cwd}\"")))
+    Some((program, vec!["--reuse-window".into(), dir]))
+}
+
+pub fn trae_direct_launch(registered: &str, cwd: &str) -> Option<(String, String)> {
+    let dir = normalize_launch_dir(cwd)?;
+    let program = registered_program(registered)?;
+    Some((program, format!("--reuse-window \"{dir}\"")))
+}
+
+/// ZCode 工作区直达参数列表（供 `std::process::Command::args` 安全传参，不经过 shell 拼接）。
+pub fn zcode_direct_launch_args(registered: &str, cwd: &str) -> Option<(String, Vec<String>)> {
+    let dir = normalize_launch_dir(cwd)?;
+    let program = registered_program(registered)?;
+    Some((program, vec!["--open-workspace".into(), dir]))
 }
 
 /// ZCode 工作区落点的「程序直达」启动参数。
@@ -118,15 +176,11 @@ pub fn trae_direct_launch(registered: &str, cwd: &str) -> Option<(String, String
 /// 规则的命令行形如 `"E:\Apps\ZCode\ZCode.exe" -- "%1"`，
 /// 从中取出程序本体即可。这里只做解析与拼装，登记文本由调用方从注册表读入。
 ///
-/// 解析不出程序路径（登记为空、格式不认识），或路径里有引号会把参数串截断时，
-/// 返回 None，调用方退回深链。
+/// 解析不出程序路径（登记为空、格式不认识），或路径不安全时，返回 None，调用方退回深链。
 pub fn zcode_direct_launch(registered: &str, cwd: &str) -> Option<(String, String)> {
-    let cwd = cwd.trim();
-    if cwd.is_empty() || cwd.contains('"') {
-        return None;
-    }
+    let dir = normalize_launch_dir(cwd)?;
     let program = registered_program(registered)?;
-    Some((program, format!("--open-workspace \"{cwd}\"")))
+    Some((program, format!("--open-workspace \"{dir}\"")))
 }
 
 /// 解析出这次点击应该打开什么。无可用目标时返回 None（卡片不显示跳转按钮）。
@@ -160,10 +214,12 @@ pub fn zcode_direct_launch(registered: &str, cwd: &str) -> Option<(String, Strin
 /// - 其余：退化为打开项目目录；Claude Code 的桌面端会话 ID 与 CLI session_id
 ///   是否同源尚未验证，先不猜，等真机确认后再加一条会话级映射。
 pub fn resolve(agent: &str, session_id: &str, cwd: &str) -> Option<Handoff> {
+    let agent = agent.trim().to_ascii_lowercase();
     let id = session_id.trim();
     let cwd = cwd.trim();
+    let safe_cwd = is_safe_local_dir_path(cwd);
 
-    match agent {
+    match agent.as_str() {
         "workbuddy" if is_trusted_id(id) => {
             return Some(Handoff::Session(format!("workbuddy://chat/{id}")));
         }
@@ -184,18 +240,18 @@ pub fn resolve(agent: &str, session_id: &str, cwd: &str) -> Option<Handoff> {
         return Some(Handoff::App("dsh://open".into()));
     }
 
-    if agent == "trae" && !cwd.is_empty() {
+    if agent == "trae" && safe_cwd {
         return Some(Handoff::Workspace("trae-cn://trae.ai-ide/open".into()));
     }
 
-    if agent == "zcode" && !cwd.is_empty() {
+    if agent == "zcode" && safe_cwd {
         return Some(Handoff::Workspace(format!(
             "zcode://workspace/open?path={}",
             percent_encode(cwd)
         )));
     }
 
-    if cwd.is_empty() {
+    if !safe_cwd {
         return None;
     }
     Some(Handoff::Directory(cwd.to_string()))
@@ -320,7 +376,8 @@ mod tests {
         let (program, _) = zcode_direct_launch(r#"C:\Tools\ZCode.exe -- "%1""#, "E:\\a b").unwrap();
         assert_eq!(program, "C:\\Tools\\ZCode.exe");
         // 带引号的路径可以含空格。
-        let (program, args) = zcode_direct_launch(r#""E:\App Dir\ZCode.exe" -- "%1""#, "E:\\x").unwrap();
+        let (program, args) =
+            zcode_direct_launch(r#""E:\App Dir\ZCode.exe" -- "%1""#, "E:\\x").unwrap();
         assert_eq!(program, "E:\\App Dir\\ZCode.exe");
         assert!(args.contains(r#""E:\x""#));
     }
@@ -389,8 +446,58 @@ mod tests {
         );
     }
 
-    #[test]    fn percent_encode_leaves_unreserved_only() {
+    #[test]
+    fn percent_encode_leaves_unreserved_only() {
         assert_eq!(percent_encode("aZ09-_.~"), "aZ09-_.~");
         assert_eq!(percent_encode("中"), "%E4%B8%AD");
+    }
+
+    #[test]
+    fn unsafe_cwd_and_flag_injection_are_rejected() {
+        for bad in [
+            "calc.exe",
+            "--gpu-launcher=calc.exe",
+            r"\\attacker\share\evil.exe",
+            r"\\?\C:\Windows\System32",
+            "ms-msdt:/id PCWDiagnostic",
+            "https://example.com",
+            "E:\\proj\0bad",
+            "E:\\proj:stream",
+            "relative/path",
+        ] {
+            assert!(!is_safe_local_dir_path(bad), "应拒绝不安全路径: {bad:?}");
+            assert_eq!(
+                resolve("claudecode", UUID, bad),
+                None,
+                "不应回 Directory: {bad:?}"
+            );
+            assert_eq!(
+                trae_direct_launch_args(r#""E:\Trae CN.exe" -- "%1""#, bad),
+                None,
+                "trae 直达不应放行: {bad:?}"
+            );
+            assert_eq!(
+                zcode_direct_launch_args(r#""E:\ZCode.exe" -- "%1""#, bad),
+                None,
+                "zcode 直达不应放行: {bad:?}"
+            );
+        }
+        assert!(is_safe_local_dir_path(r"E:\Work\agentbell\"));
+        assert!(is_safe_local_dir_path("/home/dev/agentbell"));
+        // 尾随反斜杠会被去掉（非盘符根），防止 Windows 命令行转义吞引号。
+        let (_, args) =
+            zcode_direct_launch_args(r#""E:\ZCode.exe" -- "%1""#, r"E:\Work\agentbell\").unwrap();
+        assert_eq!(args, vec!["--open-workspace", r"E:\Work\agentbell"]);
+        // CLI 自造会话 ID 与大写助手名也正确处理。
+        assert!(!is_trusted_id("cli-1763000000000"));
+        assert!(!is_trusted_id("ADHOC-workbuddy-1234"));
+        assert_eq!(
+            resolve("WorkBuddy", "cli-1763000000000", r"E:\Work\demo"),
+            Some(Handoff::Directory(r"E:\Work\demo".into()))
+        );
+        assert_eq!(
+            resolve("WorkBuddy", UUID, r"E:\Work\demo"),
+            Some(Handoff::Session(format!("workbuddy://chat/{UUID}")))
+        );
     }
 }

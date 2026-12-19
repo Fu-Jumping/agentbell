@@ -20,11 +20,17 @@ if ($TargetId -ne '') { $payload.target_id = $TargetId }
 if ($Minutes -ge 0) { $payload.minutes = $Minutes }
 
 $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, [System.IO.Pipes.PipeDirection]::InOut)
-$pipe.Connect(1500)
-$line = ($payload | ConvertTo-Json -Compress) + "`n"
-$bytes = [System.Text.Encoding]::UTF8.GetBytes($line)
-$pipe.Write($bytes, 0, $bytes.Length)
-$pipe.Flush()
-$reader = New-Object System.IO.StreamReader($pipe)
-$reader.ReadLine()
-$pipe.Dispose()
+$reader = $null
+try {
+    $pipe.Connect(1500)
+    $line = ($payload | ConvertTo-Json -Compress) + "`n"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($line)
+    $pipe.Write($bytes, 0, $bytes.Length)
+    $pipe.Flush()
+    $reader = New-Object System.IO.StreamReader($pipe)
+    $reader.ReadLine()
+} finally {
+    if ($reader) { $reader.Dispose() }
+    if ($pipe) { $pipe.Dispose() }
+    if ($sha) { $sha.Dispose() }
+}

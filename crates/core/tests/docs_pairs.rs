@@ -56,10 +56,20 @@ fn docs_pairs(root: &Path) -> Vec<(String, String)> {
 }
 
 /// 按行级规则统计各级标题数量，返回下标 1..=6 对应各级数量的数组（下标 0 恒为 0）。
+/// 跳过三反引号围栏代码块里的行（避免把脚本注释 `# comment` 误算成一级标题）；
 /// 行首 7 个以上 `#`、`#` 后没有空格的行都不算标题。
 fn heading_counts(text: &str) -> [usize; 7] {
     let mut counts = [0usize; 7];
+    let mut in_fence = false;
     for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
         let bytes = line.as_bytes();
         let hashes = bytes.iter().take_while(|&&b| b == b'#').count();
         if (1..=6).contains(&hashes) && bytes.get(hashes) == Some(&b' ') {
@@ -71,9 +81,10 @@ fn heading_counts(text: &str) -> [usize; 7] {
 
 /// 开头几行里是否含有指向 target 的 Markdown 链接（`](` 后、`)` 前的目标以 target 结尾）。
 fn head_contains_link_to(head: &str, target: &str) -> bool {
-    head.split("](")
-        .skip(1)
-        .any(|rest| rest.split_once(')').is_some_and(|(dst, _)| dst.ends_with(target)))
+    head.split("](").skip(1).any(|rest| {
+        rest.split_once(')')
+            .is_some_and(|(dst, _)| dst.ends_with(target))
+    })
 }
 
 #[test]
@@ -115,7 +126,10 @@ fn paired_docs_heading_levels_match() {
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
     pairs.extend(docs_pairs(&root));
-    assert!(!pairs.is_empty(), "docs/ 下一份文档都没有，配对检查没跑起来");
+    assert!(
+        !pairs.is_empty(),
+        "docs/ 下一份文档都没有，配对检查没跑起来"
+    );
 
     for (a, b) in pairs {
         let counts_a = heading_counts(&read_repo_file(&a));

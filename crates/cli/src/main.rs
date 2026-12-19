@@ -1,10 +1,10 @@
-use agentbell_core::event::{agent_display_name, Event};
+use agentbell_core::event::Event;
 use agentbell_core::i18n::Lang;
+use agentbell_core::lang_pref::lang;
 use agentbell_core::{ipc, mapping, paths, session, usage, util};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
 use i18n_cli::{tr, trf, CliKey};
-use agentbell_core::lang_pref::lang;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -56,8 +56,7 @@ enum Cmd {
     Hook {
         #[arg(long)]
         agent: String,
-        /// prompt | stop | permission | error | notify
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpHookEvent))]
         event: String,
         #[arg(long, help = tr(CliKey::HelpHookDumpStdin))]
         dump_stdin: bool,
@@ -84,10 +83,12 @@ enum Cmd {
     Install {
         #[arg(long)]
         agent: String,
-        #[arg(long)]
+        #[arg(long, help = tr(CliKey::HelpDryRun))]
         dry_run: bool,
         #[arg(long, help = tr(CliKey::HelpInstallDumpStdin))]
         dump_stdin: bool,
+        #[arg(long, help = tr(CliKey::HelpInstallProfile))]
+        profile: Option<String>,
     },
     #[command(about = tr(CliKey::HelpCmdUninstall))]
     Uninstall {
@@ -95,6 +96,8 @@ enum Cmd {
         agent: String,
         #[arg(long, help = tr(CliKey::HelpDryRun))]
         dry_run: bool,
+        #[arg(long, help = tr(CliKey::HelpInstallProfile))]
+        profile: Option<String>,
     },
     #[command(about = tr(CliKey::HelpCmdUninstallApp))]
     UninstallApp {
@@ -169,28 +172,57 @@ fn main() {
             session_id,
             cwd,
         } => {
+            if !matches!(
+                event.as_str(),
+                "completed" | "needs_input" | "error" | "notify" | "usage"
+            ) {
+                eprintln!("{}", trf(CliKey::ErrInvalidEvent, &[&event]));
+                std::process::exit(1);
+            }
             let mut ev = Event::new(&agent, &event, "cli");
-            ev.session_id = session_id.or_else(|| Some(format!("cli-{}", chrono::Local::now().timestamp())));
+            ev.session_id =
+                session_id.or_else(|| Some(format!("adhoc-cli-{}", uuid::Uuid::new_v4().simple())));
             ev.title_hint = title.or_else(|| cwd.as_deref().map(util::project_name));
             ev.cwd = cwd;
             ev.message = message.map(|m| util::truncate(&util::clean_text(&m), 200));
             ev.pid = Some(std::process::id());
             let result = deliver(ev);
-            println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_default()
+            );
+            let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let queued = result
+                .get("queued")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !ok && !queued {
+                std::process::exit(1);
+            }
         }
         Cmd::Install {
             agent,
             dry_run,
             dump_stdin,
-        } => match install(&agent, dry_run, dump_stdin) {
+            profile,
+        } => match install(&agent, dry_run, dump_stdin, profile.as_deref()) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => {
                 eprintln!("{}", trf(CliKey::ErrInstallFailed, &[&e.to_string()]));
                 std::process::exit(1);
             }
         },
-        Cmd::Uninstall { agent, dry_run } => match uninstall(&agent, dry_run) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+        Cmd::Uninstall {
+            agent,
+            dry_run,
+            profile,
+        } => match uninstall(&agent, dry_run, profile.as_deref()) {
+            Ok(v) => {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                if v.get("ok").and_then(Value::as_bool) == Some(false) {
+                    std::process::exit(1);
+                }
+            }
             Err(e) => {
                 eprintln!("{}", trf(CliKey::ErrUninstallFailed, &[&e.to_string()]));
                 std::process::exit(1);
@@ -217,80 +249,32 @@ fn main() {
         Cmd::Doctor { json: as_json } => {
             let report = doctor();
             if as_json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
             } else {
                 print_doctor(&report);
             }
+            if report.get("ok").and_then(Value::as_bool) != Some(true) {
+                std::process::exit(1);
+            }
         }
-        Cmd::Ack => match runtime().block_on(ipc::send_command("ack", json!({}))) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-            Err(e) => {
-                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                std::process::exit(1);
-            }
-        },
-        Cmd::List => match runtime().block_on(ipc::send_command("list", json!({}))) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-            Err(e) => {
-                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                std::process::exit(1);
-            }
-        },
+        Cmd::Ack => send_cli_command("ack", json!({})),
+        Cmd::List => send_cli_command("list", json!({})),
         // 三区工作台：open 子命令打开主界面并落到指定视图/页签；页签可选，
         // 只在 list 视图下有意义（其他视图忽略）。
-        Cmd::Open { view, tab } => {
-            let payload = json!({ "view": view, "tab": tab });
-            match runtime().block_on(ipc::send_command("open", payload)) {
-                Ok(v) => {
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-                    let ok = v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
-                    if !ok {
-                        std::process::exit(1);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                    std::process::exit(1);
-                }
-            }
-        }
-        Cmd::AckOne { id } => {
-            match runtime().block_on(ipc::send_command("ack_one", json!({ "target_id": id }))) {
-                Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-                Err(e) => {
-                    eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                    std::process::exit(1);
-                }
-            }
-        }
+        Cmd::Open { view, tab } => send_cli_command("open", json!({ "view": view, "tab": tab })),
+        Cmd::AckOne { id } => send_cli_command("ack_one", json!({ "target_id": id })),
         Cmd::Mute { minutes } => {
-            let payload = json!({ "minutes": minutes });
-            match runtime().block_on(ipc::send_command("mute", payload)) {
-                Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-                Err(e) => {
-                    eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                    std::process::exit(1);
-                }
-            }
+            send_cli_command("mute", json!({ "minutes": minutes.unwrap_or(30) }))
         }
-        Cmd::Unmute => match runtime().block_on(ipc::send_command("unmute", json!({}))) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-            Err(e) => {
-                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                std::process::exit(1);
-            }
-        },
+        Cmd::Unmute => send_cli_command("unmute", json!({})),
         Cmd::Quit => match runtime().block_on(ipc::send_command("quit", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => eprintln!("{}", trf(CliKey::ErrDaemonNotRunning, &[&e.to_string()])),
         },
-        Cmd::Status => match runtime().block_on(ipc::send_command("status", json!({}))) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
-            Err(e) => {
-                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
-                std::process::exit(1);
-            }
-        },
+        Cmd::Status => send_cli_command("status", json!({})),
         Cmd::Usage { json: as_json } => {
             let Some(dir) = agentbell_core::usage::codex_sessions_dir() else {
                 eprintln!("{}", tr(CliKey::ErrUsageNoSessionsDir));
@@ -313,7 +297,7 @@ fn main() {
                                 "resets_at": w.resets_at,
                                 "resets_at_iso": chrono::Local
                                     .timestamp_opt(w.resets_at, 0)
-                                    .single()
+                                    .earliest()
                                     .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
                                     .unwrap_or_default(),
                             })).collect::<Vec<_>>(),
@@ -330,6 +314,21 @@ fn main() {
     }
 }
 
+fn send_cli_command(action: &str, payload: Value) {
+    match runtime().block_on(ipc::send_command(action, payload)) {
+        Ok(v) => {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            if v.get("ok").and_then(Value::as_bool) == Some(false) {
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
+            std::process::exit(1);
+        }
+    }
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -341,7 +340,11 @@ fn runtime() -> tokio::runtime::Runtime {
 fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
     // 快照时间转成本地时间展示（会话文件里存的是带时区的 UTC 时刻）。
     let observed = chrono::DateTime::parse_from_rfc3339(&snapshot.observed_at)
-        .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|_| snapshot.observed_at.clone());
     let observed = if observed.is_empty() {
         tr(CliKey::UsageSnapshotTimeUnknown).to_string()
@@ -353,7 +356,7 @@ fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
         let remaining = usage::remaining_percent(window, now_unix);
         let exact = chrono::Local
             .timestamp_opt(window.resets_at, 0)
-            .single()
+            .earliest()
             .map(|t| t.format("%m-%d %H:%M").to_string())
             .unwrap_or_default();
         // 窗口已过重置时刻的快照只反映上一轮窗口，如实标注已重置。
@@ -382,16 +385,42 @@ fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
     }
 }
 
+fn read_stdin_bounded(max_bytes: u64, timeout: std::time::Duration) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = std::io::stdin().take(max_bytes).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let bytes = rx.recv_timeout(timeout).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn sanitize_filename_token(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(32)
+        .collect();
+    if clean.is_empty() {
+        "agent".into()
+    } else {
+        clean
+    }
+}
+
 fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
-    let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
+    const MAX_HOOK_STDIN_BYTES: u64 = 4 * 1024 * 1024;
+    let raw = read_stdin_bounded(MAX_HOOK_STDIN_BYTES, std::time::Duration::from_secs(2));
 
     if dump_stdin {
         let _ = paths::ensure_dirs();
-        let file = paths::data_dir().join("logs").join(format!(
-            "payload-{}-{}.json",
-            agent,
-            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        let safe_agent = sanitize_filename_token(agent);
+        let file = paths::logs_dir().join(format!(
+            "payload-{}-{}-{}.json",
+            safe_agent,
+            chrono::Local::now().format("%Y%m%d-%H%M%S%.3f"),
+            uuid::Uuid::new_v4().simple()
         ));
         let _ = std::fs::write(file, &raw);
     }
@@ -487,9 +516,15 @@ fn is_managed_entry(entry: &Value) -> bool {
         .and_then(|h| h.as_array())
         .map(|hooks| {
             hooks.iter().any(|hook| {
-                let args = hook.get("args").and_then(|a| a.as_array());
-                let has_marker = args
-                    .map(|a| a.iter().any(|v| v.as_str() == Some("agentbell")))
+                let has_marker = hook
+                    .get("args")
+                    .and_then(|a| a.as_array())
+                    .map(|args| {
+                        args.windows(2).any(|w| {
+                            w[0].as_str() == Some("--managed-by")
+                                && w[1].as_str() == Some("agentbell")
+                        })
+                    })
                     .unwrap_or(false);
                 let status = hook.get("statusMessage").and_then(|s| s.as_str());
                 has_marker || status == Some("AgentBell")
@@ -517,20 +552,21 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
         .map(|p| p.to_path_buf())
         .ok_or_else(|| tr(CliKey::ErrLocateExeDir).to_string())?;
 
-    // 先算出哪些文件有变化：全部未变化时不打扰运行中的后台。
-    let changed: Vec<&str> = paths::exe_names()
-        .into_iter()
-        .filter(|name| {
-            let from = source.join(name);
-            let to = target.join(name);
-            from.exists()
-                && !files_identical(&from, &to)
-        })
-        .collect();
+    // 先清理上次更新留下的陈旧 *.old 文件（仍在占用中的会静默跳过）。
+    if let Ok(entries) = std::fs::read_dir(&target) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("old") {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
 
-    // 覆盖前先让旧实例正常退出，避免托盘残留与文件占用
-    let target_exe = target.join(paths::daemon_exe_name());
-    if !changed.is_empty() && target_exe.exists() {
+    // 只有守护进程本体有变化时才请旧实例退出，更新 CLI/MCP 不打断托盘后台。
+    let daemon_name = paths::daemon_exe_name();
+    let daemon_from = source.join(daemon_name);
+    let target_exe = target.join(daemon_name);
+    if daemon_from.exists() && target_exe.exists() && !files_identical(&daemon_from, &target_exe) {
         ask_daemon_to_quit_and_wait(&target_exe);
     }
 
@@ -542,20 +578,22 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
             continue;
         }
         let to = target.join(name);
-        // 内容一致视为未变化，跳过复制：避免目标文件被运行中的会话占用时部署失败。
-        // 按内容而不是按大小比对——大小恰好相同、内容不同时会误判为未变化、漏部署。
         if files_identical(&from, &to) {
             skipped.push(name);
             continue;
         }
         if std::fs::copy(&from, &to).is_err() {
-            // 目标被运行中的进程占用时（如 ZCode 会话正挂着 MCP 服务），
-            // 先把旧文件改名让位再放新文件；改名也失败才报错。
             let old = target.join(format!("{name}.old"));
             let _ = std::fs::remove_file(&old);
-            std::fs::rename(&to, &old).map_err(|e| trf(CliKey::ErrCopyFailed, &[name, &e.to_string()]))?;
-            std::fs::copy(&from, &to)
-                .map_err(|e| trf(CliKey::ErrReplaceFailedOldKept, &[name, &e.to_string()]))?;
+            std::fs::rename(&to, &old)
+                .map_err(|e| trf(CliKey::ErrCopyFailed, &[name, &e.to_string()]))?;
+            if let Err(e) = std::fs::copy(&from, &to) {
+                let _ = std::fs::rename(&old, &to);
+                return Err(trf(
+                    CliKey::ErrReplaceFailedOldKept,
+                    &[name, &e.to_string()],
+                ));
+            }
         }
         copied.push(name);
     }
@@ -569,28 +607,9 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
     if !no_autostart {
         let exe = target.join(paths::daemon_exe_name());
         if exe.exists() {
-            let exe_str = exe.to_string_lossy().to_string();
-            let output = std::process::Command::new("reg")
-                .args([
-                    "add",
-                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                    "/v",
-                    "AgentBell",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    exe_str.as_str(),
-                    "/f",
-                ])
-                .output()
-                .map_err(|e| e.to_string())?;
-            autostart = output.status.success();
-            if !autostart {
-                return Err(trf(
-                    CliKey::ErrAutostartWriteFailed,
-                    &[&String::from_utf8_lossy(&output.stderr)],
-                ));
-            }
+            agentbell_core::autostart::write_run_value(&exe)
+                .map_err(|e| trf(CliKey::ErrAutostartWriteFailed, &[&e]))?;
+            autostart = true;
         }
     }
     #[cfg(not(windows))]
@@ -614,7 +633,12 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
     }))
 }
 
-fn install(agent: &str, dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
+fn install(
+    agent: &str,
+    dry_run: bool,
+    dump_stdin: bool,
+    profile: Option<&str>,
+) -> Result<Value, String> {
     match agent {
         "zcode" => install_zcode(dry_run, dump_stdin),
         "claudecode" => integrations::install_claudecode(dry_run),
@@ -622,7 +646,7 @@ fn install(agent: &str, dry_run: bool, dump_stdin: bool) -> Result<Value, String
         "workbuddy" => integrations::install_workbuddy(dry_run),
         "codex" => integrations::install_codex(dry_run),
         "trae" | "trae-cn" => integrations::install_trae(dry_run),
-        "dsh" => integrations::install_dsh(dry_run, None),
+        "dsh" => integrations::install_dsh(dry_run, profile),
         other => Err(trf(CliKey::ErrAgentUnsupported, &[other])),
     }
 }
@@ -642,14 +666,19 @@ fn mcp_source() -> Result<PathBuf, String> {
     if sibling.exists() {
         Ok(sibling)
     } else {
-        Err(trf(CliKey::ErrExeNotFoundTried, &[exe_name, &sibling.display().to_string()]))
+        Err(trf(
+            CliKey::ErrExeNotFoundTried,
+            &[exe_name, &sibling.display().to_string()],
+        ))
     }
 }
 
 fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
     let config_path = zcode_config_path()?;
     let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
-    let mut cfg: Value = serde_json::from_str(&raw).map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
+    let original_cfg: Value = serde_json::from_str(&raw)
+        .map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
+    let mut cfg = original_cfg.clone();
     let exe = paths::cli_source()
         .map_err(|e| e.to_string())?
         .to_string_lossy()
@@ -673,9 +702,7 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         hooks_obj.insert("enabled".into(), json!(true));
         changes.push(tr(CliKey::ChangeHooksEnabled).into());
     }
-    hooks_obj
-        .entry("timeoutMs")
-        .or_insert_with(|| json!(5000));
+    hooks_obj.entry("timeoutMs").or_insert_with(|| json!(5000));
 
     // 链式转发检测（1.3 第 12 条）：用户已有的通知 hook 原样保留，
     // AgentBell 条目追加在其后，不覆盖。在改动之前先数一遍。
@@ -684,16 +711,18 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         .map(|events| {
             integrations::count_user_hook_entries(
                 events,
-                &["UserPromptSubmit", "Stop", "PermissionRequest", "PostToolUseFailure"],
+                &[
+                    "UserPromptSubmit",
+                    "Stop",
+                    "PermissionRequest",
+                    "PostToolUseFailure",
+                ],
                 is_managed_entry,
             )
         })
         .unwrap_or(0);
     if user_hooks > 0 {
-        changes.push(trf(
-            CliKey::ChangeUserHooksKept,
-            &[&user_hooks.to_string()],
-        ));
+        changes.push(trf(CliKey::ChangeUserHooksKept, &[&user_hooks.to_string()]));
     }
 
     let events = hooks_obj.entry("events").or_insert_with(|| json!({}));
@@ -747,39 +776,47 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
         }
     }
 
+    let skill_target =
+        paths::zcode_skill_dir().map(|d| d.join("agentbell-notify").join("SKILL.md"));
+    if skill_target.is_some() {
+        changes.push(trf(
+            CliKey::ChangeSkillWritten,
+            &["agentbell-notify", "~/.zcode/skills"],
+        ));
+    }
+
     let rendered = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     if dry_run {
-        return Ok(json!({
+        let mut out = json!({
             "ok": true,
             "dry_run": true,
             "agent": "zcode",
             "path": config_path.to_string_lossy(),
             "changes": changes,
             "hooks": cfg.get("hooks").cloned().unwrap_or(Value::Null),
-        }));
+        });
+        if let Some(mcp_exe) = has_mcp {
+            out["mcp"] = json!(mcp_exe.to_string_lossy());
+        }
+        if skill_target.is_some() {
+            out["skill"] = json!("agentbell-notify");
+        }
+        return Ok(out);
     }
 
     let mut backed_up: Option<PathBuf> = None;
     let mut skill_installed = false;
-    if rendered != raw {
-        // 接入安全网（1.3 第 12 条）：改动前先把原配置备份进 AgentBell 数据目录，
-        // 同一文件重复安装只覆盖保留最近一次；卸载时用它一键还原。
+    if cfg != original_cfg {
         backed_up = integrations::backup_to_data_dir("zcode", &config_path)?;
-
-        let tmp = config_path.with_extension("json.agentbell-tmp");
-        std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| trf(CliKey::ErrWriteFailed, &[&e.to_string()]))?;
-        std::fs::rename(&tmp, &config_path).map_err(|e| trf(CliKey::ErrReplaceFailed, &[&e.to_string()]))?;
+        util::atomic_write(&config_path, rendered.as_bytes())
+            .map_err(|e| trf(CliKey::ErrWriteFailed, &[&e.to_string()]))?;
     }
 
     // 技能包：~/.zcode/skills 自动发现，无需登记。
-    if let Some(skill_dir) = paths::zcode_skill_dir() {
-        let target = skill_dir.join("agentbell-notify").join("SKILL.md");
-        std::fs::create_dir_all(target.parent().unwrap_or(&skill_dir))
-            .map_err(|e| trf(CliKey::ErrCreateSkillDirFailed, &[&e.to_string()]))?;
-        std::fs::write(&target, skill_markdown())
+    if let Some(target) = skill_target {
+        util::atomic_write(&target, skill_markdown().as_bytes())
             .map_err(|e| trf(CliKey::ErrWriteSkillFailed, &[&e.to_string()]))?;
         skill_installed = true;
-        changes.push(trf(CliKey::ChangeSkillWritten, &["agentbell-notify", "~/.zcode/skills"]).into());
     }
 
     let mut out = json!({
@@ -794,7 +831,10 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
     }
     if dump_stdin {
         out["dump_stdin"] = json!(true);
-        out["dump_hint"] = json!(tr(CliKey::DumpHintZcode));
+        out["dump_hint"] = json!(trf(
+            CliKey::DumpHintZcode,
+            &[&paths::logs_dir().to_string_lossy()]
+        ));
     }
     if let Some(mcp_exe) = has_mcp {
         out["mcp"] = json!(mcp_exe.to_string_lossy());
@@ -805,41 +845,35 @@ fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
     Ok(out)
 }
 
-fn uninstall(agent: &str, dry_run: bool) -> Result<Value, String> {
+fn uninstall(agent: &str, dry_run: bool, profile: Option<&str>) -> Result<Value, String> {
     match agent {
-        "zcode" => {
-            if dry_run {
-                return Err(tr(CliKey::ErrZcodeUninstallNoDryRun).into());
-            }
-            uninstall_zcode(agent)
-        }
+        "zcode" => uninstall_zcode(agent, dry_run),
         "claudecode" => integrations::uninstall_claudecode(dry_run),
         "qodercn" | "qoder" => integrations::uninstall_qoder(dry_run),
         "workbuddy" => integrations::uninstall_workbuddy(dry_run),
         "codex" => integrations::uninstall_codex(dry_run),
         "trae" | "trae-cn" => integrations::uninstall_trae(dry_run),
-        "dsh" => integrations::uninstall_dsh(dry_run, None),
+        "dsh" => integrations::uninstall_dsh(dry_run, profile),
         other => Err(trf(CliKey::ErrAgentUnsupported, &[other])),
     }
 }
 
-fn uninstall_zcode(agent: &str) -> Result<Value, String> {
+fn uninstall_zcode(agent: &str, dry_run: bool) -> Result<Value, String> {
     if agent != "zcode" {
         return Err(trf(CliKey::ErrAgentUnsupported, &[agent]));
     }
-    let config_path = zcode_config_path()?;
+    let config_path = paths::zcode_cli_dir().map(|dir| dir.join("config.json"));
 
-    // 接入安全网（1.3 第 12 条）：优先一键还原最近一次安装前备份（有备份才恢复）；
-    // 没有备份或还原中断时，退回下面的精确移除。卸载不生成新备份，
-    // 否则会覆盖安装前那份，下次还原就错位了。
     let mut restored: Vec<PathBuf> = Vec::new();
     let mut restore_note = String::new();
-    match integrations::restore_from_backup("zcode", false) {
+    match integrations::restore_from_backup("zcode", dry_run) {
         Ok(report) => {
             restored = report.restored.into_iter().map(|(p, _)| p).collect();
             for original in &report.skipped {
-                restore_note
-                    .push_str(&trf(CliKey::NoteBackupExpired, &[&original.display().to_string()]));
+                restore_note.push_str(&trf(
+                    CliKey::NoteBackupExpired,
+                    &[&original.display().to_string()],
+                ));
             }
         }
         Err(e) => {
@@ -850,48 +884,48 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
 
     let mut removed = 0usize;
     let mut mcp_removed = false;
-    if !config_reverted {
-        // 无备份可还原：精确移除 hooks 与 MCP 里 AgentBell 自己登记的条目。
-        let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
-        let mut cfg: Value =
-            serde_json::from_str(&raw).map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
+    if let Some(ref cfg_path) = config_path {
+        if cfg_path.exists() {
+            // 纵深防御：即使已从备份还原，也再核对并剥离仍残留的托管 hooks 与 MCP 条目。
+            let raw = std::fs::read_to_string(cfg_path).map_err(|e| e.to_string())?;
+            let mut cfg: Value = serde_json::from_str(&raw)
+                .map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
 
-        if let Some(events) = cfg
-            .get_mut("hooks")
-            .and_then(|h| h.get_mut("events"))
-            .and_then(|e| e.as_object_mut())
-        {
-            for (_, value) in events.iter_mut() {
-                if let Some(arr) = value.as_array_mut() {
-                    let before = arr.len();
-                    arr.retain(|entry| !is_managed_entry(entry));
-                    removed += before - arr.len();
+            if let Some(events) = cfg
+                .get_mut("hooks")
+                .and_then(|h| h.get_mut("events"))
+                .and_then(|e| e.as_object_mut())
+            {
+                for (_, value) in events.iter_mut() {
+                    if let Some(arr) = value.as_array_mut() {
+                        let before = arr.len();
+                        arr.retain(|entry| !is_managed_entry(entry));
+                        removed += before - arr.len();
+                    }
                 }
             }
-        }
 
-        // MCP：只移除指向 agentbell-mcp 的登记，不动用户其他服务。
-        if let Some(servers) = cfg
-            .get_mut("mcp")
-            .and_then(|m| m.get_mut("servers"))
-            .and_then(|s| s.as_object_mut())
-        {
-            let is_ours = servers
-                .get("agentbell")
-                .and_then(|s| s.get("command"))
-                .and_then(|c| c.as_str())
-                .map(|c| c.contains("agentbell-mcp"))
-                .unwrap_or(false);
-            if is_ours && servers.remove("agentbell").is_some() {
-                mcp_removed = true;
+            if let Some(servers) = cfg
+                .get_mut("mcp")
+                .and_then(|m| m.get_mut("servers"))
+                .and_then(|s| s.as_object_mut())
+            {
+                let is_ours = servers
+                    .get("agentbell")
+                    .and_then(|s| s.get("command"))
+                    .and_then(|c| c.as_str())
+                    .map(|c| c.contains("agentbell-mcp"))
+                    .unwrap_or(false);
+                if is_ours && servers.remove("agentbell").is_some() {
+                    mcp_removed = true;
+                }
             }
-        }
 
-        if removed > 0 || mcp_removed {
-            let rendered = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-            let tmp = config_path.with_extension("json.agentbell-tmp");
-            std::fs::write(&tmp, rendered.as_bytes()).map_err(|e| trf(CliKey::ErrWriteFailed, &[&e.to_string()]))?;
-            std::fs::rename(&tmp, &config_path).map_err(|e| trf(CliKey::ErrReplaceFailed, &[&e.to_string()]))?;
+            if !dry_run && (removed > 0 || mcp_removed) {
+                let rendered = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+                util::atomic_write(cfg_path, rendered.as_bytes())
+                    .map_err(|e| trf(CliKey::ErrWriteFailed, &[&e.to_string()]))?;
+            }
         }
     }
 
@@ -899,32 +933,50 @@ fn uninstall_zcode(agent: &str) -> Result<Value, String> {
     if let Some(skill_dir) = paths::zcode_skill_dir() {
         let target = skill_dir.join("agentbell-notify");
         if target.exists() {
-            let _ = std::fs::remove_dir_all(&target);
-            skill_removed = true;
+            if dry_run {
+                skill_removed = true;
+            } else {
+                std::fs::remove_dir_all(&target).map_err(|e| {
+                    trf(
+                        CliKey::ErrDeleteDirFailed,
+                        &[&target.display().to_string(), &e.to_string()],
+                    )
+                })?;
+                skill_removed = true;
+            }
         }
     }
 
+    let display_path = config_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if !config_reverted && removed == 0 && !mcp_removed && !skill_removed && restore_note.is_empty()
     {
-        return Ok(json!({"ok": true, "agent": "zcode", "removed": 0, "note": tr(CliKey::NoteNoManagedEntries)}));
+        let mut out = json!({"ok": true, "agent": "zcode", "removed": 0, "note": tr(CliKey::NoteNoManagedEntries)});
+        if dry_run {
+            out["dry_run"] = json!(true);
+        }
+        return Ok(out);
     }
 
     let mut out = json!({
         "ok": true,
         "agent": "zcode",
-        "path": config_path.to_string_lossy(),
+        "path": display_path,
         "removed": removed,
         "mcp_removed": mcp_removed,
         "skill_removed": skill_removed,
         "action": tr(CliKey::ActionNewZcodeSessionApply)
     });
+    if dry_run {
+        out["dry_run"] = json!(true);
+    }
     if config_reverted {
-        out["restored"] = json!(
-            restored
-                .iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect::<Vec<_>>()
-        );
+        out["restored"] = json!(restored
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>());
         out["note"] = json!(tr(CliKey::NoteRestoredFromBackup));
     }
     if !restore_note.is_empty() {
@@ -985,26 +1037,50 @@ struct UninstallAppDecision {
     renames_self: bool,
 }
 
-/// 路径文本归一化：全小写、正反斜杠统一，供 Windows 上大小写不敏感的比较。
+/// 路径文本归一化：展开真实路径（若存在）、全小写、正反斜杠统一、剥离 `\\?\` 前缀与尾斜杠。
 fn norm_path_text(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase().replace('/', "\\")
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped
+        .to_lowercase()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string()
 }
 
-/// child 是否位于 parent 目录里（大小写不敏感）。
+/// child 是否位于 parent 目录里（存在时先解析规范路径，大小写不敏感）。
 fn is_inside_dir(child: &Path, parent: &Path) -> bool {
-    norm_path_text(child).starts_with(&format!("{}\\", norm_path_text(parent)))
+    let child_eff = child.canonicalize().unwrap_or_else(|_| child.to_path_buf());
+    let parent_eff = parent
+        .canonicalize()
+        .unwrap_or_else(|_| parent.to_path_buf());
+    let p = norm_path_text(&parent_eff);
+    !p.is_empty() && norm_path_text(&child_eff).starts_with(&format!("{p}\\"))
+}
+
+/// 从 Run 注册表值中提取程序路径（支持带引号路径与尾随参数）。
+fn registered_program(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let path = rest[..end].trim();
+        (!path.is_empty()).then_some(path)
+    } else {
+        let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+        let path = trimmed[..end].trim();
+        (!path.is_empty()).then_some(path)
+    }
 }
 
 /// 自启登记的值是否指向本次要删的安装目录里的后台程序。
-/// 大小写不敏感、容忍首尾引号；空值与没登记都算不指向。
+/// 大小写不敏感、容忍首尾引号与尾随参数；空值与没登记都算不指向。
 fn autostart_points_here(value: Option<&str>, install_dir: &Path, daemon_exe: &str) -> bool {
-    let Some(value) = value else {
+    let Some(cleaned) = value.and_then(registered_program) else {
         return false;
     };
-    let cleaned = value.trim().trim_matches('"').trim();
-    if cleaned.is_empty() {
-        return false;
-    }
     let registered = Path::new(cleaned);
     let (Some(dir), Some(name)) = (registered.parent(), registered.file_name()) else {
         return false;
@@ -1017,21 +1093,18 @@ fn autostart_points_here(value: Option<&str>, install_dir: &Path, daemon_exe: &s
 /// 没带 --yes 时动作清单为空（只展示计划）；有备份时拒绝 purge。
 fn plan_uninstall_app(input: &UninstallAppInput) -> UninstallAppDecision {
     let daemon = paths::daemon_exe_name();
-    let autostart = if autostart_points_here(
-        input.autostart_value.as_deref(),
-        &input.install_dir,
-        daemon,
-    ) {
-        AutostartState::Remove
-    } else {
-        match input.autostart_value.as_deref() {
-            None => AutostartState::Absent,
-            Some(value) if value.trim().trim_matches('"').trim().is_empty() => {
-                AutostartState::Absent
+    let autostart =
+        if autostart_points_here(input.autostart_value.as_deref(), &input.install_dir, daemon) {
+            AutostartState::Remove
+        } else {
+            match input.autostart_value.as_deref() {
+                None => AutostartState::Absent,
+                Some(value) if value.trim().trim_matches('"').trim().is_empty() => {
+                    AutostartState::Absent
+                }
+                Some(_) => AutostartState::Kept,
             }
-            Some(_) => AutostartState::Kept,
-        }
-    };
+        };
     let self_in_install_dir = input
         .current_exe
         .as_deref()
@@ -1095,7 +1168,10 @@ fn uninstall_app_plan_lines(
         &[&input.install_dir.to_string_lossy()],
     ));
     if input.purge_data && !decision.purge_refused {
-        lines.push(trf(CliKey::UaDeleteDataDir, &[&paths::data_dir().to_string_lossy()]));
+        lines.push(trf(
+            CliKey::UaDeleteDataDir,
+            &[&paths::data_dir().to_string_lossy()],
+        ));
     }
     if decision.purge_refused {
         lines.push(tr(CliKey::UaPurgeRefused).to_string());
@@ -1109,7 +1185,7 @@ fn uninstall_app_plan_lines(
 /// 从 reg query 的输出里解析 AgentBell 的值。
 /// 行形如：AgentBell    REG_SZ    C:\...\agentbell.exe（值可能含空格，取类型名之后的部分）。
 /// 值名必须整词相等，避免误读 AgentBellBackup 之类的相邻登记；没有该值返回 None。
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn parse_autostart_value(text: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
@@ -1125,31 +1201,62 @@ fn parse_autostart_value(text: &str) -> Option<String> {
     None
 }
 
-/// Windows 注册表 Run 键里 AgentBell 的当前值；读不到（reg 失败、没有该值）返回 None。
+/// Windows 注册表 Run 键里 AgentBell 的当前值；直接调用 Win32 UTF-16 接口。
 #[cfg(windows)]
 fn read_autostart_value() -> Option<String> {
-    let output = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "AgentBell",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_autostart_value(&String::from_utf8_lossy(&output.stdout))
+    agentbell_core::autostart::read_run_value().ok().flatten()
 }
 
-/// 数据目录 backups/ 里是否还有各助手的接入备份（目录里有任何条目就算有）。
-// 非 Windows 平台在动手前就返回「仅支持 Windows」，走不到这里。
+/// 数据目录 backups/ 里是否还有真实备份文件（遇到无权限读取时保守视为有备份，避免误删）。
 #[cfg_attr(not(windows), allow(dead_code))]
 fn data_dir_has_backups() -> bool {
-    std::fs::read_dir(paths::backups_dir())
-        .map(|entries| entries.filter_map(|e| e.ok()).next().is_some())
-        .unwrap_or(false)
+    let root = paths::backups_dir();
+    if !root.exists() {
+        return false;
+    }
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let path = entry.path();
+        if path.is_file() {
+            return true;
+        }
+        if path.is_dir() {
+            match std::fs::read_dir(&path) {
+                Ok(sub) => {
+                    for sub_entry in sub {
+                        let Ok(sub_entry) = sub_entry else {
+                            return true;
+                        };
+                        if sub_entry.path().is_file() {
+                            return true;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return true,
+            }
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn remaining_local_plugins(data_dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for rel in ["plugins/dsh", "marketplaces/codex"] {
+        let p = data_dir.join(rel);
+        if p.exists() {
+            found.push(rel.to_string());
+        }
+    }
+    found
 }
 
 /// 让运行中的后台退出，并等它的 exe 可写。setup 覆盖文件、uninstall-app 删目录共用。
@@ -1171,14 +1278,15 @@ fn ask_daemon_to_quit_and_wait(target_exe: &Path) {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 收尾命令文本（纯函数）：等 3 秒后删掉本程序改名让出的文件，再把安装目录移除。
-/// rmdir 不带 /s：目录里若还有删不掉的残留（已当场如实报告），不强删，留给用户手动处理。
-/// 用 ping 计时等 3 秒：timeout 在无交互控制台的子进程里会立即退出，等不够。
+/// 收尾命令文本（纯函数）：等待并最多重试 3 次删除改名文件，再尝试移除空安装目录。
+/// rmdir 不带 /s：目录里若还有删不掉的残留，不强删；路径中的 `%` 转义成 `%%` 防止被 cmd 展开。
 fn late_cleanup_script(leftover: &Path, install_dir: &Path) -> String {
+    let esc_leftover = leftover.display().to_string().replace('%', "%%");
+    let esc_dir = install_dir.display().to_string().replace('%', "%%");
     format!(
-        "ping -n 4 127.0.0.1 >nul & del /f /q \"{leftover}\" & rmdir /q \"{dir}\"",
-        leftover = leftover.display(),
-        dir = install_dir.display(),
+        "for /L %i in (1,1,3) do (if exist \"{leftover}\" (ping -n 3 127.0.0.1 >nul & del /f /q \"{leftover}\")) & rmdir /q \"{dir}\"",
+        leftover = esc_leftover,
+        dir = esc_dir,
     )
 }
 
@@ -1202,6 +1310,7 @@ fn spawn_late_cleanup(leftover: &Path, install_dir: &Path) -> Result<(), String>
     // 用 raw_arg 原样传整段脚本：普通传参会给脚本整体再加一层引号、并把里面的引号
     // 转义成 \"，cmd.exe 不认这种转义，会报「文件名、目录名或卷标语法不正确」。
     std::process::Command::new("cmd")
+        .current_dir(std::env::temp_dir())
         .raw_arg("/C")
         .raw_arg(&script)
         .creation_flags(CREATE_NO_WINDOW)
@@ -1282,25 +1391,12 @@ fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Resu
     let mut executed: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut residual: Option<Vec<String>> = None;
+    let mut purge_refused = decision.purge_refused;
     for action in decision.actions.clone() {
         match action {
             UninstallAppAction::RemoveAutostart => {
-                let output = std::process::Command::new("reg")
-                    .args([
-                        "delete",
-                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                        "/v",
-                        "AgentBell",
-                        "/f",
-                    ])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if !output.status.success() {
-                    return Err(trf(
-                        CliKey::ErrAutostartDeleteFailed,
-                        &[&String::from_utf8_lossy(&output.stderr)],
-                    ));
-                }
+                agentbell_core::autostart::delete_run_value()
+                    .map_err(|e| trf(CliKey::ErrAutostartDeleteFailed, &[&e]))?;
                 executed.push(tr(CliKey::UaAutostartRemoved).to_string());
             }
             UninstallAppAction::StopDaemon => {
@@ -1372,7 +1468,10 @@ fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Resu
                             })
                             .unwrap_or_default();
                         if !remaining.is_empty() {
-                            notes.push(trf(CliKey::UaDeletePartial, &[&remaining.join(tr(CliKey::SepItems))]));
+                            notes.push(trf(
+                                CliKey::UaDeletePartial,
+                                &[&remaining.join(tr(CliKey::SepItems))],
+                            ));
                             residual = Some(remaining);
                         }
                     }
@@ -1383,16 +1482,25 @@ fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Resu
                 ));
             }
             UninstallAppAction::DeleteDataDir => {
-                // 动手前再核一遍备份（算计划到执行之间间隔虽短，删数据目录必须稳）。
+                // 动手前再核一遍备份与仍在使用的本地插件目录。
+                let active_plugins = remaining_local_plugins(&data_dir);
                 if data_dir_has_backups() {
+                    purge_refused = true;
                     notes.push(tr(CliKey::UaPurgeRefused).to_string());
+                } else if !active_plugins.is_empty() {
+                    purge_refused = true;
+                    notes.push(trf(
+                        CliKey::UaPurgeWarnPlugins,
+                        &[&active_plugins.join(tr(CliKey::SepItems))],
+                    ));
+                } else if let Err(e) = std::fs::remove_dir_all(&data_dir) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(trf(
+                            CliKey::ErrDeleteDirFailed,
+                            &[&data_dir.to_string_lossy(), &e.to_string()],
+                        ));
+                    }
                 } else {
-                    std::fs::remove_dir_all(&data_dir).map_err(|e| {
-                        trf(CliKey::ErrDeleteDirFailed, &[
-                            &data_dir.to_string_lossy(),
-                            &e.to_string(),
-                        ])
-                    })?;
                     executed.push(trf(CliKey::UaDeleteDataDir, &[&data_dir.to_string_lossy()]));
                 }
             }
@@ -1411,7 +1519,7 @@ fn run_uninstall_app_windows(dry_run: bool, yes: bool, purge_data: bool) -> Resu
             AutostartState::Kept => "kept",
             AutostartState::Absent => "absent",
         },
-        "purge_refused": decision.purge_refused,
+        "purge_refused": purge_refused,
         "purge_data": purge_data,
     });
     if !notes.is_empty() {
@@ -1445,7 +1553,11 @@ fn workbuddy_health(home: &Path) -> Value {
                 .is_some()
         })
         .unwrap_or(false);
-    checks.push((tr(CliKey::WbItemPluginRegistered), registered, registry.to_string_lossy().to_string()));
+    checks.push((
+        tr(CliKey::WbItemPluginRegistered),
+        registered,
+        registry.to_string_lossy().to_string(),
+    ));
 
     let settings = base.join("settings.json");
     let enabled = std::fs::read_to_string(&settings)
@@ -1458,7 +1570,11 @@ fn workbuddy_health(home: &Path) -> Value {
                 == Some(true)
         })
         .unwrap_or(false);
-    checks.push((tr(CliKey::WbItemPluginEnabled), enabled, "enabledPlugins".into()));
+    checks.push((
+        tr(CliKey::WbItemPluginEnabled),
+        enabled,
+        "enabledPlugins".into(),
+    ));
 
     let known = plugins.join("known_marketplaces.json");
     let market_ok = std::fs::read_to_string(&known)
@@ -1466,7 +1582,11 @@ fn workbuddy_health(home: &Path) -> Value {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .map(|v| v.get("agentbell-local").is_some())
         .unwrap_or(false);
-    checks.push((tr(CliKey::WbItemLocalMarket), market_ok, "agentbell-local".into()));
+    checks.push((
+        tr(CliKey::WbItemLocalMarket),
+        market_ok,
+        "agentbell-local".into(),
+    ));
 
     let hooks_path = plugin_root.join("hooks").join("hooks.json");
     let hook_count = std::fs::read_to_string(&hooks_path)
@@ -1474,11 +1594,19 @@ fn workbuddy_health(home: &Path) -> Value {
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.get("hooks").and_then(|h| h.as_object()).map(|o| o.len()))
         .unwrap_or(0);
-    checks.push((tr(CliKey::WbItemHookEvents), hook_count >= 6, trf(CliKey::WbHookEventsDetail, &[&hook_count.to_string()])));
+    checks.push((
+        tr(CliKey::WbItemHookEvents),
+        hook_count >= 6,
+        trf(CliKey::WbHookEventsDetail, &[&hook_count.to_string()]),
+    ));
 
     let cli = plugin_root.join(paths::cli_exe_name());
-    let cli_ok = cli.exists();
-    checks.push(("Hook CLI", cli_ok, cli.to_string_lossy().to_string()));
+    let cli_ok = cli.is_file();
+    checks.push((
+        tr(CliKey::CodexItemHookCli),
+        cli_ok,
+        cli.to_string_lossy().to_string(),
+    ));
 
     let mcp_config = base.join("mcp.json");
     let mcp_ok = std::fs::read_to_string(&mcp_config)
@@ -1492,14 +1620,22 @@ fn workbuddy_health(home: &Path) -> Value {
                 .map(|c| Path::new(c).exists())
         })
         .unwrap_or(false);
-    checks.push((tr(CliKey::WbItemMcpService), mcp_ok, mcp_config.to_string_lossy().to_string()));
+    checks.push((
+        tr(CliKey::WbItemMcpService),
+        mcp_ok,
+        mcp_config.to_string_lossy().to_string(),
+    ));
 
     let skill = base
         .join("skills")
         .join("agentbell-notify")
         .join("SKILL.md");
     let skill_ok = skill.exists();
-    checks.push((tr(CliKey::WbItemSkill), skill_ok, skill.to_string_lossy().to_string()));
+    checks.push((
+        tr(CliKey::WbItemSkill),
+        skill_ok,
+        skill.to_string_lossy().to_string(),
+    ));
 
     let total = checks.len();
     let passed = checks.iter().filter(|(_, ok, _)| *ok).count();
@@ -1511,12 +1647,20 @@ fn workbuddy_health(home: &Path) -> Value {
     let detail = if missing.is_empty() {
         trf(
             CliKey::WbAllPassed,
-            &[&passed.to_string(), &total.to_string(), &hook_count.to_string()],
+            &[
+                &passed.to_string(),
+                &total.to_string(),
+                &hook_count.to_string(),
+            ],
         )
     } else {
         trf(
             CliKey::WbSomeFailed,
-            &[&passed.to_string(), &total.to_string(), &missing.join(tr(CliKey::SepItems))],
+            &[
+                &passed.to_string(),
+                &total.to_string(),
+                &missing.join(tr(CliKey::SepItems)),
+            ],
         )
     };
     json!({
@@ -1547,11 +1691,28 @@ fn doctor() -> Value {
         }),
     });
 
+    let install_dir = paths::install_dir();
+    let install_ok = install_dir.join(paths::daemon_exe_name()).is_file()
+        && install_dir.join(paths::cli_exe_name()).is_file();
+    items.push(json!({
+        "item": tr(CliKey::ItemInstallDir),
+        "status": if install_ok { "pass" } else { "warn" },
+        "detail": install_dir.to_string_lossy(),
+        "fix": if install_ok { String::new() } else { "agentbell-cli setup".to_string() },
+    }));
+
     let config = zcode_config_path();
     items.push(match config {
         Ok(path) => {
             let raw = std::fs::read_to_string(&path).unwrap_or_default();
-            let cfg: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+            match serde_json::from_str::<Value>(&raw) {
+                Err(err) => json!({
+                    "item": trf(CliKey::ItemAgentIntegration, &["ZCode"]),
+                    "status": "fail",
+                    "detail": trf(CliKey::ErrConfigInvalidJson, &[&err.to_string()]),
+                    "fix": trf(CliKey::FixRunInstall, &["zcode"]),
+                }),
+                Ok(cfg) => {
             let events = cfg
                 .get("hooks")
                 .and_then(|h| h.get("events"))
@@ -1582,7 +1743,7 @@ fn doctor() -> Value {
                         .filter_map(|e| e.get("hooks").and_then(|h| h.as_array()))
                         .flatten()
                         .filter_map(|h| h.get("command").and_then(|c| c.as_str()))
-                        .filter(|c| !std::path::Path::new(c).exists())
+                        .filter(|c| !std::path::Path::new(c).is_file())
                         .map(|c| c.to_string())
                         .collect::<Vec<_>>()
                 })
@@ -1609,6 +1770,7 @@ fn doctor() -> Value {
                             if skill_ok { tr(CliKey::WordInstalled) } else { tr(CliKey::WordNotInstalled) },
                         ],
                     ),
+                    "fix": "",
                 })
             } else if !missing_exe.is_empty() {
                 json!({
@@ -1620,98 +1782,126 @@ fn doctor() -> Value {
             } else {
                 json!({"item": trf(CliKey::ItemAgentIntegration, &["ZCode"]), "status": "warn", "detail": tr(CliKey::ZcodeDetailNotConnected), "fix": trf(CliKey::FixRunInstall, &["zcode"])})
             }
+                }
+            }
         }
-        Err(e) => json!({"item": trf(CliKey::ItemAgentIntegration, &["ZCode"]), "status": "warn", "detail": e}),
+        Err(e) => json!({"item": trf(CliKey::ItemAgentIntegration, &["ZCode"]), "status": "warn", "detail": e, "fix": trf(CliKey::FixRunInstall, &["zcode"])}),
     });
 
     if let Some(home) = paths::home_dir() {
         let cc_settings = home.join(".claude").join("settings.json");
-        let cc_ok = std::fs::read_to_string(&cc_settings)
-            .map(|raw| {
-                raw.contains("agentbell")
-                    && serde_json::from_str::<Value>(&raw)
-                        .ok()
-                        .and_then(|cfg| {
-                            cfg.get("hooks").and_then(|h| h.as_object()).map(|events| {
-                                events
-                                    .values()
-                                    .filter_map(|v| v.as_array())
-                                    .flat_map(|arr| arr.iter())
-                                    .filter_map(|e| e.get("hooks").and_then(|h| h.as_array()))
-                                    .flatten()
-                                    .filter_map(|h| h.get("command").and_then(|c| c.as_str()))
-                                    .any(|c| c.contains("agentbell"))
+        let cc_cmd_exe = std::fs::read_to_string(&cc_settings)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|cfg| {
+                cfg.get("hooks")
+                    .and_then(|h| h.as_object())
+                    .and_then(|events| {
+                        events
+                            .values()
+                            .filter_map(|v| v.as_array())
+                            .flat_map(|arr| arr.iter())
+                            .filter_map(|e| e.get("hooks").and_then(|h| h.as_array()))
+                            .flatten()
+                            .filter_map(|h| h.get("command").and_then(|c| c.as_str()))
+                            .find(|c| {
+                                c.contains("--managed-by agentbell")
+                                    || c.contains("agentbell-cli hook --agent claudecode")
+                                    || c.contains("agentbell-cli.exe hook --agent claudecode")
                             })
-                        })
-                        .unwrap_or(false)
-            })
+                            .and_then(registered_program)
+                            .map(|p| p.to_string())
+                    })
+            });
+        let cc_ok = cc_cmd_exe
+            .as_deref()
+            .map(|p| Path::new(p).is_file())
             .unwrap_or(false);
         items.push(json!({
             "item": trf(CliKey::ItemAgentIntegration, &["Claude Code"]),
             "status": if cc_ok {"pass"} else {"warn"},
             "detail": cc_settings.to_string_lossy(),
-            // 通过的项不需要修复建议：fix 字段只在未通过时给出。
-            "fix": if cc_ok { Value::Null } else { json!(trf(CliKey::FixRunInstall, &["claudecode"])) },
+            "fix": if cc_ok { String::new() } else { trf(CliKey::FixRunInstall, &["claudecode"]) },
         }));
 
         let qoder_registry = home
             .join(".qoder-cn")
             .join("plugins")
             .join("installed_plugins_v2.json");
-        let qoder_ok = std::fs::read_to_string(&qoder_registry)
+        let qoder_settings = home.join(".qoder-cn").join("settings.json");
+        let qoder_cli_ok = std::fs::read_to_string(&qoder_registry)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .and_then(|v| {
                 v.get("plugins")
                     .and_then(|p| p.get("agentbell@local"))
-                    .map(|_| ())
+                    .and_then(|a| a.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|e| e.get("installPath"))
+                    .and_then(Value::as_str)
+                    .map(|p| Path::new(p).join(paths::cli_exe_name()).is_file())
             })
-            .is_some();
+            .unwrap_or(false);
+        let qoder_enabled = std::fs::read_to_string(&qoder_settings)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("enabledPlugins")
+                    .and_then(|p| p.get("agentbell@local"))
+                    .and_then(Value::as_bool)
+            })
+            == Some(true);
+        let qoder_ok = qoder_cli_ok && qoder_enabled;
         items.push(json!({
             "item": trf(CliKey::ItemAgentIntegration, &["Qoder CN"]),
             "status": if qoder_ok {"pass"} else {"warn"},
             "detail": qoder_registry.to_string_lossy(),
-            "fix": if qoder_ok { Value::Null } else { json!(trf(CliKey::FixRunInstall, &["qodercn"])) },
+            "fix": if qoder_ok { String::new() } else { trf(CliKey::FixRunInstall, &["qodercn"]) },
         }));
 
         items.push(workbuddy_health(&home));
 
-        let trae_home = home.join(".trae-cn");
+        let trae_home = paths::trae_dir().unwrap_or_else(|| home.join(".trae-cn"));
         let trae_hooks = trae_home.join("hooks.json");
-        let trae_hook_count = std::fs::read_to_string(&trae_hooks)
+        let trae_parsed = std::fs::read_to_string(&trae_hooks)
             .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|cfg| cfg.get("hooks").and_then(|h| h.as_object()).cloned())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let trae_cmds: Vec<String> = trae_parsed
+            .as_ref()
+            .and_then(|cfg| cfg.get("hooks").and_then(|h| h.as_object()))
             .map(|events| {
                 events
                     .values()
                     .filter_map(|v| v.as_array())
                     .flat_map(|arr| arr.iter())
-                    .filter(|entry| {
-                        entry
-                            .get("hooks")
-                            .and_then(|h| h.as_array())
-                            .map(|hooks| {
-                                hooks.iter().any(|hook| {
-                                    hook.get("command")
-                                        .and_then(|c| c.as_str())
-                                        .map(|c| c.contains("--managed-by agentbell"))
-                                        .unwrap_or(false)
-                                })
-                            })
-                            .unwrap_or(false)
-                    })
-                    .count()
+                    .filter_map(|e| e.get("hooks").and_then(|h| h.as_array()))
+                    .flatten()
+                    .filter_map(|h| h.get("command").and_then(|c| c.as_str()))
+                    .filter(|c| c.contains("--managed-by agentbell"))
+                    .map(str::to_string)
+                    .collect()
             })
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let trae_hook_count = trae_cmds.len();
+        let trae_cli_ok = !trae_cmds.is_empty()
+            && trae_cmds.iter().all(|cmd| {
+                let cleaned = cmd.trim().strip_prefix('&').map(str::trim).unwrap_or(cmd);
+                let prog = if let Some(rest) = cleaned.strip_prefix('\'') {
+                    rest.split('\'').next()
+                } else {
+                    registered_program(cleaned)
+                };
+                prog.map(|p| Path::new(p).is_file()).unwrap_or(false)
+            });
         let trae_skill = trae_home
             .join("skills")
             .join("agentbell-notify")
             .join("SKILL.md")
             .exists();
+        let trae_ok = trae_hook_count >= 3 && trae_skill && trae_cli_ok;
         items.push(json!({
             "item": trf(CliKey::ItemAgentIntegration, &["Trae"]),
-            "status": if trae_hook_count >= 3 && trae_skill {"pass"} else {"warn"},
+            "status": if trae_ok {"pass"} else {"warn"},
             "detail": trf(
                 CliKey::TraeDetail,
                 &[
@@ -1720,8 +1910,17 @@ fn doctor() -> Value {
                     if trae_skill { tr(CliKey::WordInstalled) } else { tr(CliKey::WordNotInstalled) },
                 ],
             ),
-            "fix": if trae_hook_count >= 3 && trae_skill { Value::Null } else { json!(trf(CliKey::FixRunInstall, &["trae"])) },
+            "fix": if trae_ok { String::new() } else { trf(CliKey::FixRunInstall, &["trae"]) },
         }));
+
+        if cc_ok && trae_ok {
+            items.push(json!({
+                "item": "Trae + Claude Code",
+                "status": "warn",
+                "detail": tr(CliKey::DoctorDetailTraeCcBoth),
+                "fix": "",
+            }));
+        }
     }
 
     items.push(match codex_health::config_path() {
@@ -1734,13 +1933,16 @@ fn doctor() -> Value {
     // 接入安全网（1.3 第 12 条）：接入备份是否存在、能否一键还原。
     items.push(integrations::backup_health());
 
+    let probe = paths::data_dir().join("doctor.tmp");
     let writable = paths::ensure_dirs()
-        .and_then(|_| std::fs::write(paths::data_dir().join("doctor.tmp"), b"ok"))
+        .and_then(|_| std::fs::write(&probe, b"ok"))
         .is_ok();
+    let _ = std::fs::remove_file(&probe);
     items.push(json!({
         "item": tr(CliKey::ItemDataDir),
         "status": if writable {"pass"} else {"fail"},
         "detail": paths::data_dir().to_string_lossy(),
+        "fix": "",
     }));
 
     let fails = items
@@ -1769,15 +1971,19 @@ fn print_doctor(report: &Value) {
             let name = item.get("item").and_then(|s| s.as_str()).unwrap_or("");
             let detail = item
                 .get("detail")
-                .map(|d| d.to_string())
+                .map(|d| match d {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
                 .unwrap_or_default();
             println!("[{mark}] {name}  {detail}");
             // 原始报错只是补充信息，放在结论下一行；通过时这一行也不出现。
             if let Some(error) = item.get("error") {
-                println!(
-                    "{}",
-                    trf(CliKey::DoctorErrorLine, &[&error.to_string()])
-                );
+                let err_str = match error {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                println!("{}", trf(CliKey::DoctorErrorLine, &[&err_str]));
             }
             // 只有警告和失败才给修复建议；通过的项不再显示「修复：…」。
             if state != "pass" {
@@ -1791,5 +1997,4 @@ fn print_doctor(report: &Value) {
             }
         }
     }
-    let _ = agent_display_name("zcode");
 }

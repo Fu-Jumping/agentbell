@@ -47,7 +47,7 @@ AgentBell is made of four parts, each with its own job once installed:
 | `agentbell` (background tray app) | The main program resident in the tray at the bottom-right of the screen | Receives reminders, pops cards, plays sounds, announces by voice, maintains the tray menu |
 | `agentbell-cli` (command-line tool) | The small tool you run in a terminal | Connects/disconnects each assistant with one command; also used for self-checks and manual reminders |
 | `agentbell-mcp` (bridge service) | An MCP service. MCP (Model Context Protocol) is a standard interface that lets AI assistants connect to external tools, so an assistant can call them like built-in features | Provides the five tools notify / status / ack / list_pending / mute to MCP-capable assistants |
-| `agentbell-notify` (skill package) | An instruction sheet written for AI assistants, telling them when and how to raise a reminder (it comes in Chinese and English editions; the one matching the interface language is written in at connect time — Chinese editions for Simplified and Traditional Chinese, the English edition for English, Japanese, and Spanish) | Installed automatically when connecting ZCode and Claude Code, teaching the assistant to remind you proactively |
+| `agentbell-notify` (skill package) | An instruction sheet written for AI assistants, telling them when and how to raise a reminder (it comes in Chinese and English editions; the one matching the interface language is written in at connect time — Chinese editions for Simplified and Traditional Chinese, the English edition for English, Japanese, and Spanish) | Installed automatically when connecting ZCode, Claude Code, Trae, and WorkBuddy, teaching the assistant to remind you proactively |
 
 The assistants do not pop the cards themselves; instead they forward events through **hook triggers** (a mechanism where the assistant automatically calls an external program at key moments — such as finishing an answer, needing approval, or hitting an error) to `agentbell-cli hook`, which converts them into a standard format for the background app. Everything happens on your own computer — no network access and no servers involved. The `--event` values accepted by `agentbell-cli hook` are `prompt` / `stop` / `permission` / `error` / `notify`: `prompt` only records the conversation title and raises no reminder, while the other four map to completed, needs-confirmation, error, and ordinary notification respectively (per-assistant mappings in "Connecting the Assistants").
 
@@ -75,7 +75,7 @@ agentbell-cli setup
 
 Add one switch if you do not want autostart: `agentbell-cli setup --no-autostart`.
 
-`setup` installs the program into `%LOCALAPPDATA%\Programs\AgentBell` (a per-user install, no administrator needed), with data under `%LOCALAPPDATA%\AgentBell` (see "Data on Disk and Privacy" below). To produce a distributable zip (containing the three programs, bilingual documentation, and install instructions), run `scripts/package.ps1` (Windows) or `scripts/package.sh` (macOS / Linux) — the script runs `cargo build --release` first, so the Rust toolchain is still required; proper one-click installers remain on the roadmap.
+`setup` installs the program into `%LOCALAPPDATA%\Programs\AgentBell` (a per-user install, no administrator needed), with data under `%LOCALAPPDATA%\AgentBell` (see "Data on Disk and Privacy" below). To produce a distributable archive with SHA-256 checksums (`SHA256SUMS.txt`, containing the three programs, bilingual documentation, and install instructions), run `scripts/package.ps1` (Windows) or `scripts/package.sh` (macOS / Linux) — the script runs `cargo build --release --locked` first, so the Rust toolchain is still required; proper one-click installers remain on the roadmap.
 
 Then start the background app: run `agentbell.exe` on Windows, `agentbell` on macOS / Linux. Once the AgentBell icon appears in the tray, it is on standby. Try "Send test reminder" from the tray menu to see the effect.
 
@@ -122,13 +122,13 @@ AgentBell's background app runs on the Windows side. For an assistant inside WSL
 
    ```bash
    # In a WSL terminal (adjust the path to your actual install location)
-   echo '{"session_id":"wsl-demo"}' | /mnt/c/Users/<用户名>/AppData/Local/Programs/AgentBell/agentbell-cli.exe hook --agent claudecode --event stop
-   /mnt/c/Users/<用户名>/AppData/Local/Programs/AgentBell/agentbell-cli.exe status
+   echo '{"session_id":"wsl-demo"}' | /mnt/c/Users/<your user name>/AppData/Local/Programs/AgentBell/agentbell-cli.exe hook --agent claudecode --event stop
+   /mnt/c/Users/<your user name>/AppData/Local/Programs/AgentBell/agentbell-cli.exe status
    ```
 
    Common arguments involve no paths and work as is; when you need a path-bearing argument such as `--cwd`, first convert it with `wslpath -w <WSL path>` before passing it. Note: the `install` subcommand only handles Windows-side assistant configuration — an assistant inside WSL needs the hook command above written into its configuration by hand; also, when calling `wsl.exe` from Windows' Git Bash, it rewrites `/mnt/...`-style arguments into native paths, so quote path arguments or run them in a WSL terminal instead. If your WSL has interop disabled (cannot run Windows programs), use route 2.
 
-2. **Write the event file directly into the spool directory (replayed when the background app next starts)**. From WSL, Windows' spool directory `%LOCALAPPDATA%\AgentBell\spool` is `/mnt/c/Users/<用户名>/AppData/Local/AgentBell/spool` (directory reachability and writability verified on this machine). Write one event JSON into that directory, in the same format as the spooled events the CLI writes: `v` (fixed 1), `kind` (fixed "event"), `id` (any unique string), `source`, `agent`, `event` (completed / needs_input / error / notify), `occurred_at` (ISO time), and optionally `session_id`, `title_hint`, `message`, `transient`. Compared with route 1: the background app reads the spool directory only at startup, so if it is running when you write, the card only pops at its next start; and ordinary completion-type events that are too old are dropped as expired while confirmation-type ones are kept. The end-to-end path "write file → restart background → replayed card" is still pending on-device verification.
+2. **Write the event file directly into the spool directory (replayed when the background app next starts)**. From WSL, Windows' spool directory `%LOCALAPPDATA%\AgentBell\spool` is `/mnt/c/Users/<your user name>/AppData/Local/AgentBell/spool` (directory reachability and writability verified on this machine). Write one event JSON into that directory, in the same format as the spooled events the CLI writes: `v` (fixed 1), `kind` (fixed "event"), `id` (any unique string), `source`, `agent`, `event` (completed / needs_input / error / notify), `occurred_at` (ISO time), and optionally `session_id`, `title_hint`, `message`, `transient`. Compared with route 1: the background app reads the spool directory only at startup, so if it is running when you write, the card only pops at its next start; and ordinary completion-type events that are too old are dropped as expired while confirmation-type ones are kept. The end-to-end path "write file → restart background → replayed card" is still pending on-device verification.
 
 ### Codex Integration and Verification Boundaries
 
@@ -228,7 +228,7 @@ A few limitations and cautions:
 | Register into the profile | Automatically runs `dsh plugin --profile <current profile> add link:<plugin package directory>`. This is DSH's official plugin entry point (forwarded to the pnpm inside the profile); on success the package name is written into `dsh.profile.bundles` |
 | Restart to take effect | The plugin loads when the harness starts, so restart DSH after installing (the desktop side restarts the harness itself); `agentbell-cli doctor`'s "DSH integration" item should show pass; when the plugin is still the old version (without the per-language approval reason originals), the item downgrades to "warning" with a re-connect hint |
 
-Profile selection order: explicit command-line specification > the current profile remembered by the desktop side (`setting.active_profile` in `%APPDATA%\dsh-tauri\.store.dat`) > the most recently modified profile. Earlier versions hard-coded `tauri` as the preference, while the desktop side may actually be running a self-built profile such as `core-021` — installing into the wrong profile equals not installing at all. When the `dsh` command cannot be found, only the plugin package is generated and the command to run is printed verbatim.
+Profile selection order: explicit command-line `--profile <name>` (supported by both `install --agent dsh` and `uninstall --agent dsh`) > the current profile remembered by the desktop side (`setting.active_profile` in `%APPDATA%\dsh-tauri\.store.dat`) > the most recently modified profile. Earlier versions hard-coded `tauri` as the preference, while the desktop side may actually be running a self-built profile such as `core-021` — installing into the wrong profile equals not installing at all. When the `dsh` command cannot be found, only the plugin package is generated and the command to run is printed verbatim.
 
 Event mapping (checked against the type declarations of `@deepseek-ai/dsh-agent` and `dsh-user-approval`):
 
@@ -295,6 +295,7 @@ agentbell-cli open list history              # open the main window's "List → 
 agentbell-cli list                           # open the main window's "List → Pending" (equivalent to open list pending) and return the pending count
 agentbell-cli ack                            # confirm the current reminder, closing the card and clearing the pending count
 agentbell-cli ack-one --id <id>              # confirm one specific pending reminder by its id
+agentbell-cli mute [minutes]                  # mute for N minutes (default 30; 0 cancels)
 agentbell-cli unmute                         # lift the mute and restore reminder sounds
 agentbell-cli quit                           # let the background exit normally (the tray icon goes away with it)
 ```
@@ -333,16 +334,24 @@ All data stays on your own computer; nothing is uploaded, and no network connect
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\AgentBell` (that is, `C:\Users\<your user name>\AppData\Local\AgentBell`) |
 | macOS | `~/Library/Application Support/AgentBell` |
-| Linux | `~/.local/share/agentbell` |
+| Linux | `$XDG_DATA_HOME/agentbell` (default `~/.local/share/agentbell`) |
 
-The directory holds these kinds of files, all in plain text (you can open them directly in any text editor such as Notepad):
+The directory holds these files and subfolders (configuration, history, logs, and backups are plain text you can inspect in any editor):
 
+- `settings.json`: app settings (theme, alert style, sounds, voice, hotkeys, language, retention).
+- `history/reminders.jsonl`: reminder history records (one JSON record per line, pruned by retention days).
+- `sounds/`: copied custom audio files (WAV / MP3) selected in Settings.
 - `sessions/`: conversation title cache. To display reminders more nicely, the conversation titles of the various assistants are recorded.
 - `spool/`: spooled reminders. Reminders received while the background is not running are stored here first, replayed at the next startup and cleared once sent.
 - `logs/`: the app's running log, for troubleshooting.
-- `backups/`: the integration safety net's backups. Before `install` touches an assistant's configuration, the original file is backed up here in per-assistant folders, used for one-click restore at uninstall.
+- `backups/`: the integration safety net's backups. Before `install` touches an assistant's configuration, the original file is backed up here in per-assistant folders (keeping the first pre-install snapshot), used for one-click restore at uninstall.
+- `quota-state.json`: cached Codex quota snapshot metadata for overview notifications.
+- `marketplaces/codex/`: generated local Codex plugin marketplace files.
+- `plugins/dsh/`: generated local DSH plugin package files.
+- `bin/` (macOS / Linux only): installed executable binaries (`agentbell`, `agentbell-cli`, `agentbell-mcp`).
+- `agentbell.<hash>.lock` (macOS / Linux only): single-instance lock file (the Unix socket usually lives under `$XDG_RUNTIME_DIR` or this directory).
 
-These files contain conversation titles and parts of conversation content; if that bothers you, you can delete the whole data directory (or any file within it) at any time — the app rebuilds what it needs on its next run, and no other functionality is affected.
+**Warning before deleting**: these files include settings, reminder history, custom sounds, generated Codex / DSH plugins, and pre-install backups. Deleting the entire data directory permanently removes them — if you have integrated assistants, run `agentbell-cli uninstall --agent <name>` first so their original configuration files can be restored automatically; on macOS / Linux, deleting the data directory also removes `bin/`.
 
 ## Platform Support Status
 
@@ -360,14 +369,16 @@ crates/gui    # agentbell: background tray app — cards, sounds, voice announce
 crates/mcp    # agentbell-mcp: the MCP bridge service
 skills/       # the agentbell-notify skill package (a reminder instruction sheet written for AI assistants)
 docs/         # documents such as the cross-platform plan
+scripts/      # packaging scripts (package.ps1 / package.sh)
 tests/        # test fixtures and UI screenshots (artifacts)
 ```
 
 ## Development
 
 ```bash
-cargo check --workspace        # quickly check that all code compiles
-cargo test -p agentbell-core   # run the shared-logic crate's tests
+cargo fmt --all -- --check                         # check code formatting
+cargo clippy --workspace --all-targets -- -D warnings  # lint all targets
+cargo test --workspace --locked                    # run all workspace tests
 ```
 
 ## Related Documentation

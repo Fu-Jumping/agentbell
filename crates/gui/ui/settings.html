@@ -30,7 +30,7 @@
     --danger-fg: light-dark(#b91c1c, #f87171);
     --danger-soft: light-dark(rgba(185, 28, 28, 0.11), rgba(248, 113, 113, 0.15));
     --danger-border: light-dark(rgba(185, 28, 28, 0.24), rgba(248, 113, 113, 0.28));
-    --warn: light-dark(#b45309, #fbbf24);
+    --warn: light-dark(#9a4207, #fbbf24);
     --warn-soft: light-dark(rgba(180, 83, 9, 0.12), rgba(251, 191, 36, 0.14));
     --warn-border: light-dark(rgba(180, 83, 9, 0.24), rgba(251, 191, 36, 0.28));
     --info: light-dark(#1d4ed8, #60a5fa);
@@ -355,10 +355,13 @@
   }
   .list-ap-item.is-muted { opacity: 0.72; }
   .list-ap-summary {
+    appearance: none; width: 100%; border: none; background: transparent;
+    font: inherit; color: inherit; text-align: left;
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    padding: 9px 12px; cursor: pointer;
+    padding: 9px 12px; cursor: pointer; border-radius: 10px;
   }
   .list-ap-summary:hover { background: var(--ghost-bg); }
+  .list-ap-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .list-ap-name {
     font-size: 13.5px; font-weight: 650; color: var(--text-title);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -430,7 +433,7 @@
   .off { opacity: 0.4; pointer-events: none; }
   .dim { opacity: 0.45; }
   #posLabel { color: var(--text-dim); }
-  #saveHint.error, .hk-bad { color: var(--danger); font-weight: 600; }
+  #saveHint.error, .hk-bad { color: var(--danger-fg); font-weight: 600; }
   /* 底栏的「已保存并生效」这类一闪而过的回执：主题色，随后回到默认提示。 */
   #saveHint.saved { color: var(--accent); font-weight: 600; }
   /* 整页没有任何内容时的说明（如还没有记录的「助手与项目」）。 */
@@ -463,11 +466,12 @@
   /* 系统开了「减弱动态效果」，或本程序设置里开了「减弱弹窗与光晕动态效果」：
      动画和过渡基本关掉（搜索跳转的高亮保留，只是不再渐隐）。 */
   @media (prefers-reduced-motion: reduce) {
-    *:not(.item.flash), *::before, *::after {
+    *, *::before, *::after {
       animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
     }
+    .item.flash, .list-ap-item.flash { outline: 2px solid var(--accent); }
   }
-  html.reduce-motion *:not(.item.flash), html.reduce-motion *::before, html.reduce-motion *::after {
+  html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
     animation-duration: 0.01ms !important; transition-duration: 0.01ms !important;
   }
 
@@ -498,8 +502,11 @@
   .cell.on i { background: var(--accent); opacity: 1; }
 
   /* ---- 开关（Windows 11 样式：关时空心圆点，开时实心圆点靠右） ---- */
-  .toggle { display: inline-flex; align-items: center; cursor: pointer; user-select: none; }
-  .toggle input { display: none; }
+  .toggle { position: relative; display: inline-flex; align-items: center; cursor: pointer; user-select: none; }
+  .toggle input {
+    position: absolute; opacity: 0; width: 1px; height: 1px;
+    margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
   .switch {
     position: relative; flex: none;
     width: 40px; height: 20px; border-radius: 999px;
@@ -516,11 +523,11 @@
   .toggle input:checked + .switch::after { left: 22px; top: 3px; width: 12px; height: 12px; background: #fff; }
   .toggle input:disabled + .switch { opacity: 0.5; cursor: not-allowed; }
   .toggle input:focus-visible + .switch { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .toggle:not(:has(input:checked)):not(:has(input:disabled)):hover .switch { border-color: var(--text-dim); }
+  .toggle:not(:has(input:checked)):not(:has(input:disabled)):hover .switch { border-color: var(--text); }
 
   /* ---- 分段按钮 ---- */
   .seg {
-    display: inline-flex; gap: 2px; padding: 2px;
+    display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px;
     border-radius: 8px; background: var(--cell); border: 1px solid var(--border);
   }
   .seg button {
@@ -541,10 +548,7 @@
     border: 1px solid var(--border); background-color: var(--panel);
     appearance: none; cursor: pointer;
     background-repeat: no-repeat; background-position: right 8px center; background-size: 10px;
-    background-image: light-dark(
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23555555' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aaaaaa' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")
-    );
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23787d87' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     min-width: 150px; max-width: 100%;
   }
   /* 界面语言下拉框：选项名最长的是「跟随系统」的欧洲语言写法，给足宽度免得截字 */
@@ -982,6 +986,7 @@
     .list-toolbar { padding: 7px 10px; }
     .list-filters { padding: 8px 10px; gap: 6px; }
     .list-filters select { min-width: 104px; }
+    .status .actions { flex-wrap: wrap; }
     .list-ap-grid { padding: 12px 12px 14px; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
     .list-ap-name { max-width: 150px; }
   }
@@ -2128,7 +2133,7 @@
       "scope_back_to_chat": "回到对话自动清卡", "scope_back_to_chat_hint": "发新指令后自动收起该对话卡片（不算已确认）。",
       "scope_muted_keywords": "屏蔽词", "scope_muted_keywords_hint": "匹配标题与说明，逗号或换行分隔，不区分大小写。", "scope_muted_keywords_aria": "按关键词屏蔽的屏蔽词清单", "scope_muted_keywords_ph": "例如：巡检报告, deploy check",
       "scope_usage_alert": "配额用量告警", "scope_usage_alert_hint": "仅支持 Codex，读本机记录不联网，跌破阈值各报一次。",
-      "scope_poll_interval": "检查间隔", "scope_poll_interval_aria": "配额用量检查间隔", "dur_15m": "15 分钟", "dur_30m2": "30 分钟",
+      "scope_poll_interval": "检查间隔", "scope_poll_interval_aria": "配额用量检查间隔", "dur_15m": "15 分钟",
       "scope_tiers": "告警阈值", "scope_tiers_hint": "剩余额度跌破第一、二档时各告警一次。", "scope_tier1": "第一档", "scope_tier2": "第二档", "scope_tier1_aria": "第一档告警阈值", "scope_tier2_aria": "第二档告警阈值",
       "scope_windows": "盯哪些窗口", "scope_windows_hint": "未选窗口不告警，也不计入提醒状态。", "scope_windows_aria": "配额告警盯守的额度窗口", "scope_windows_all": "都盯", "scope_windows_weekly": "只盯每周窗", "scope_windows_five_hour": "只盯 5 小时窗",
       "scope_reset_notify": "额度重置后通知恢复", "scope_reset_notify_hint": "触发过告警的窗口到重置时间时弹窗通知。",
@@ -2171,7 +2176,7 @@
       "hk_open_list": "打开待处理列表", "hk_open_list_hint": "全局生效，无需切回本窗口。", "hk_open_list_toggle_aria": "启用「打开待处理列表」快捷键", "hk_open_list_combo_aria": "打开待处理列表的键位组合",
       "hk_pause": "暂停 / 恢复", "hk_pause_toggle_aria": "启用「暂停 / 恢复」快捷键", "hk_pause_combo_aria": "暂停 / 恢复的键位组合",
       "hk_mute": "静音切换", "hk_mute_hint": "退出程序时自动释放快捷键。", "hk_mute_toggle_aria": "启用「静音切换」快捷键", "hk_mute_combo_aria": "静音切换的键位组合", "hk_bad": "键位被占用，换个组合。",
-      "hk_quick_mute": "静音时长", "hk_quick_mute_hint": "仅控制快捷键静音时长，再按一次即可取消。", "hk_quick_mute_aria": "静音快捷键一次静音多久", "dur_15m2": "15 分钟", "dur_60m": "60 分钟", "dur_120m": "120 分钟",
+      "hk_quick_mute": "静音时长", "hk_quick_mute_hint": "仅控制快捷键静音时长，再按一次即可取消。", "hk_quick_mute_aria": "静音快捷键一次静音多久", "dur_60m": "60 分钟", "dur_120m": "120 分钟",
       "data_keep": "保留提醒历史", "data_keep_hint": "留存在本机供回看；关闭后停止新增，已有记录保留。",
       "data_keep_days": "保留天数", "data_keep_days_hint": "超过天数自动清理旧记录。", "data_keep_days_aria": "历史保留天数", "days_3": "3 天", "days_7": "7 天", "days_30": "30 天",
       "data_truncate": "留底说明截断", "data_truncate_hint": "仅截断历史留底与回看正文，不影响弹窗和语音。", "data_truncate_aria": "留底说明截断", "trunc_full": "完整", "trunc_100": "100 字", "trunc_50": "50 字", "trunc_type": "只留类型",
@@ -2275,7 +2280,7 @@
       "scope_back_to_chat": "回到對話自動清卡", "scope_back_to_chat_hint": "發新指令後自動收起該對話卡片（不算已確認）。",
       "scope_muted_keywords": "封鎖詞", "scope_muted_keywords_hint": "比對標題與說明，逗號或換行分隔，不分大小寫。", "scope_muted_keywords_aria": "按關鍵字封鎖的封鎖詞清單", "scope_muted_keywords_ph": "例如：巡檢報告, deploy check",
       "scope_usage_alert": "額度用量警報", "scope_usage_alert_hint": "僅支援 Codex，讀本機紀錄不上網，跌破門檻各報一次。",
-      "scope_poll_interval": "檢查間隔", "scope_poll_interval_aria": "額度用量檢查間隔", "dur_15m": "15 分鐘", "dur_30m2": "30 分鐘",
+      "scope_poll_interval": "檢查間隔", "scope_poll_interval_aria": "額度用量檢查間隔", "dur_15m": "15 分鐘",
       "scope_tiers": "警報門檻", "scope_tiers_hint": "剩餘額度跌破第一、二檔時各警報一次。", "scope_tier1": "第一檔", "scope_tier2": "第二檔", "scope_tier1_aria": "第一檔警報門檻", "scope_tier2_aria": "第二檔警報門檻",
       "scope_windows": "盯哪些視窗", "scope_windows_hint": "未選視窗不警報，也不計入提醒狀態。", "scope_windows_aria": "額度警報盯守的額度視窗", "scope_windows_all": "都盯", "scope_windows_weekly": "只盯每週窗", "scope_windows_five_hour": "只盯 5 小時窗",
       "scope_reset_notify": "額度重置後通知恢復", "scope_reset_notify_hint": "觸發過警報的視窗到重置時間時彈窗通知。",
@@ -2318,7 +2323,7 @@
       "hk_open_list": "開啟待處理清單", "hk_open_list_hint": "全域生效，無需切回本視窗。", "hk_open_list_toggle_aria": "啟用「開啟待處理清單」快速鍵", "hk_open_list_combo_aria": "開啟待處理清單的按鍵組合",
       "hk_pause": "暫停 / 恢復", "hk_pause_toggle_aria": "啟用「暫停 / 恢復」快速鍵", "hk_pause_combo_aria": "暫停 / 恢復的按鍵組合",
       "hk_mute": "靜音切換", "hk_mute_hint": "結束程式時自動釋放快速鍵。", "hk_mute_toggle_aria": "啟用「靜音切換」快速鍵", "hk_mute_combo_aria": "靜音切換的按鍵組合", "hk_bad": "按鍵被占用，換個組合。",
-      "hk_quick_mute": "靜音時長", "hk_quick_mute_hint": "僅控制快速鍵靜音時長，再按一次即可取消。", "hk_quick_mute_aria": "靜音快速鍵一次靜音多久", "dur_15m2": "15 分鐘", "dur_60m": "60 分鐘", "dur_120m": "120 分鐘",
+      "hk_quick_mute": "靜音時長", "hk_quick_mute_hint": "僅控制快速鍵靜音時長，再按一次即可取消。", "hk_quick_mute_aria": "靜音快速鍵一次靜音多久", "dur_60m": "60 分鐘", "dur_120m": "120 分鐘",
       "data_keep": "保留提醒歷史", "data_keep_hint": "留存在本機供回看；關閉後停止新增，已有紀錄保留。",
       "data_keep_days": "保留天數", "data_keep_days_hint": "超過天數自動清理舊紀錄。", "data_keep_days_aria": "歷史保留天數", "days_3": "3 天", "days_7": "7 天", "days_30": "30 天",
       "data_truncate": "留底說明截斷", "data_truncate_hint": "僅截斷歷史留底與回看內文，不影響彈窗和語音。", "data_truncate_aria": "留底說明截斷", "trunc_full": "完整", "trunc_100": "100 字", "trunc_50": "50 字", "trunc_type": "只留類型",
@@ -2422,7 +2427,7 @@
       "scope_back_to_chat": "Clear card on returning to chat", "scope_back_to_chat_hint": "Sending a new message auto-hides that conversation card (not counted as acknowledged).",
       "scope_muted_keywords": "Muted keywords", "scope_muted_keywords_hint": "Matched against title and message, comma or newline separated, case-insensitive.", "scope_muted_keywords_aria": "Keyword list for muting reminders", "scope_muted_keywords_ph": "e.g. inspection report, deploy check",
       "scope_usage_alert": "Quota usage alerts", "scope_usage_alert_hint": "Codex only; reads local logs, never online; alerts once per tier when crossed.",
-      "scope_poll_interval": "Check interval", "scope_poll_interval_aria": "Quota usage check interval", "dur_15m": "15 min", "dur_30m2": "30 min",
+      "scope_poll_interval": "Check interval", "scope_poll_interval_aria": "Quota usage check interval", "dur_15m": "15 min",
       "scope_tiers": "Alert thresholds", "scope_tiers_hint": "Alerts once each when remaining quota drops below tier 1 and tier 2.", "scope_tier1": "Tier 1", "scope_tier2": "Tier 2", "scope_tier1_aria": "Tier 1 alert threshold", "scope_tier2_aria": "Tier 2 alert threshold",
       "scope_windows": "Windows to watch", "scope_windows_hint": "Unselected windows do not alert and do not count toward reminder state.", "scope_windows_aria": "Quota windows watched by alerts", "scope_windows_all": "Watch all", "scope_windows_weekly": "Weekly only", "scope_windows_five_hour": "5-hour only",
       "scope_reset_notify": "Notify when quota resets", "scope_reset_notify_hint": "Notifies when a window that alerted before reaches its reset time.",
@@ -2465,7 +2470,7 @@
       "hk_open_list": "Open pending list", "hk_open_list_hint": "Global; no need to switch to this window.", "hk_open_list_toggle_aria": "Enable the Open pending list hotkey", "hk_open_list_combo_aria": "Key combo for opening the pending list",
       "hk_pause": "Pause / Resume", "hk_pause_toggle_aria": "Enable the Pause / Resume hotkey", "hk_pause_combo_aria": "Key combo for pause / resume",
       "hk_mute": "Mute toggle", "hk_mute_hint": "The hotkey is released automatically when the app exits.", "hk_mute_toggle_aria": "Enable the Mute toggle hotkey", "hk_mute_combo_aria": "Key combo for the mute toggle", "hk_bad": "Keys are taken; pick another combo.",
-      "hk_quick_mute": "Mute duration", "hk_quick_mute_hint": "Only the hotkey mute duration; press again to cancel.", "hk_quick_mute_aria": "How long the mute hotkey mutes", "dur_15m2": "15 min", "dur_60m": "60 min", "dur_120m": "120 min",
+      "hk_quick_mute": "Mute duration", "hk_quick_mute_hint": "Only the hotkey mute duration; press again to cancel.", "hk_quick_mute_aria": "How long the mute hotkey mutes", "dur_60m": "60 min", "dur_120m": "120 min",
       "data_keep": "Keep reminder history", "data_keep_hint": "Kept locally for looking back; off stops new entries, existing ones remain.",
       "data_keep_days": "Keep for days", "data_keep_days_hint": "Older entries are cleaned up automatically.", "data_keep_days_aria": "Days to keep history", "days_3": "3 days", "days_7": "7 days", "days_30": "30 days",
       "data_truncate": "Truncate stored messages", "data_truncate_hint": "Trims history records and recall text only; cards and voice unaffected.", "data_truncate_aria": "Truncation of stored messages", "trunc_full": "Full", "trunc_100": "100 chars", "trunc_50": "50 chars", "trunc_type": "Type only",
@@ -2492,7 +2497,7 @@
       "time_just_now": "just now", "time_min_ago": "{} min ago", "time_hour_ago": "{} hr ago", "time_day_ago": "{} d ago",
       "ap_unknown_agent": "Unknown agent", "ap_no_records": "No reminders yet", "ap_pending_n": "{} pending", "ap_muted": "Muted", "ap_last_prefix": "Last ",
       "col_agents": "Agents", "col_projects": "Projects", "count_n": "{} total", "ap_view_all": "View all {} projects", "col_no_agents": "No agent records", "col_no_projects": "No project records",
-      "pos_tl": "Top left", "pos_tc": "Top center", "pos_tr": "Top right", "pos_cl": "Middle left", "pos_c": "Screen center", "pos_cr": "Middle right", "pos_bl": "Bottom left", "pos_bc": "Bottom center", "pos_br": "Bottom right",
+      "pos_tl": "Top left", "pos_tc": "Top center", "pos_tr": "Top right", "pos_cl": "Middle left", "pos_c": "center", "pos_cr": "Middle right", "pos_bl": "Bottom left", "pos_bc": "Bottom center", "pos_br": "Bottom right",
       "pos_label": "Cards appear at the {} of the screen (avoiding the taskbar)",
       "sound_current": "Current: {}", "sound_current_note": " (copied locally; the original file can be deleted)", "sound_default_label": "System default sound, follows the Windows sound scheme",
       "sound_follow_global": "Follow global",
@@ -2547,7 +2552,7 @@
       "dur_5m": "5 分", "dur_10m": "10 分", "scope_notify_completed": "タスク完了時に通知", "scope_notify_completed_hint": "オフにするとカードも音も出ず、未対応にも含まれません。", "scope_notify_notify": "通常の通知も知らせる", "scope_notify_notify_hint": "オフにすると通知しません。確認待ちは常に通知します。", "scope_notify_errors": "エラー時にカードを表示", "scope_notify_errors_hint": "コマンドの失敗や再試行は頻繁にあるため、オフにすると通知しません。",
       "scope_suppressed": "重要なカード表示中は", "scope_suppressed_hint": "重要なカードが表示されている間に、後から来た通常の通知をどうするか。元のカードは未対応に残ります。", "scope_suppressed_aria": "重要なカード表示中に後から来る通知の扱い", "scope_keep_sound": "音だけ出す", "scope_replace": "新しいカードを上に", "scope_small_task": "小さなタスクはカードを省略", "scope_small_task_hint": "しきい値より短い通常の通知は省略しますが、履歴には残ります。重要な通知は影響を受けません。", "scope_busy_threshold": "作業中とみなす時間",
       "scope_busy_threshold_aria": "カードを表示するまでのタスク実行時間", "dur_10s": "10 秒", "dur_20s": "20 秒", "dur_60s": "60 秒", "scope_back_to_chat": "チャットに戻ったらカードを閉じる", "scope_back_to_chat_hint": "新しいメッセージを送ると、その会話のカードを自動で閉じます（確認済みにはなりません）。", "scope_muted_keywords": "ミュートするキーワード", "scope_muted_keywords_hint": "タイトルと本文に一致すると通知しません。カンマまたは改行で区切り、大文字小文字は区別しません。",
-      "scope_muted_keywords_aria": "通知をミュートするキーワード一覧", "scope_muted_keywords_ph": "例: 巡検レポート, デプロイ確認", "scope_usage_alert": "クォータ使用量アラート", "scope_usage_alert_hint": "Codex のみ。ローカルの記録を読むだけで通信はしません。しきい値を下回るたびに 1 回通知します。", "scope_poll_interval": "確認間隔", "scope_poll_interval_aria": "クォータ使用量の確認間隔", "dur_15m": "15 分", "dur_30m2": "30 分",
+      "scope_muted_keywords_aria": "通知をミュートするキーワード一覧", "scope_muted_keywords_ph": "例: 巡検レポート, デプロイ確認", "scope_usage_alert": "クォータ使用量アラート", "scope_usage_alert_hint": "Codex のみ。ローカルの記録を読むだけで通信はしません。しきい値を下回るたびに 1 回通知します。", "scope_poll_interval": "確認間隔", "scope_poll_interval_aria": "クォータ使用量の確認間隔", "dur_15m": "15 分",
       "scope_tiers": "アラートのしきい値", "scope_tiers_hint": "残りクォータが第 1・第 2 のしきい値を下回ったとき、それぞれ 1 回通知します。", "scope_tier1": "第 1 しきい値", "scope_tier2": "第 2 しきい値", "scope_tier1_aria": "第 1 のアラートしきい値", "scope_tier2_aria": "第 2 のアラートしきい値", "scope_windows": "監視する期間", "scope_windows_hint": "選択していない期間は通知せず、通知状態にも含まれません。",
       "scope_windows_aria": "アラートで監視するクォータ期間", "scope_windows_all": "すべて監視", "scope_windows_weekly": "週間のみ", "scope_windows_five_hour": "5 時間のみ", "scope_reset_notify": "クォータのリセット時に通知", "scope_reset_notify_hint": "以前アラートが出た期間がリセット時刻に達したときに通知します。", "dnd_enabled": "おやすみ時間帯", "dnd_enabled_hint": "時間帯内は音を消しますがカードは表示されます。開始と終了は日付をまたげます。",
       "opt_time_range": "時間帯", "time_from": "開始", "time_to": "終了", "dnd_start_aria": "おやすみ時間帯の開始時刻", "dnd_end_aria": "おやすみ時間帯の終了時刻", "dnd_hide_cards": "時間帯内はカードも表示しない", "dnd_important_bypass": "時間帯内も重要な通知は音を出す", "dnd_important_bypass_hint": "確認待ちとエラーは、おやすみ時間帯と静音時間帯のどちらでも音を出します。",
@@ -2569,7 +2574,7 @@
       "handoff_detect_terminal": "ターミナル ウィンドウを自動検出", "handoff_detect_terminal_hint": "プロジェクトのターミナル ウィンドウに切り替えます。見つからない場合はフォルダーを開きます。", "handoff_strict": "ターミナルとエディタのウィンドウのみに一致", "handoff_strict_hint": "ブラウザーやメモ帳へ誤って切り替わるのを防ぎます。既知のターミナルとエディタのみに一致します（下で追加できます）。", "handoff_extra_exes": "追加のプログラム名", "handoff_extra_exes_hint": "カンマ区切り。.exe は省略できます。", "handoff_extra_exes_aria": "追加するエディタやターミナルのプログラム名", "handoff_extra_exes_ph": "例: idea64.exe, pycharm64.exe, warp.exe",
       "handoff_codex": "Codex にジャンプして戻る", "handoff_codex_hint": "「ターミナル優先」は先に CLI ウィンドウを探し、なければデスクトップ アプリを表示します。", "handoff_codex_aria": "カードクリック後に Codex へ戻る方法", "codex_auto": "デスクトップ アプリへ直接", "codex_terminal_first": "ターミナル優先", "hk_open_list": "未対応リストを開く", "hk_open_list_hint": "グローバル。この画面に切り替える必要はありません。", "hk_open_list_toggle_aria": "「未対応リストを開く」ショートカットを有効にする",
       "hk_open_list_combo_aria": "未対応リストを開くキーの組み合わせ", "hk_pause": "一時停止／再開", "hk_pause_toggle_aria": "「一時停止／再開」ショートカットを有効にする", "hk_pause_combo_aria": "一時停止／再開のキーの組み合わせ", "hk_mute": "ミュート切替", "hk_mute_hint": "アプリを終了すると、このショートカットは自動的に解放されます。", "hk_mute_toggle_aria": "「ミュート切替」ショートカットを有効にする", "hk_mute_combo_aria": "ミュート切替のキーの組み合わせ",
-      "hk_bad": "このキーは使用中です。別の組み合わせを選んでください。", "hk_quick_mute": "ミュート時間", "hk_quick_mute_hint": "ショートカットのミュート時間のみに適用されます。もう一度押すと解除されます。", "hk_quick_mute_aria": "ミュート ショートカットでミュートする時間", "dur_15m2": "15 分", "dur_60m": "60 分", "dur_120m": "120 分", "data_keep": "通知履歴を残す",
+      "hk_bad": "このキーは使用中です。別の組み合わせを選んでください。", "hk_quick_mute": "ミュート時間", "hk_quick_mute_hint": "ショートカットのミュート時間のみに適用されます。もう一度押すと解除されます。", "hk_quick_mute_aria": "ミュート ショートカットでミュートする時間", "dur_60m": "60 分", "dur_120m": "120 分", "data_keep": "通知履歴を残す",
       "data_keep_hint": "この PC に保存し、あとから見返せます。オフにすると新しい記録は残しませんが、既存のものは残ります。", "data_keep_days": "保存する日数", "data_keep_days_hint": "古い記録は自動的に削除されます。", "data_keep_days_aria": "履歴を保存する日数", "days_3": "3 日", "days_7": "7 日", "days_30": "30 日", "data_truncate": "保存するメッセージを切り詰める",
       "data_truncate_hint": "履歴の記録と再通知の文面のみ切り詰めます。カードと音声には影響しません。", "data_truncate_aria": "保存メッセージの切り詰め", "trunc_full": "全体", "trunc_100": "100 文字", "trunc_50": "50 文字", "trunc_type": "種類のみ", "data_actions": "表示・書き出し・消去", "data_actions_hint": "履歴全体を書き出せます（CSV 表／元の JSON）。データ フォルダーには履歴・設定・連携バックアップが入っています。",
       "act_open_history": "履歴を開く", "act_open_data_folder": "データ フォルダーを開く", "act_export_csv_btn": "CSV を書き出す", "act_export_json_btn": "JSON を書き出す", "act_clear_history_full": "履歴を消去", "data_backup": "設定のバックアップ", "data_backup_hint": "JSON 形式の設定を書き出す、または読み込みます。読み込んでも自動起動は変更されず、見つからない音や音声は既定に戻ります。", "act_export_settings": "設定を書き出す",
@@ -2621,7 +2626,7 @@
       "dur_5m": "5 min", "dur_10m": "10 min", "scope_notify_completed": "Avisar al terminar tareas", "scope_notify_completed_hint": "Desactivado: sin tarjeta, sin sonido y no cuenta como pendiente.", "scope_notify_notify": "Avisar en avisos normales", "scope_notify_notify_hint": "Desactivado: se omiten en silencio; las confirmaciones siempre avisan.", "scope_notify_errors": "Tarjeta ante errores", "scope_notify_errors_hint": "Los fallos y reintentos de comandos son frecuentes; desactivado significa omitirlos en silencio.",
       "scope_suppressed": "Con una tarjeta importante abierta", "scope_suppressed_hint": "Qué hace un aviso normal posterior mientras hay una tarjeta importante en pantalla; la original sigue en pendientes.", "scope_suppressed_aria": "Tratamiento de avisos posteriores mientras se muestra una tarjeta importante", "scope_keep_sound": "Solo sonido", "scope_replace": "Nueva tarjeta encima", "scope_small_task": "Omitir tarjetas en tareas cortas", "scope_small_task_hint": "Los avisos normales más cortos que el umbral se omiten, pero se guardan en el historial; los importantes no se ven afectados.", "scope_busy_threshold": "Umbral de ocupado",
       "scope_busy_threshold_aria": "Cuánto debe durar una tarea antes de mostrar la tarjeta", "dur_10s": "10 s", "dur_20s": "20 s", "dur_60s": "60 s", "scope_back_to_chat": "Cerrar tarjeta al volver al chat", "scope_back_to_chat_hint": "Enviar un mensaje nuevo oculta la tarjeta de esa conversación (no cuenta como confirmada).", "scope_muted_keywords": "Palabras silenciadas", "scope_muted_keywords_hint": "Se comparan con título y mensaje, separadas por coma o salto de línea, sin distinguir mayúsculas.",
-      "scope_muted_keywords_aria": "Lista de palabras para silenciar avisos", "scope_muted_keywords_ph": "p. ej. informe de revisión, comprobación de despliegue", "scope_usage_alert": "Alertas de uso de cuota", "scope_usage_alert_hint": "Solo Codex; lee registros locales, sin conexión; avisa una vez por umbral al cruzarlo.", "scope_poll_interval": "Intervalo de comprobación", "scope_poll_interval_aria": "Intervalo de comprobación del uso de cuota", "dur_15m": "15 min", "dur_30m2": "30 min",
+      "scope_muted_keywords_aria": "Lista de palabras para silenciar avisos", "scope_muted_keywords_ph": "p. ej. informe de revisión, comprobación de despliegue", "scope_usage_alert": "Alertas de uso de cuota", "scope_usage_alert_hint": "Solo Codex; lee registros locales, sin conexión; avisa una vez por umbral al cruzarlo.", "scope_poll_interval": "Intervalo de comprobación", "scope_poll_interval_aria": "Intervalo de comprobación del uso de cuota", "dur_15m": "15 min",
       "scope_tiers": "Umbrales de alerta", "scope_tiers_hint": "Avisa una vez por nivel cuando la cuota restante baja del umbral 1 y del umbral 2.", "scope_tier1": "Umbral 1", "scope_tier2": "Umbral 2", "scope_tier1_aria": "Umbral de la primera alerta", "scope_tier2_aria": "Umbral de la segunda alerta", "scope_windows": "Periodos a vigilar", "scope_windows_hint": "Los periodos no seleccionados no avisan ni cuentan para el estado de avisos.",
       "scope_windows_aria": "Periodos de cuota vigilados por las alertas", "scope_windows_all": "Vigilar todos", "scope_windows_weekly": "Solo semanal", "scope_windows_five_hour": "Solo 5 horas", "scope_reset_notify": "Avisar al reiniciarse la cuota", "scope_reset_notify_hint": "Avisa cuando un periodo que ya alertó llega a su hora de reinicio.", "dnd_enabled": "Horario de no molestar", "dnd_enabled_hint": "Se silencia en ese horario, pero las tarjetas se muestran; el inicio y el fin pueden cruzar la medianoche.",
       "opt_time_range": "Horario", "time_from": "De", "time_to": "A", "dnd_start_aria": "Hora de inicio de no molestar", "dnd_end_aria": "Hora de fin de no molestar", "dnd_hide_cards": "Ocultar también las tarjetas en ese horario", "dnd_important_bypass": "Los avisos importantes suenan igualmente", "dnd_important_bypass_hint": "Confirmaciones y errores siguen sonando tanto en no molestar como en horario nocturno.",
@@ -2643,9 +2648,9 @@
       "handoff_detect_terminal": "Detectar ventanas de terminal", "handoff_detect_terminal_hint": "Cambia a la ventana del terminal del proyecto; si no existe, abre la carpeta.", "handoff_strict": "Coincidir solo con terminales y editores", "handoff_strict_hint": "Evita cambios erróneos a navegadores o al Bloc de notas; solo coinciden terminales y editores conocidos (añade más abajo).", "handoff_extra_exes": "Nombres de programa adicionales", "handoff_extra_exes_hint": "Separados por comas; .exe es opcional.", "handoff_extra_exes_aria": "Nombres adicionales de editores o terminales", "handoff_extra_exes_ph": "p. ej. idea64.exe, pycharm64.exe, warp.exe",
       "handoff_codex": "Volver a Codex", "handoff_codex_hint": "Terminal primero busca la ventana de CLI y después muestra la aplicación de escritorio.", "handoff_codex_aria": "Cómo vuelve a Codex tras un clic en la tarjeta", "codex_auto": "Directo a la aplicación", "codex_terminal_first": "Terminal primero", "hk_open_list": "Abrir lista de pendientes", "hk_open_list_hint": "Global; no hace falta cambiar a esta ventana.", "hk_open_list_toggle_aria": "Activar el atajo para abrir la lista de pendientes",
       "hk_open_list_combo_aria": "Combinación de teclas para abrir la lista de pendientes", "hk_pause": "Pausar / Reanudar", "hk_pause_toggle_aria": "Activar el atajo Pausar / Reanudar", "hk_pause_combo_aria": "Combinación de teclas para pausar / reanudar", "hk_mute": "Alternar silencio", "hk_mute_hint": "El atajo se libera automáticamente al salir de la aplicación.", "hk_mute_toggle_aria": "Activar el atajo Alternar silencio", "hk_mute_combo_aria": "Combinación de teclas para alternar el silencio",
-      "hk_bad": "Teclas ocupadas; elige otra combinación.", "hk_quick_mute": "Duración del silencio", "hk_quick_mute_hint": "Solo la duración del silencio con atajo; pulsa otra vez para cancelar.", "hk_quick_mute_aria": "Cuánto silencia el atajo de silencio", "dur_15m2": "15 min", "dur_60m": "60 min", "dur_120m": "120 min", "data_keep": "Conservar historial de avisos",
+      "hk_bad": "Teclas ocupadas; elige otra combinación.", "hk_quick_mute": "Duración del silencio", "hk_quick_mute_hint": "Solo la duración del silencio con atajo; pulsa otra vez para cancelar.", "hk_quick_mute_aria": "Cuánto silencia el atajo de silencio", "dur_60m": "60 min", "dur_120m": "120 min", "data_keep": "Conservar historial de avisos",
       "data_keep_hint": "Se guarda en este equipo para consultarlo; desactivado deja de añadir registros, pero los existentes se conservan.", "data_keep_days": "Conservar durante", "data_keep_days_hint": "Los registros antiguos se limpian automáticamente.", "data_keep_days_aria": "Días de conservación del historial", "days_3": "3 días", "days_7": "7 días", "days_30": "30 días", "data_truncate": "Recortar mensajes guardados",
-      "data_truncate_hint": "Solo recorta el historial y el texto de reaparición; tarjetas y voz no cambian.", "data_truncate_aria": "Recorte de los mensajes guardados", "trunc_full": "Completo", "trunc_100": "100 caracteres", "trunc_50": "50 caracteres", "trunc_type": "Solo tipo", "data_actions": "Ver, exportar y borrar", "data_actions_hint": "Exporta todo elhistorial (tabla CSV / JSON original); la carpeta de datos guarda historial, ajustes y copias de integración.",
+      "data_truncate_hint": "Solo recorta el historial y el texto de reaparición; tarjetas y voz no cambian.", "data_truncate_aria": "Recorte de los mensajes guardados", "trunc_full": "Completo", "trunc_100": "100 caracteres", "trunc_50": "50 caracteres", "trunc_type": "Solo tipo", "data_actions": "Ver, exportar y borrar", "data_actions_hint": "Exporta todo el historial (tabla CSV / JSON original); la carpeta de datos guarda historial, ajustes y copias de integración.",
       "act_open_history": "Abrir historial", "act_open_data_folder": "Abrir carpeta de datos", "act_export_csv_btn": "Exportar CSV", "act_export_json_btn": "Exportar JSON", "act_clear_history_full": "Borrar historial", "data_backup": "Copia de ajustes", "data_backup_hint": "Exporta o importa ajustes JSON; importar nunca cambia el inicio con Windows, y los sonidos o voces que falten vuelven a los valores predeterminados.", "act_export_settings": "Exportar ajustes",
       "act_import_settings": "Importar ajustes", "act_reset": "Restaurar ajustes", "dlg_cancel": "Cancelar", "dlg_ok": "Aceptar", "save_hint_default": "Guardado automático", "st_running": "En ejecución", "st_paused": "En pausa", "st_meeting": "En reunión",
       "pill_muted": "Silenciado", "pill_meeting": "Modo reunión", "pill_dnd": "No molestar activo", "pill_quiet": "Horario nocturno activo", "st_remaining": " · quedan {}", "act_pause": "Pausar", "act_resume": "Reanudar", "act_cancel_short": "Cancelar",
@@ -2655,7 +2660,7 @@
       "countdown_suffix": " hasta el reinicio", "rem_under_1m": "menos de 1 min", "rem_minutes": "{} min", "rem_hours_mins": "{} h {} min", "rem_hours": "{} h", "time_just_now": "ahora mismo", "time_min_ago": "hace {} min", "time_hour_ago": "hace {} h",
       "time_day_ago": "hace {} d", "ap_unknown_agent": "Agente desconocido", "ap_no_records": "Aún no hay recordatorios", "ap_pending_n": "{} pendientes", "ap_muted": "Silenciado", "ap_last_prefix": "Último ", "col_agents": "Agentes", "col_projects": "Proyectos",
       "count_n": "{} en total", "ap_view_all": "Ver los {} proyectos", "col_no_agents": "Sin registros de agentes", "col_no_projects": "Sin registros de proyectos", "pos_tl": "Arriba a la izquierda", "pos_tc": "Arriba al centro", "pos_tr": "Arriba a la derecha", "pos_cl": "Centro a la izquierda",
-      "pos_c": "Centro de la pantalla", "pos_cr": "Centro a la derecha", "pos_bl": "Abajo a la izquierda", "pos_bc": "Abajo al centro", "pos_br": "Abajo a la derecha", "pos_label": "Las tarjetas aparecen {} de la pantalla (evitando la barra de tareas)", "sound_current": "Actual: {}", "sound_current_note": " (copiado localmente; el archivo original se puede borrar)",
+      "pos_c": "Centro de la pantalla", "pos_cr": "Centro a la derecha", "pos_bl": "Abajo a la izquierda", "pos_bc": "Abajo al centro", "pos_br": "Abajo a la derecha", "pos_label": "Las tarjetas aparecen en: {} (evitando la barra de tareas)", "sound_current": "Actual: {}", "sound_current_note": " (copiado localmente; el archivo original se puede borrar)",
       "sound_default_label": "Sonido predeterminado del sistema, según el esquema de sonidos de Windows", "sound_follow_global": "Seguir el global", "agent_sound_aria": "Origen del sonido para {}", "agent_receive_aria": "Recibir recordatorios de {}", "rate_very_slow": "Muy lenta", "rate_slow": "Lenta", "rate_normal": "Normal", "rate_fast": "Rápida",
       "rate_very_fast": "Muy rápida", "hk_none": "Ninguna", "hk_ctrl_alt_space": "Ctrl+Alt+Espacio", "hk_ctrl_shift_space": "Ctrl+Mayús+Espacio", "usage_left": "queda {}%", "rem_jump_title_ok": "Volver a la conversación de este recordatorio", "rem_jump_title_no": "Este recordatorio no tiene ventana ni carpeta a la que volver", "act_jump_back": "Volver",
       "rem_ack_title": "Confirmar solo este (las tarjetas de la esquina no cambian)", "act_ack_one": "Confirmar", "fallback_agent": "Asistente", "fallback_event": "Aviso", "placeholder_unnamed": "Conversación sin título", "placeholder_unnamed_project": "Proyecto sin nombre", "placeholder_local": "Este equipo", "privacy_hidden": "Oculto",
@@ -2699,7 +2704,10 @@
     }
     for (const el of document.querySelectorAll("[data-i18n-html]")) {
       const text = pack[el.dataset.i18nHtml];
-      if (text !== undefined) el.innerHTML = text;
+      if (text !== undefined) {
+        el.style.whiteSpace = "pre-line";
+        el.textContent = String(text).replace(/<br\s*\/?>/gi, "\n");
+      }
     }
     for (const el of document.querySelectorAll("[data-i18n-title]")) {
       const text = pack[el.dataset.i18nTitle];
@@ -2720,8 +2728,8 @@
   function paintI18nDynamic() {
     const maxBtn = document.getElementById("captionMax");
     if (maxBtn) paintMaximized(maxBtn.classList.contains("maximized"));
-    paintPosition();
     if (!settings) return;
+    paintPosition();
     paintSound();
     paintTiers();
     paintAgentSounds();
@@ -3029,12 +3037,13 @@
       // 接收提醒行：这个助手的提醒开关（默认开）。
       const toggle = document.createElement("div");
       toggle.className = "item";
-      toggle.id = "agentScope-" + agent.id;
-      const inputId = "agentScopeOn-" + agent.id;
+      const safeAgentId = String(agent.id || "").replace(/[^a-zA-Z0-9_-]/g, "_");
+      toggle.id = "agentScope-" + safeAgentId;
+      const inputId = "agentScopeOn-" + safeAgentId;
       toggle.innerHTML =
-        '<label class="item-text" for="' + inputId + '"><span class="item-label">' + esc(agent.name) + '</span></label>' +
+        '<label class="item-text" for="' + esc(inputId) + '"><span class="item-label">' + esc(agent.name) + '</span></label>' +
         '<div class="item-control"><label class="toggle">' +
-        '<input type="checkbox" id="' + inputId + '" aria-label="' + esc(trf("agent_receive_aria", agent.name)) + '" />' +
+        '<input type="checkbox" role="switch" id="' + esc(inputId) + '" aria-label="' + esc(trf("agent_receive_aria", agent.name)) + '" />' +
         '<span class="switch"></span></label></div>';
       scopeBox.appendChild(toggle);
       toggle.querySelector("input").addEventListener("change", (e) => {
@@ -3151,7 +3160,7 @@
   // 第一档。与后台 save_settings 同一套校验口径：任一档界外或第二档压不住
   // 「低于第一档」时按同一套回落，保证界面、内存与磁盘三处始终一致。
   function clampUsageTiers(tier1, tier2) {
-    const t1 = (tier1 >= 5 && tier1 <= 50) ? tier1 : 20;
+    const t1 = (tier1 >= 6 && tier1 <= 50) ? tier1 : 20;
     const t2 = (tier2 >= 5 && tier2 <= 50 && tier2 < t1) ? tier2 : 10;
     if (t2 >= t1) return [20, 10];
     return [t1, t2];
@@ -3175,7 +3184,7 @@
     const [t1, t2] = clampUsageTiers(settings.usage_tier1, settings.usage_tier2);
     settings.usage_tier1 = t1;
     settings.usage_tier2 = t2;
-    fillUsageTierSelect(document.getElementById("usageTier1Sel"), 50, 5, t1);
+    fillUsageTierSelect(document.getElementById("usageTier1Sel"), 50, 6, t1);
     fillUsageTierSelect(document.getElementById("usageTier2Sel"), t1 - 1, 5, t2);
   }
 
@@ -3255,8 +3264,9 @@
   // 下拉里的人声文案：名字后跟语种（中点连接，第 4 波），同一台机器里的
   // 简中 / 繁中 / 英文人声一眼分清；旧版后端没带语种时只显示名字。
   function voiceOptionLabel(v) {
-    const langName = v.lang ? tr("voice_lang_" + v.lang) : "";
-    return langName ? v.name + " · " + langName : v.name;
+    const key = v.lang ? "voice_lang_" + v.lang : "";
+    const langName = key ? tr(key) : "";
+    return langName && langName !== key ? v.name + " · " + langName : v.name;
   }
 
   // 按当前界面语言重建嗓音下拉的全部选项（第 4 波复核修正）：「系统默认人声」
@@ -3546,29 +3556,43 @@
   let saving = false;
   let queued = false;
 
+  let savePromise = Promise.resolve();
   function save() {
     if (saving) {
       queued = true;
-      return;
+      return savePromise;
     }
     saving = true;
     const snapshot = JSON.parse(JSON.stringify(settings));
-    invoke("save_settings", { settings: snapshot })
+    savePromise = invoke("save_settings", { settings: snapshot })
       .then(() => flashStatus(tr("saved")))
-      .catch((err) => setSaveHint(tr("save_fail") + err, true))
+      .catch((err) => {
+        setSaveHint(tr("save_fail") + err, true);
+        // 后台拒绝保存（如开机自启写失败）时拉回真实设置，防止界面与磁盘脱节。
+        invoke("get_settings")
+          .then((fresh) => {
+            if (fresh) {
+              settings = fresh;
+              render();
+            }
+          })
+          .catch(() => {});
+      })
       .then(() => {
         saving = false;
         if (queued) {
           queued = false;
-          save();
+          return save();
         }
       });
+    return savePromise;
   }
 
   function load() {
-    invoke("get_settings")
+    return invoke("get_settings")
       .then((value) => {
         settings = value;
+        privacyEnabled = Boolean(settings && settings.privacy_hide_details);
         render();
         loadVoices();
         loadScreenSetup();
@@ -3741,7 +3765,9 @@
     save();
   });
   document.getElementById("indCapsule").addEventListener("change", (e) => {
+    if (!settings) return;
     settings.indicator_capsule = e.target.checked;
+    paintTimesOff();
     save();
   });
   // 超时全屏提醒（4.7）：开关即时生效；开着时才能选超时档。
@@ -3797,9 +3823,13 @@
     return settings.terminal_first_agents.some((a) => String(a).trim().toLowerCase() === want);
   }
   function setAgentTerminalFirst(id, on) {
-    if (!settings.terminal_first_agents) settings.terminal_first_agents = [];
-    settings.terminal_first_agents = settings.terminal_first_agents.filter((a) => a !== id);
-    if (on) settings.terminal_first_agents.push(id);
+    if (!settings) return;
+    if (!Array.isArray(settings.terminal_first_agents)) settings.terminal_first_agents = [];
+    const want = String(id).trim().toLowerCase();
+    settings.terminal_first_agents = settings.terminal_first_agents.filter(
+      (a) => String(a).trim().toLowerCase() !== want
+    );
+    if (on) settings.terminal_first_agents.push(want);
   }
   // 减弱弹窗与光晕动态效果（第 7 波）：开关即时生效，后台把新档推给三个自绘页面；
   // 设置窗口自己的过渡动画也跟着关。
@@ -3817,8 +3847,10 @@
   // 通知按新行为展示；历史留底与回看不受影响。页面内的防窥档同步更新，
   // 让列表页签立刻按新档遮蔽或露出，不用等下一次待处理清单返回。
   document.getElementById("privacyHideDetails").addEventListener("change", (e) => {
+    if (!settings) return;
     settings.privacy_hide_details = e.target.checked;
     privacyEnabled = e.target.checked;
+    if (privacyEnabled) privacyTempReveal = false;
     save();
   });
   // 保留提醒历史（本次任务 1）：开关即时生效，关掉后不再新增留底、保留天数行变灰。
@@ -4073,8 +4105,11 @@
     if (!settings) return;
     const v = String(e.target.value || "auto");
     settings.ui_language = v;
-    const resolved = v === "auto" ? String(settings.effective_language || "zh_cn") : v;
+    const resolved = v === "auto"
+      ? String(settings.system_language || settings.effective_language || "zh_cn")
+      : v;
     applyLanguageNow(resolved);
+    save();
   });
 
   // ---- 全局快捷键（本批）：开关与键位改动即时生效 ----
@@ -4085,14 +4120,13 @@
       if (!settings) return;
       settings[row.field].enabled = e.target.checked;
       paintTimesOff();   // 快捷静音时长跟着「静音切换」的启停置灰/点亮
-      save();
-      refreshHotkeyStatus();
+      save().then(refreshHotkeyStatus);
     });
     document.getElementById(row.combo).addEventListener("change", (e) => {
       if (!settings) return;
       settings[row.field].combo = e.target.value;
-      save();
-      refreshHotkeyStatus();
+      paintHotkeys();
+      save().then(refreshHotkeyStatus);
     });
   }
 
@@ -4109,6 +4143,7 @@
   }
 
   document.getElementById("soundVolume").addEventListener("input", (e) => {
+    if (!settings) return;
     settings.sound_volume = Number(e.target.value);
     document.getElementById("soundVolumeVal").textContent = settings.sound_volume + "%";
     paintRange(e.target);
@@ -4116,6 +4151,7 @@
   document.getElementById("soundVolume").addEventListener("change", save);
 
   document.getElementById("volume").addEventListener("input", (e) => {
+    if (!settings) return;
     settings.voice_volume = Number(e.target.value);
     document.getElementById("volumeVal").textContent = settings.voice_volume + "%";
     paintRange(e.target);
@@ -4179,6 +4215,22 @@
   // 一键清空历史（第 4 波）：二次确认后安全清空留底文件；设置与待处理列表
   // 不受影响。留底清空后重拉两份清单——设置里留存的屏蔽助手 / 专属音 / 屏蔽
   // 项目配置仍要在设置页列得出来，用户才有地方取消。
+  function onHistoryCleared(cleared) {
+    const msg = trf("cleared_n", cleared);
+    setSaveHint(msg);
+    flashStatus(msg);
+    listTabDots.history = false;
+    paintListTabDots();
+    histFiltersFilled = false;
+    loadAgents();
+    loadProjects();
+    if (currentView === "list" && currentTab === "history") {
+      refreshHistoryList(true);
+      ensureHistoryFilters();
+    } else if (currentView === "list" && currentTab === "agents") {
+      refreshListAgents();
+    }
+  }
   document.getElementById("clearHistory").addEventListener("click", () => {
     if (!settings) return;
     confirmDialog({
@@ -4188,11 +4240,7 @@
     }).then((ok) => {
       if (!ok) return;
       invoke("clear_history")
-        .then((cleared) => {
-          setSaveHint(trf("cleared_n", cleared));
-          loadAgents();
-          loadProjects();
-        })
+        .then((cleared) => onHistoryCleared(cleared))
         .catch((err) => setSaveHint(tr("clear_fail") + err, true));
     });
   });
@@ -4236,6 +4284,8 @@
           return;
         }
         settings = value;
+        privacyEnabled = Boolean(settings && settings.privacy_hide_details);
+        privacyTempReveal = false;
         // 导入的设置可能带新的界面语言档：按它整页切换再重画。
         applyLanguageNow(String(settings.effective_language || uiLang));
         render();
@@ -4283,6 +4333,8 @@
       invoke("reset_settings")
         .then((value) => {
           settings = value;
+          privacyEnabled = Boolean(settings && settings.privacy_hide_details);
+          privacyTempReveal = false;
           // 恢复默认会回到「跟随系统」语言档：按它整页切换再重画。
           applyLanguageNow(String(settings.effective_language || uiLang));
           render();
@@ -4310,6 +4362,7 @@
           return;
         }
         if (pickTarget && pickTarget.agent) {
+          if (!settings.agent_sound_files) settings.agent_sound_files = {};
           settings.agent_sound_files[pickTarget.agent] = path;
           paintAgentSound(pickTarget.agent);
         } else if (pickTarget) {
@@ -4378,6 +4431,16 @@
     if (win) win.toggleMaximize().catch(() => {});
   });
   document.getElementById("captionClose").addEventListener("click", () => {
+    if (kwDebounce !== null) {
+      clearTimeout(kwDebounce);
+      kwDebounce = null;
+      saveMutedKeywords();
+    }
+    if (exeDebounce !== null) {
+      clearTimeout(exeDebounce);
+      exeDebounce = null;
+      saveTerminalExtraExes();
+    }
     const win = currentWindow();
     if (win) win.close().catch(() => {});
   });
@@ -4697,6 +4760,7 @@
   // 焦点在搜索框时按 Esc 清空并把焦点交回当前分类按钮。
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+      if (document.getElementById("confirmDialog").open) return;
       e.preventDefault();
       if (currentView !== "settings") showView("settings");
       searchInput.focus();
@@ -5622,7 +5686,9 @@
       // 「加载更多」会把第一页原样再拉一遍。
       histState.offset = (Number(data && data.offset) || 0) + items.length;
     } else {
-      histState.items = histState.items.concat(items);
+      const existingIds = new Set(histState.items.map((x) => x.id));
+      const fresh = items.filter((x) => !x.id || !existingIds.has(x.id));
+      histState.items = histState.items.concat(fresh);
       histState.offset = (Number(data && data.offset) || 0) + items.length;
     }
     histState.loading = false;
@@ -5677,8 +5743,10 @@
         if (seq !== histState.reqSeq) return;
         histState.loading = false;
         document.getElementById("histMoreBtn").disabled = false;
-        document.getElementById("listHistoryList").innerHTML =
-          '<div class="ov-empty">' + esc(tr("hist_read_fail")) + esc(String(err)) + '</div>';
+        if (reset) {
+          document.getElementById("listHistoryList").innerHTML =
+            '<div class="ov-empty">' + esc(tr("hist_read_fail")) + esc(String(err)) + '</div>';
+        }
         flashStatus(tr("hist_read_fail") + err, true);
       });
   }
@@ -5754,15 +5822,7 @@
     }).then((ok) => {
       if (!ok) return;
       invoke("clear_history")
-        .then((cleared) => {
-          flashStatus(trf("cleared_n", cleared));
-          listTabDots.history = false;
-          paintListTabDots();
-          refreshHistoryList(true);
-          histFiltersFilled = false;   // 清空后下拉里的助手与项目清单可能变，重填
-          ensureHistoryFilters();
-          if (currentTab === "agents") refreshListAgents();
-        })
+        .then((cleared) => onHistoryCleared(cleared))
         .catch((err) => flashStatus(tr("clear_fail") + err, true));
     });
   });
@@ -5819,12 +5879,12 @@
     }
     return (
       '<div class="list-ap-item' + (open ? " open" : "") + (muted ? " is-muted" : "") + '" data-ap-item-key="' + esc(rawKey) + '" data-ap-item-kind="' + esc(kind) + '" data-ap-key="' + esc(groupKey) + '">' +
-        '<div class="list-ap-summary" data-ap-toggle="1" title="' + esc(disp.title) + '">' +
+        '<button type="button" class="list-ap-summary" data-ap-toggle="1" aria-expanded="' + (open ? "true" : "false") + '" title="' + esc(disp.title) + '">' +
           '<span class="list-ap-name">' + esc(disp.text) + "</span>" +
           '<span class="list-ap-badges">' + badges.join("") + "</span>" +
           timeHtml +
           '<svg class="icon list-ap-chev" aria-hidden="true"><use href="#i-chevron"/></svg>' +
-        "</div>" +
+        "</button>" +
         '<div class="list-ap-recent" title="' + esc(head) + '">' + esc(head) + "</div>" +
         detailHtml +
       "</div>"
@@ -5919,16 +5979,20 @@
     if (listApExpanded.has(key)) {
       listApExpanded.delete(key);
       card.classList.remove("open");
+      summary.setAttribute("aria-expanded", "false");
       const detail = card.querySelector(".list-ap-detail");
       if (detail) detail.hidden = true;
     } else {
       listApExpanded.add(key);
       card.classList.add("open");
+      summary.setAttribute("aria-expanded", "true");
       const detail = card.querySelector(".list-ap-detail");
       if (detail) {
         detail.hidden = false;
+      } else if (lastAgentsProjectsData) {
+        paintListAgents(lastAgentsProjectsData);
       } else {
-        refreshListAgents();   // 还没带展开内容的组卡：整列重画补全
+        refreshListAgents();   // 还没拉取过数据：整列拉取补全
       }
     }
   });
@@ -6179,7 +6243,13 @@
 
   // 窗口从隐藏/最小化恢复可见时补刷攒下的脏状态，并对一次倒计时表。
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return;
+    if (document.visibilityState !== "visible") {
+      if (privacyEnabled && privacyTempReveal) {
+        privacyTempReveal = false;
+        paintListPrivacyBtn();
+      }
+      return;
+    }
     tickLiveTimes();
     if (dirtyReasons.size === 0) return;
     const reasons = Array.from(dirtyReasons);
@@ -6281,29 +6351,28 @@
     if (next) applyHashTarget(next);
   });
   if (inTauri) {
-    invoke("get_settings_ui")
-      .then((ui) => {
-        // 首屏先按当前生效语言整页落位（第 2 波约定）：主界面每次新建打开时
-        // 宿主已补推一次语言，这里再同步一次兜住加载完成前的丢档，防止先闪
-        // 简中再切换。语言落位后再按记忆落点切换视图。
-        if (ui && ui.effective_language) applyLanguageNow(String(ui.effective_language));
-        if (hashTarget) return;
-        if (!ui) {
-          refreshCurrentView("init");
-          return;
-        }
-        if (ui.page) showPage(ui.page, true, false);
-        showView(ui.view || VIEWS[0], ui.tab || LIST_TABS[0], {
-          remember: false,
-          keepScroll: true,
-          reason: "init"
+    // 先加载设置以确保防窥档位就绪后再首次渲染概览 / 列表，避免启动闪烁。
+    load().then(() => {
+      invoke("get_settings_ui")
+        .then((ui) => {
+          if (ui && ui.effective_language) applyLanguageNow(String(ui.effective_language));
+          if (hashTarget) return;
+          if (!ui) {
+            refreshCurrentView("init");
+            return;
+          }
+          if (ui.page) showPage(ui.page, true, false);
+          showView(ui.view || VIEWS[0], ui.tab || LIST_TABS[0], {
+            remember: false,
+            keepScroll: true,
+            reason: "init"
+          });
+        })
+        .catch(() => {
+          if (!hashTarget) refreshCurrentView("init");
         });
-      })
-      .catch(() => {
-        if (!hashTarget) refreshCurrentView("init");
-      });
-    refreshStatus();
-    load();
+      refreshStatus();
+    });
   } else {
     paintOverviewControl(null);
   }

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Out = (Join-Path $PSScriptRoot 'win-shot.png')
 )
 $ErrorActionPreference = 'Stop'
@@ -26,11 +26,18 @@ $h = $r.Bottom - $r.Top
 Write-Host ("window rect: {0},{1} {2}x{3}" -f $r.Left, $r.Top, $w, $h)
 
 $bmp = New-Object System.Drawing.Bitmap $w, $h
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$hdc = $g.GetHdc()
-[WinCap]::PrintWindow($hwnd, $hdc, 2) | Out-Null   # 2 = PW_RENDERFULLCONTENT
-$g.ReleaseHdc($hdc)
-$g.Dispose()
-$bmp.Save($Out)
-$bmp.Dispose()
+$g = $null
+$hdc = [IntPtr]::Zero
+try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    [WinCap]::PrintWindow($hwnd, $hdc, 2) | Out-Null   # 2 = PW_RENDERFULLCONTENT
+    $g.ReleaseHdc($hdc)
+    $hdc = [IntPtr]::Zero
+    $bmp.Save($Out)
+} finally {
+    if ($g -and $hdc -ne [IntPtr]::Zero) { $g.ReleaseHdc($hdc) }
+    if ($g) { $g.Dispose() }
+    if ($bmp) { $bmp.Dispose() }
+}
 Write-Host "saved $Out"

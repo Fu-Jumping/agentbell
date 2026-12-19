@@ -1,6 +1,6 @@
 ---
 name: agentbell-notify
-description: Sends a strong local alert (always-on-top card + sound + Chinese voice) through AgentBell when a task completes, needs user confirmation, or fails. Also used for muting, checking status, and acknowledging pending alerts. Applies to agents such as WorkBuddy, ZCode, Claude Code, Codex, Qoder, Trae and DSH. Prefer this when the user complains "the agent finished and I didn't know".
+description: Sends a strong local alert (always-on-top card + sound + voice announcement matching the interface language) through AgentBell when a task completes, needs user confirmation, or fails. Also used for muting, checking status, and acknowledging pending alerts. Applies to agents such as WorkBuddy, ZCode, Claude Code, Codex, Qoder, Trae and DSH. Prefer this when the user complains "the agent finished and I didn't know".
 ---
 
 # AgentBell Strong Alerts
@@ -53,7 +53,7 @@ Example of `notify`:
   --cwd "E:\Work\demo"
 ```
 
-Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux use the `agentbell-cli` in the data directory.
+Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux call `bin/agentbell-cli` inside the data directory (`~/Library/Application Support/AgentBell/bin/agentbell-cli` or `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`).
 
 While the daemon isn't running, events are written to the spool and flushed automatically once it starts; the agent is never blocked.
 

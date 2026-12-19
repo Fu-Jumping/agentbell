@@ -52,7 +52,7 @@ fn localized_row(state: &AppState, reminder: &Reminder) -> Value {
 /// 防窥档。防窥开着时页面把项目名与正文替换成占位（列表顶部的「临时显示」
 /// 开关归页面管，本次运行内有效），原始数据不动，确认与跳回照常按编号定位。
 pub fn main_pending_inner(state: &AppState) -> Value {
-    let privacy = state.settings.lock().unwrap().privacy_hide_details;
+    let privacy = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
     json!({
         "items": state
             .pending_items()
@@ -65,8 +65,12 @@ pub fn main_pending_inner(state: &AppState) -> Value {
 
 /// 主界面待处理清单（列表 · 待处理页签）。
 #[tauri::command]
-pub fn main_pending(state: tauri::State<'_, Arc<AppState>>) -> Value {
-    main_pending_inner(state.inner().as_ref())
+pub fn main_pending(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_pending_inner(state.inner().as_ref()))
 }
 
 // ---------------- 列表 · 历史记录 ----------------
@@ -156,7 +160,7 @@ pub async fn main_history_inner(
     offset: Option<u32>,
     limit: Option<u32>,
 ) -> Value {
-    let path = state.history_file.lock().unwrap().clone();
+    let path = crate::state::lock_or_recover(&state.history_file).clone();
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(50).clamp(1, 200);
     let entries = tauri::async_runtime::spawn_blocking(move || crate::history::all_entries(&path))
@@ -190,8 +194,10 @@ pub async fn main_history_inner(
 /// 主界面历史记录（列表 · 历史记录页签）：按助手、项目、轻重级别、关键词
 /// 过滤并分页，返回当前页条目与满足条件的总数。带引用参数的异步命令按
 /// 界面框架要求包一层 Result。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn main_history(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     agent: Option<String>,
     project: Option<String>,
@@ -200,6 +206,7 @@ pub async fn main_history(
     offset: Option<u32>,
     limit: Option<u32>,
 ) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
     Ok(main_history_inner(
         state.inner().as_ref(),
         agent,
@@ -241,38 +248,88 @@ fn newest_occurred(a: &str, b: &str) -> String {
 /// 处理条目补齐。助手行按已知名单顺序排列（并入仍被屏蔽、但两条来源里都
 /// 不见的助手，与设置页「接入过的助手」同一口径）；项目行按首次出现顺序，
 /// 再并入清单里仍被屏蔽、但两条来源里都不见的目录。
-pub fn summarize_agents_projects(
+pub fn summarize_agents_projects_lang(
     latest_first: Vec<Reminder>,
     pending: Vec<Reminder>,
     muted_agents: &[String],
     muted_projects: &[String],
     recent_per_agent: usize,
+    lang: agentbell_core::i18n::Lang,
 ) -> Value {
-    // 收集口径的证据集合：历史 ∪ 当前待处理。
-    let mut evidence = latest_first.clone();
+    use std::collections::HashMap;
+    // 单遍建索引：避免 O(项目数 × 历史条数) 反复扫描与反复归一化。
+    let mut agent_hist: HashMap<&str, Vec<&Reminder>> = HashMap::new();
+    let mut agent_pend: HashMap<&str, Vec<&Reminder>> = HashMap::new();
+    let mut cwd_hist: HashMap<String, Vec<&Reminder>> = HashMap::new();
+    let mut cwd_pend: HashMap<String, Vec<&Reminder>> = HashMap::new();
+    let mut cwds: Vec<String> = Vec::new();
+    let mut cwd_norms: Vec<String> = Vec::new();
+    let mut seen_cwd: HashMap<String, ()> = HashMap::new();
+
+    let mut record_cwd = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let norm = crate::settings::normalize_dir_path(trimmed);
+        if !norm.is_empty() && seen_cwd.insert(norm.clone(), ()).is_none() {
+            cwd_norms.push(norm);
+            cwds.push(trimmed.to_string());
+        }
+    };
+
+    for r in &latest_first {
+        agent_hist.entry(r.agent.as_str()).or_default().push(r);
+        let norm = crate::settings::normalize_dir_path(&r.cwd);
+        if !norm.is_empty() {
+            record_cwd(&r.cwd);
+            cwd_hist.entry(norm).or_default().push(r);
+        }
+    }
+    for r in &pending {
+        agent_pend.entry(r.agent.as_str()).or_default().push(r);
+        let norm = crate::settings::normalize_dir_path(&r.cwd);
+        if !norm.is_empty() {
+            record_cwd(&r.cwd);
+            cwd_pend.entry(norm).or_default().push(r);
+        }
+    }
+    for cwd in muted_projects {
+        record_cwd(cwd);
+    }
+
+    let mut evidence = Vec::with_capacity(latest_first.len() + pending.len());
+    evidence.extend(latest_first.iter().cloned());
     evidence.extend(pending.iter().cloned());
 
-    // ---- 助手行 ----
     let seen = crate::history::agents_seen_in(&evidence);
     let agent_ids = crate::settings::merge_known_agents(seen, muted_agents.to_vec());
     let agents: Vec<Value> = agent_ids
         .iter()
         .map(|id| {
-            let pending_count = pending.iter().filter(|r| &r.agent == id).count();
+            let hit = agent_hist
+                .get(id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let pend = agent_pend
+                .get(id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let muted = muted_agents.iter().any(|m| m == id);
-            let hit: Vec<&Reminder> = latest_first.iter().filter(|r| &r.agent == id).collect();
-            let pending_hits: Vec<&Reminder> = pending.iter().filter(|r| &r.agent == id).collect();
-            // 最近提醒时间：历史与待处理里谁新算谁（清空历史后从待处理补齐）。
             let last_at = hit
                 .iter()
-                .chain(pending_hits.iter())
+                .chain(pend.iter())
                 .map(|r| r.occurred_at.as_str())
                 .fold(String::new(), |acc, at| newest_occurred(&acc, at));
-            let recent: Vec<Value> = hit.iter().take(recent_per_agent).map(|r| row(r)).collect();
+            let recent: Vec<Value> = hit
+                .iter()
+                .take(recent_per_agent)
+                .map(|r| row(&crate::win::localized_display(r, lang)))
+                .collect();
             json!({
                 "id": id,
                 "name": agentbell_core::event::agent_display_name(id),
-                "pending": pending_count,
+                "pending": pend.len(),
                 "muted": muted,
                 "last_at": last_at,
                 "recent": recent,
@@ -280,59 +337,31 @@ pub fn summarize_agents_projects(
         })
         .collect();
 
-    // ---- 项目行 ----
-    // 目录收集：历史与待处理里出现过的非空 cwd 按归一化去重（保留首次出现
-    // 的写法），再并入仍被屏蔽、但两条来源里都不见的目录，让屏蔽中的项目
-    // 随时可解除。
-    fn push_cwd(cwd: &str, cwds: &mut Vec<String>, norms: &mut Vec<String>) {
-        let trimmed = cwd.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let norm = crate::settings::normalize_dir_path(trimmed);
-        if !norm.is_empty() && !norms.contains(&norm) {
-            norms.push(norm);
-            cwds.push(trimmed.to_string());
-        }
-    }
-    let mut cwds: Vec<String> = Vec::new();
-    let mut norms: Vec<String> = Vec::new();
-    for r in &evidence {
-        push_cwd(&r.cwd, &mut cwds, &mut norms);
-    }
-    for cwd in muted_projects {
-        push_cwd(cwd, &mut cwds, &mut norms);
-    }
+    let muted_cwd_set: std::collections::HashSet<String> = muted_projects
+        .iter()
+        .map(|m| crate::settings::normalize_dir_path(m))
+        .collect();
     let projects: Vec<Value> = cwds
         .iter()
-        .map(|cwd| {
-            let norm = crate::settings::normalize_dir_path(cwd);
-            let pending_count = pending
-                .iter()
-                .filter(|r| crate::settings::normalize_dir_path(&r.cwd) == norm)
-                .count();
-            let muted = muted_projects
-                .iter()
-                .any(|m| crate::settings::normalize_dir_path(m) == norm);
-            let hit: Vec<&Reminder> = latest_first
-                .iter()
-                .filter(|r| crate::settings::normalize_dir_path(&r.cwd) == norm)
-                .collect();
-            let pending_hits: Vec<&Reminder> = pending
-                .iter()
-                .filter(|r| crate::settings::normalize_dir_path(&r.cwd) == norm)
-                .collect();
+        .zip(cwd_norms.iter())
+        .map(|(cwd, norm)| {
+            let hit = cwd_hist.get(norm).map(Vec::as_slice).unwrap_or(&[]);
+            let pend = cwd_pend.get(norm).map(Vec::as_slice).unwrap_or(&[]);
+            let muted = muted_cwd_set.contains(norm);
             let last_at = hit
                 .iter()
-                .chain(pending_hits.iter())
+                .chain(pend.iter())
                 .map(|r| r.occurred_at.as_str())
                 .fold(String::new(), |acc, at| newest_occurred(&acc, at));
-            // 项目条目同样带最近若干条历史（与助手条目同形，页面统一渲染）。
-            let recent: Vec<Value> = hit.iter().take(recent_per_agent).map(|r| row(r)).collect();
+            let recent: Vec<Value> = hit
+                .iter()
+                .take(recent_per_agent)
+                .map(|r| row(&crate::win::localized_display(r, lang)))
+                .collect();
             json!({
                 "cwd": cwd,
                 "name": agentbell_core::util::project_name(cwd),
-                "pending": pending_count,
+                "pending": pend.len(),
                 "muted": muted,
                 "last_at": last_at,
                 "recent": recent,
@@ -343,28 +372,52 @@ pub fn summarize_agents_projects(
     json!({ "agents": agents, "projects": projects })
 }
 
+#[cfg(test)]
+pub fn summarize_agents_projects(
+    latest_first: Vec<Reminder>,
+    pending: Vec<Reminder>,
+    muted_agents: &[String],
+    muted_projects: &[String],
+    recent_per_agent: usize,
+) -> Value {
+    summarize_agents_projects_lang(
+        latest_first,
+        pending,
+        muted_agents,
+        muted_projects,
+        recent_per_agent,
+        agentbell_core::i18n::Lang::ZhCn,
+    )
+}
+
 /// main_agents_projects 的实质逻辑：全量留底读出来翻成最新的在前再汇总。
 /// 读盘放后台工作线程；历史路径走 state.history_file（测试可隔离）。
 pub async fn main_agents_projects_inner(state: &AppState) -> Value {
-    let path = state.history_file.lock().unwrap().clone();
+    let path = crate::state::lock_or_recover(&state.history_file).clone();
     let pending = state.pending_items();
-    let (muted_agents, muted_projects) = {
-        let s = state.settings.lock().unwrap();
-        (s.muted_agents.clone(), s.muted_projects.clone())
+    let (muted_agents, muted_projects, lang) = {
+        let s = crate::state::lock_or_recover(&state.settings);
+        (
+            s.muted_agents.clone(),
+            s.muted_projects.clone(),
+            s.ui_language.resolve(crate::lang::system_lang()),
+        )
     };
     let mut latest =
         tauri::async_runtime::spawn_blocking(move || crate::history::all_entries(&path))
             .await
             .unwrap_or_default();
     latest.reverse();
-    summarize_agents_projects(latest, pending, &muted_agents, &muted_projects, 5)
+    summarize_agents_projects_lang(latest, pending, &muted_agents, &muted_projects, 5, lang)
 }
 
 /// 主界面助手与项目汇总（列表 · 按助手与项目页签）。
 #[tauri::command]
 pub async fn main_agents_projects(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
     Ok(main_agents_projects_inner(state.inner().as_ref()).await)
 }
 
@@ -413,6 +466,7 @@ pub fn quota_window_display(
 
 /// 一个额度窗口在概览里的行（纯逻辑，测试覆盖）：已用 / 剩余百分比、重置时刻
 /// （原始秒数与本地时间）与两档告警的已报状态。
+#[allow(clippy::too_many_arguments)]
 pub fn quota_window_row(
     label: &str,
     display: &str,
@@ -435,26 +489,48 @@ pub fn quota_window_row(
     })
 }
 
+type QuotaCacheEntry = (
+    std::time::Instant,
+    bool,
+    Option<agentbell_core::usage::QuotaSnapshot>,
+);
+
 /// main_quota 的实质逻辑：本机 Codex 用量快照（概览）。扫描放后台工作线程；
 /// 没有会话目录或扫不到有效快照时如实返回说明字段，不编数字。
 pub async fn main_quota_inner(state: &AppState) -> Value {
-    let dir = agentbell_core::usage::codex_sessions_dir();
-    let snapshot = match dir {
-        Some(dir) => {
-            tauri::async_runtime::spawn_blocking(move || {
-                agentbell_core::usage::scan_codex_quota(&dir)
-            })
-            .await
-            .unwrap_or(None)
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<QuotaCacheEntry>>> =
+        std::sync::OnceLock::new();
+    const TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let cached = crate::state::lock_or_recover(cache)
+        .as_ref()
+        .filter(|(at, _, _)| at.elapsed() < TTL)
+        .map(|(_, supported, snap)| (*supported, snap.clone()));
+
+    let (supported, snapshot) = match cached {
+        Some(pair) => pair,
+        None => {
+            let dir = agentbell_core::usage::codex_sessions_dir();
+            let supported = dir.is_some();
+            let snap = match dir {
+                Some(dir) => tauri::async_runtime::spawn_blocking(move || {
+                    agentbell_core::usage::scan_codex_quota(&dir)
+                })
+                .await
+                .unwrap_or(None),
+                None => None,
+            };
+            *crate::state::lock_or_recover(cache) =
+                Some((std::time::Instant::now(), supported, snap.clone()));
+            (supported, snap)
         }
-        None => None,
     };
     let Some(snapshot) = snapshot else {
-        let supported = agentbell_core::usage::codex_sessions_dir().is_some();
         return quota_unavailable(supported, state.effective_language());
     };
     let lang = state.effective_language();
-    let states = state.quota_alerts.lock().unwrap().clone();
+    let states = crate::state::lock_or_recover(&state.quota_alerts).clone();
     let now = chrono::Utc::now().timestamp();
     let windows: Vec<Value> = snapshot
         .windows
@@ -504,7 +580,11 @@ pub async fn main_quota_inner(state: &AppState) -> Value {
 
 /// 主界面 Codex 用量快照（概览）。
 #[tauri::command]
-pub async fn main_quota(state: tauri::State<'_, Arc<AppState>>) -> Result<Value, String> {
+pub async fn main_quota(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
     Ok(main_quota_inner(state.inner().as_ref()).await)
 }
 
@@ -519,8 +599,13 @@ pub fn main_ack_inner(state: &AppState, id: &str) -> Value {
 
 /// 主界面「单条确认」。
 #[tauri::command]
-pub fn main_ack(state: tauri::State<'_, Arc<AppState>>, id: String) -> Value {
-    main_ack_inner(state.inner().as_ref(), &id)
+pub fn main_ack(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_ack_inner(state.inner().as_ref(), &id))
 }
 
 /// main_ack_all 的实质逻辑：清单一次清空，遮罩照常收起，托盘角标与常驻指示
@@ -532,8 +617,12 @@ pub fn main_ack_all_inner(state: &AppState) -> Value {
 
 /// 主界面「全部确认」。
 #[tauri::command]
-pub fn main_ack_all(state: tauri::State<'_, Arc<AppState>>) -> Value {
-    main_ack_all_inner(state.inner().as_ref())
+pub fn main_ack_all(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_ack_all_inner(state.inner().as_ref()))
 }
 
 /// main_open_session 的实质逻辑：按 id 找到这条提醒（正在展示的或待处理清单
@@ -558,8 +647,13 @@ pub fn main_open_session_inner(state: &AppState, id: &str) -> Value {
 
 /// 主界面「跳回对话」。
 #[tauri::command]
-pub fn main_open_session(state: tauri::State<'_, Arc<AppState>>, id: String) -> Value {
-    main_open_session_inner(state.inner().as_ref(), &id)
+pub fn main_open_session(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_open_session_inner(state.inner().as_ref(), &id))
 }
 
 /// main_open_history_entry 的实质逻辑：按 id 从历史留底里找回那条记录走既有
@@ -577,23 +671,32 @@ pub fn main_open_history_entry_inner(state: &AppState, id: &str) -> Value {
 
 /// 主界面「从历史跳回」。
 #[tauri::command]
-pub fn main_open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) -> Value {
-    main_open_history_entry_inner(state.inner().as_ref(), &id)
+pub fn main_open_history_entry(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_open_history_entry_inner(state.inner().as_ref(), &id))
 }
 
 /// main_show_last 的实质逻辑：保留角落行为——与托盘「显示最后一条」完全
 /// 一致，在右下角弹完整卡片（产品决定 3：这条不收进主界面）。额外返回
 /// `shown` 表示当前是否确实有最后一条提醒可展示，便于主界面给出诚实回执。
 pub fn main_show_last_inner(state: &AppState) -> Value {
-    let shown = state.last.lock().unwrap().is_some();
+    let shown = crate::state::lock_or_recover(&state.last).is_some();
     state.show_last();
     json!({ "ok": true, "shown": shown })
 }
 
 /// 主界面「看最后一条」。
 #[tauri::command]
-pub fn main_show_last(state: tauri::State<'_, Arc<AppState>>) -> Value {
-    main_show_last_inner(state.inner().as_ref())
+pub fn main_show_last(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_show_last_inner(state.inner().as_ref()))
 }
 
 /// main_mute 的实质逻辑：分钟数，0 为取消静音（含一键暂停）。返回静音状态
@@ -609,8 +712,13 @@ pub fn main_mute_inner(state: &AppState, minutes: u64) -> Value {
 
 /// 主界面「静音」。
 #[tauri::command]
-pub fn main_mute(state: tauri::State<'_, Arc<AppState>>, minutes: u64) -> Value {
-    main_mute_inner(state.inner().as_ref(), minutes)
+pub fn main_mute(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    minutes: u64,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_mute_inner(state.inner().as_ref(), minutes))
 }
 
 /// main_set_meeting 的实质逻辑：分钟数 30/60/120 三档（界外值回落 1 小时，
@@ -630,8 +738,13 @@ pub fn main_set_meeting_inner(state: &AppState, minutes: u64) -> Value {
 
 /// 主界面「会议模式」。
 #[tauri::command]
-pub fn main_set_meeting(state: tauri::State<'_, Arc<AppState>>, minutes: u64) -> Value {
-    main_set_meeting_inner(state.inner().as_ref(), minutes)
+pub fn main_set_meeting(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    minutes: u64,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_set_meeting_inner(state.inner().as_ref(), minutes))
 }
 
 #[cfg(test)]
@@ -762,7 +875,13 @@ mod tests {
                 "Error",
                 "Unnamed project",
             ),
-            (UiLanguage::Ja, "汎用", "確認待ち", "エラー", "無題プロジェクト"),
+            (
+                UiLanguage::Ja,
+                "汎用",
+                "確認待ち",
+                "エラー",
+                "無題プロジェクト",
+            ),
             (
                 UiLanguage::Es,
                 "General",
@@ -779,7 +898,10 @@ mod tests {
             assert_eq!(items[0]["agent_name"], agent_word, "{lang:?}");
             assert_eq!(items[0]["event_label"], needs_input_label, "{lang:?}");
             assert_eq!(items[0]["project"], project_word, "{lang:?}");
-            assert_eq!(items[0]["message"], "外部原文说明", "{lang:?} 外部原文不翻译");
+            assert_eq!(
+                items[0]["message"], "外部原文说明",
+                "{lang:?} 外部原文不翻译"
+            );
             assert_eq!(items[1]["event_label"], error_label, "{lang:?}");
             // 历史页签：同一套出口翻译，最新的在前（error 条最新）。
             let history = main_history_inner(&st, None, None, None, None, Some(0), Some(50)).await;
@@ -790,7 +912,10 @@ mod tests {
             assert_eq!(rows[1]["agent_name"], agent_word, "{lang:?} 历史页签");
             assert_eq!(rows[1]["project"], project_word, "{lang:?} 历史页签");
             // 跳转定位字段不受翻译影响（编号与会话标识原样）。
-            assert_eq!(rows[0]["session_id"], "s-i18n-err", "{lang:?} 历史页签会话标识原样");
+            assert_eq!(
+                rows[0]["session_id"], "s-i18n-err",
+                "{lang:?} 历史页签会话标识原样"
+            );
         }
     }
 
@@ -825,16 +950,22 @@ mod tests {
             filter_history_page(entries.clone(), None, None, None, Some("登录页"), 0, 50);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "h1");
-        let (items, _) = filter_history_page(entries.clone(), None, None, None, Some("失败"), 0, 50);
+        let (items, _) =
+            filter_history_page(entries.clone(), None, None, None, Some("失败"), 0, 50);
         assert_eq!(items[0].id, "h2", "说明里的词也算命中");
         // 项目按归一化目录比对：同一目录的不同写法算同一个。
-        let (items, total) =
-            filter_history_page(entries.clone(), None, Some(r"E:/PROJA\\"), None, None, 0, 50);
+        let (items, total) = filter_history_page(
+            entries.clone(),
+            None,
+            Some(r"E:/PROJA\\"),
+            None,
+            None,
+            0,
+            50,
+        );
         assert_eq!(total, 2);
         assert!(
-            items
-                .iter()
-                .all(|r| r.cwd.to_lowercase().contains("proja")),
+            items.iter().all(|r| r.cwd.to_lowercase().contains("proja")),
             "两条都应来自同一个项目目录，实际 {:?}",
             items.iter().map(|r| r.cwd.as_str()).collect::<Vec<_>>()
         );
@@ -872,10 +1003,18 @@ mod tests {
     /// 还小于总数也不许按原偏移原地反复空取。
     #[test]
     fn history_more_offset_advances_and_stops() {
-        assert_eq!(history_more_offset(0, 2, 5), Some(2), "还有剩余给下一次偏移");
+        assert_eq!(
+            history_more_offset(0, 2, 5),
+            Some(2),
+            "还有剩余给下一次偏移"
+        );
         assert_eq!(history_more_offset(2, 2, 5), Some(4));
         assert_eq!(history_more_offset(4, 2, 5), None, "已取到总数：到底");
-        assert_eq!(history_more_offset(5, 0, 5), None, "空页偏移越界：按到底处理");
+        assert_eq!(
+            history_more_offset(5, 0, 5),
+            None,
+            "空页偏移越界：按到底处理"
+        );
         assert_eq!(
             history_more_offset(0, 0, 5),
             None,
@@ -884,7 +1023,11 @@ mod tests {
         assert_eq!(history_more_offset(2, 0, 5), None, "空页一律按到底处理");
         assert_eq!(history_more_offset(0, 0, 0), None, "空历史：无更多");
         assert_eq!(history_more_offset(3, 1, 3), None);
-        assert_eq!(history_more_offset(0, 10, 5), None, "已取条数超过总数：不再推进");
+        assert_eq!(
+            history_more_offset(0, 10, 5),
+            None,
+            "已取条数超过总数：不再推进"
+        );
     }
 
     // ---------------- 助手与项目汇总 ----------------
@@ -921,7 +1064,10 @@ mod tests {
         let zcode = agents.iter().find(|a| a["id"] == "zcode").unwrap();
         assert_eq!(zcode["pending"], 2, "该助手的待处理条数");
         assert_eq!(zcode["muted"], false);
-        assert_eq!(zcode["last_at"], "2026-11-28T13:00:00+08:00", "最近提醒时间");
+        assert_eq!(
+            zcode["last_at"], "2026-11-28T13:00:00+08:00",
+            "最近提醒时间"
+        );
         let recent = zcode["recent"].as_array().unwrap();
         assert_eq!(recent.len(), 2, "每个助手最多带最近若干条历史");
         assert_eq!(recent[0]["id"], "h2", "最近的在前");
@@ -986,7 +1132,10 @@ mod tests {
         );
         let zcode = agents.iter().find(|a| a["id"] == "zcode").unwrap();
         assert_eq!(zcode["pending"], 1);
-        assert_eq!(zcode["last_at"], "2026-11-28T16:00:00+08:00", "最近时间从待处理补齐");
+        assert_eq!(
+            zcode["last_at"], "2026-11-28T16:00:00+08:00",
+            "最近时间从待处理补齐"
+        );
         assert_eq!(
             zcode["recent"].as_array().unwrap().len(),
             0,
@@ -1041,7 +1190,10 @@ mod tests {
             "2026-11-28T10:00:00+08:00"
         );
         assert_eq!(newest_occurred("甲", "乙"), "乙", "都解析不了返回后者");
-        assert_eq!(newest_occurred("", "2026-11-28T10:00:00+08:00"), "2026-11-28T10:00:00+08:00");
+        assert_eq!(
+            newest_occurred("", "2026-11-28T10:00:00+08:00"),
+            "2026-11-28T10:00:00+08:00"
+        );
     }
 
     // ---------------- 主界面操作（按来源区分，纯内存状态） ----------------
@@ -1213,10 +1365,7 @@ mod tests {
         }
         // 角落卡片原样留着：清单不少一条、current 不被撤。
         assert_eq!(st.pending(), 1, "空编号不得误撤待处理");
-        assert!(
-            !st.current_summary().is_null(),
-            "空编号不得误碰角落卡片"
-        );
+        assert!(!st.current_summary().is_null(), "空编号不得误碰角落卡片");
     }
 
     /// 主界面「从历史跳回」失败时如实返回原因：找不到的编号与空编号都不报
@@ -1318,7 +1467,16 @@ mod tests {
     /// 时间）与两档告警状态逐字段对上。
     #[test]
     fn quota_window_row_carries_all_fields() {
-        let v = quota_window_row("7d", "每周窗", 93.4, 7, 1_800_000_000, "本地时间", true, false);
+        let v = quota_window_row(
+            "7d",
+            "每周窗",
+            93.4,
+            7,
+            1_800_000_000,
+            "本地时间",
+            true,
+            false,
+        );
         assert_eq!(v["label"], "7d");
         assert_eq!(v["display"], "每周窗");
         assert_eq!(v["used_percent"], 93.4);

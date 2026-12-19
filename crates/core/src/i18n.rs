@@ -88,14 +88,15 @@ pub fn lang_from_langid(raw: u16) -> Lang {
 /// es → 西班牙语，其余（含 "C" 与 "POSIX"）→ 英文。
 pub fn lang_from_env_value(value: &str) -> Lang {
     let base = value
-        .split('.')
+        .split(['.', '@'])
         .next()
         .unwrap_or("")
         .trim()
         .to_lowercase()
         .replace('-', "_");
     match base.as_str() {
-        "zh_tw" | "zh_hant" | "zh_hk" | "zh_mo" | "zh_hant_tw" | "zh_hant_hk" => Lang::ZhTw,
+        "zh_tw" | "zh_hant" | "zh_hk" | "zh_mo" => Lang::ZhTw,
+        _ if base.starts_with("zh_hant") => Lang::ZhTw,
         _ if base.starts_with("zh") => Lang::ZhCn,
         "ja" => Lang::Ja,
         _ if base.starts_with("ja_") => Lang::Ja,
@@ -261,6 +262,19 @@ pub enum Key {
     McpErrUnknownTool,
     McpErrUnsupportedEvent,
     McpErrBackendUnreachable,
+    McpErrInvalidParams,
+    McpErrInvalidRequest,
+    McpErrParseError,
+    // ---- 后台管道与托盘状态 ----
+    PipeUiNotReady,
+    PipeBadOpenView,
+    PipeBadOpenTab,
+    TrayTipIdle,
+    TrayTipPending,
+    TrayTipMuted,
+    TrayTipPaused,
+    TrayTipMeeting,
+    TrayTipSep,
 }
 
 /// 取一条词条的五个语言版本：(简中, 繁中, 英文, 日语, 西班牙语)。
@@ -456,7 +470,7 @@ const fn entry(
         ),
         Key::QuotaWindowResetNoData => (
             "（窗口已重置，等待新数据）",
-            "（視窗已重置，等待新資料）",
+            "（額度週期已重設，等待新資料）",
             " (window has reset, waiting for fresh data)",
             "（期間リセット済み、新しいデータを待機中）",
             " (ventana reiniciada, esperando datos nuevos)",
@@ -478,7 +492,7 @@ const fn entry(
         Key::QuotaResetDoneMsg => (
             "{0}已重置回满，可以继续使用了。数据取自 {1} 写在本机的会话记录，仅供参考。",
             "{0}已重置回滿，可以繼續使用了。資料取自 {1} 寫在本機的對話紀錄，僅供參考。",
-            "{0} has been refilled and ready to use. Figures come from {1} session logs on this machine, for reference only.",
+            "{0} has been refilled and is ready to use. Figures come from {1} session logs on this machine, for reference only.",
             "{0}が回復し、再び利用できます。この PC 上の {1} セッションログから取得した参考値です。",
             "{0} se ha restablecido y ya está disponible. Datos de los registros locales de {1}, solo como referencia.",
         ),
@@ -881,7 +895,7 @@ const fn entry(
             "No se encontró el ejecutable en segundo plano",
         ),
         Key::AutostartUnsupported => (
-            "当前平台暂不支持在设置页开关机自启，见 docs/zh-CN/cross-platform.md",
+            "当前平台暂不支持在设置页开关开机自启，见 docs/zh-CN/cross-platform.md",
             "目前平台暫不支援在設定頁開關開機啟動，見 docs/zh-CN/cross-platform.md",
             "Toggling launch at startup is not supported on this platform, see docs/cross-platform.md",
             "このプラットフォームでは設定画面からの自動起動切替に未対応です（docs/cross-platform.md を参照）",
@@ -1049,7 +1063,7 @@ const fn entry(
         ),
         Key::McpToolNotifyAgent => (
             "智能体标识，如 codex、zcode、qoder、workbuddy、dsh",
-            "智能體識別碼，如 codex、zcode、qoder、workbuddy、dsh",
+            "智慧助理識別碼，如 codex、zcode、qoder、workbuddy、dsh",
             "Agent identifier, e.g. codex, zcode, qoder, workbuddy, dsh",
             "エージェント識別子（例：codex、zcode、qoder、workbuddy、dsh）",
             "Identificador del agente, p. ej. codex, zcode, qoder, workbuddy, dsh",
@@ -1115,7 +1129,7 @@ const fn entry(
             "靜音提示音與語音指定分鐘數（預設 30 分鐘）；minutes 傳 0 表示取消靜音。卡片仍會顯示。",
             "Mute the alert sound and voice for a number of minutes (default 30); pass 0 to unmute. The card still shows.",
             "通知音と音声を指定した分数だけミュートします（既定 30 分）。minutes に 0 を渡すとミュート解除。カード自体は表示されます。",
-            "Silencia el sonido de alerta y la voz durante los minutos indicados (30 por defecto); pase 0 para reactivar el sonido. La tarjeta sigue apareciendo.",
+            "Silencia el sonido de alerta y la voz durante los minutos indicados (30 por defecto); pasa 0 para reactivar el sonido. La tarjeta sigue apareciendo.",
         ),
         Key::McpToolMuteMinutes => (
             "静音时长（分钟），0 取消静音",
@@ -1159,6 +1173,85 @@ const fn entry(
             "バックグラウンドが起動していないか到達できません：{}",
             "La aplicación en segundo plano no está en ejecución o no responde: {}",
         ),
+        Key::McpErrInvalidParams => (
+            "参数无效：{}",
+            "參數無效：{}",
+            "Invalid parameters: {}",
+            "無効なパラメータ：{}",
+            "Parámetros no válidos: {}",
+        ),
+        Key::McpErrInvalidRequest => (
+            "请求格式无效：{}",
+            "請求格式無效：{}",
+            "Invalid request: {}",
+            "無効なリクエスト：{}",
+            "Solicitud no válida: {}",
+        ),
+        Key::McpErrParseError => (
+            "JSON 解析失败：{}",
+            "JSON 解析失敗：{}",
+            "Parse error: {}",
+            "JSON 解析エラー：{}",
+            "Error de análisis JSON: {}",
+        ),
+        // ---- 后台管道与托盘状态 ----
+        Key::PipeUiNotReady => (
+            "后台界面还没就绪，稍后再试",
+            "背景介面尚未就緒，請稍後再試",
+            "The background UI is not ready yet; please try again shortly",
+            "バックグラウンド UI の準備がまだできていません。少し待ってから再試行してください",
+            "La interfaz en segundo plano aún no está lista; inténtalo de nuevo en un momento",
+        ),
+        Key::PipeBadOpenView => (
+            "视图只认 overview / list / settings，收到「{}」",
+            "檢視僅支援 overview / list / settings，收到「{}」",
+            "View must be overview / list / settings, got \"{}\"",
+            "ビューは overview / list / settings のみ指定できます（受信：\"{}\"）",
+            "La vista debe ser overview / list / settings, se recibió \"{}\"",
+        ),
+        Key::PipeBadOpenTab => (
+            "页签只认 pending / history / agents，收到「{}」",
+            "分頁僅支援 pending / history / agents，收到「{}」",
+            "Tab must be pending / history / agents, got \"{}\"",
+            "タブは pending / history / agents のみ指定できます（受信：\"{}\"）",
+            "La pestaña debe ser pending / history / agents, se recibió \"{}\"",
+        ),
+        Key::TrayTipIdle => (
+            "AgentBell（空闲）",
+            "AgentBell（閒置）",
+            "AgentBell (idle)",
+            "AgentBell（待機中）",
+            "AgentBell (inactivo)",
+        ),
+        Key::TrayTipPending => (
+            "{} 条待处理",
+            "{} 則待處理",
+            "{} pending",
+            "未対応 {} 件",
+            "{} pendientes",
+        ),
+        Key::TrayTipMuted => (
+            "静音剩 {} 分钟",
+            "靜音剩 {} 分鐘",
+            "muted {} min left",
+            "ミュート残り {} 分",
+            "silencio ({} min restantes)",
+        ),
+        Key::TrayTipPaused => (
+            "已暂停提醒",
+            "已暫停提醒",
+            "alerts paused",
+            "通知を一時停止中",
+            "alertas en pausa",
+        ),
+        Key::TrayTipMeeting => (
+            "会议模式剩 {} 分钟",
+            "會議模式剩 {} 分鐘",
+            "meeting mode {} min left",
+            "会議モード残り {} 分",
+            "modo reunión ({} min restantes)",
+        ),
+        Key::TrayTipSep => ("，", "，", ", ", "、", ", "),
     }
 }
 
@@ -1179,11 +1272,27 @@ pub fn t1(key: Key, lang: Lang, value: &str) -> String {
     t(key, lang).replace("{}", value)
 }
 
-/// 带两个占位值的词条组装（词内 "{0}" 换第一个值、"{1}" 换第二个值）。
+/// 带两个占位值的词条组装（单遍扫描替换 "{0}" 与 "{1}"，避免 first 内含 "{1}" 被二次替换）。
 pub fn t2(key: Key, lang: Lang, first: &str, second: &str) -> String {
-    t(key, lang)
-        .replace("{0}", first)
-        .replace("{1}", second)
+    let template = t(key, lang);
+    let mut out = String::with_capacity(template.len() + first.len() + second.len());
+    let mut rest = template;
+    while let Some(pos) = rest.find('{') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(tail) = after.strip_prefix("{0}") {
+            out.push_str(first);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("{1}") {
+            out.push_str(second);
+            rest = tail;
+        } else {
+            out.push('{');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 // ---------------- 显示名与占位词的现场翻译 ----------------
@@ -1247,12 +1356,18 @@ pub fn translate_project(lang: Lang, zh_project: &str) -> Option<&'static str> {
     }
 }
 
-/// 按留底里的简中占位标题现场翻译：「未命名对话 · 短号」整串按语言重拼；
-/// 其余标题（真实对话标题、项目名、外部原文）原样返回。
+/// 按留底里的简中占位标题现场翻译：仅当标题正好是「未命名对话」或以「未命名对话 · 」
+/// 开头时按语言重拼前缀；其余标题（真实对话标题、项目名、外部原文）原样返回。
 pub fn translate_title(lang: Lang, title: &str) -> String {
-    if let Some(rest) = title.strip_prefix("未命名对话") {
-        // 后缀形如「 · a1b2c3d4」：保留短号原样，只换前缀。
-        return format!("{}{}", t(Key::PlaceholderUnnamedConversation, lang), rest);
+    if title == "未命名对话" {
+        return t(Key::PlaceholderUnnamedConversation, lang).to_string();
+    }
+    if let Some(rest) = title.strip_prefix("未命名对话 · ") {
+        return format!(
+            "{} · {}",
+            t(Key::PlaceholderUnnamedConversation, lang),
+            rest
+        );
     }
     title.to_string()
 }
@@ -1291,15 +1406,22 @@ pub fn tool_confirm_sentence(confirm: &ToolConfirm, lang: Lang) -> Option<String
     let mut message = match &confirm.tool {
         Some(tool) => t1(Key::ToolConfirmHead, lang, tool),
         None => match lang {
-            Lang::En => "A tool".to_string(),
-            Lang::ZhTw => "某個工具".to_string(),
-            Lang::ZhCn => "某个工具".to_string(),
-            Lang::Ja => "ツール".to_string(),
-            Lang::Es => "Una herramienta".to_string(),
+            Lang::En => "A tool needs your confirmation".to_string(),
+            Lang::ZhTw => "某個工具請求確認".to_string(),
+            Lang::ZhCn => "某个工具请求确认".to_string(),
+            Lang::Ja => "ツールの確認が必要です".to_string(),
+            Lang::Es => "Una herramienta necesita tu confirmación".to_string(),
         },
     };
-    if !confirm.params.is_empty() {
-        let joined = confirm.params.join(match lang {
+    let mut normalized_params: Vec<String> = Vec::new();
+    for p in confirm.params.iter().take(3) {
+        let p = crate::util::truncate(&crate::util::clean_text(p), 80);
+        if !p.is_empty() && !normalized_params.contains(&p) {
+            normalized_params.push(p);
+        }
+    }
+    if !normalized_params.is_empty() {
+        let joined = normalized_params.join(match lang {
             Lang::En | Lang::Es => ", ",
             Lang::Ja => "、",
             Lang::ZhCn | Lang::ZhTw => "，",
@@ -1313,11 +1435,11 @@ pub fn tool_confirm_sentence(confirm: &ToolConfirm, lang: Lang) -> Option<String
     if let Some(reason) = confirm
         .reason
         .as_deref()
-        .map(str::trim)
+        .map(crate::util::clean_text)
         .filter(|s| !s.is_empty())
     {
-        if !confirm.params.iter().any(|p| p == reason) {
-            let reason = crate::util::truncate(reason, 60);
+        let reason = crate::util::truncate(&reason, 60);
+        if !normalized_params.iter().any(|p| p == &reason) {
             message.push_str(&format!(
                 "{}{}{}",
                 match lang {
@@ -1332,7 +1454,7 @@ pub fn tool_confirm_sentence(confirm: &ToolConfirm, lang: Lang) -> Option<String
             ));
         }
     }
-    Some(message)
+    Some(crate::util::truncate(&message, 200))
 }
 
 /// 展示用的说明文案（纯逻辑）：带工具确认结构且结构非空时按当前语言现场
@@ -1375,9 +1497,21 @@ mod tests {
         assert_eq!(lang_from_langid(0x0C0A), Lang::Es, "es-ES");
         assert_eq!(lang_from_langid(0x080A), Lang::Es, "es-MX");
         assert_eq!(lang_from_langid(0x040C), Lang::En, "fr-FR 未支持语言回英文");
-        assert_eq!(lang_from_langid(0x1804), Lang::ZhCn, "未知中文子语言 0x06 → 简中");
-        assert_eq!(lang_from_langid(0xA004), Lang::ZhCn, "未知中文子语言 0x28 → 简中");
-        assert_eq!(lang_from_langid(0x4804), Lang::ZhCn, "子语言 0x12 不在繁中白名单");
+        assert_eq!(
+            lang_from_langid(0x1804),
+            Lang::ZhCn,
+            "未知中文子语言 0x06 → 简中"
+        );
+        assert_eq!(
+            lang_from_langid(0xA004),
+            Lang::ZhCn,
+            "未知中文子语言 0x28 → 简中"
+        );
+        assert_eq!(
+            lang_from_langid(0x4804),
+            Lang::ZhCn,
+            "子语言 0x12 不在繁中白名单"
+        );
     }
 
     /// 类 Unix 环境变量值映射：编码后缀剥掉再比，五语各归各位。
@@ -1405,46 +1539,152 @@ mod tests {
     #[test]
     fn every_entry_has_all_five_languages() {
         let keys = [
-            Key::TrayTest, Key::TrayShowLast, Key::TrayPendingList, Key::TrayHistory,
-            Key::TrayMute, Key::TrayMute30, Key::TrayMute60, Key::TrayMute180,
-            Key::TrayPauseResume, Key::TrayUnmute, Key::TrayMeeting, Key::TrayMeeting30,
-            Key::TrayMeeting60, Key::TrayMeeting120, Key::TrayMeetingOff, Key::TrayMainUi,
-            Key::TrayQuit, Key::MaskWindowTitle, Key::CapsuleWindowTitle, Key::GlowWindowTitle,
-            Key::QuotaWindowWeekly, Key::QuotaWindowDaily,
+            Key::TrayTest,
+            Key::TrayShowLast,
+            Key::TrayPendingList,
+            Key::TrayHistory,
+            Key::TrayMute,
+            Key::TrayMute30,
+            Key::TrayMute60,
+            Key::TrayMute180,
+            Key::TrayPauseResume,
+            Key::TrayUnmute,
+            Key::TrayMeeting,
+            Key::TrayMeeting30,
+            Key::TrayMeeting60,
+            Key::TrayMeeting120,
+            Key::TrayMeetingOff,
+            Key::TrayMainUi,
+            Key::TrayQuit,
+            Key::MaskWindowTitle,
+            Key::CapsuleWindowTitle,
+            Key::GlowWindowTitle,
+            Key::QuotaWindowWeekly,
+            Key::QuotaWindowDaily,
             Key::QuotaWindowHours,
-            Key::QuotaTierBelow, Key::QuotaRemaining, Key::QuotaResetSuffix,
-            Key::QuotaWindowResetNoData, Key::QuotaDataSource, Key::QuotaResetDoneTitle,
-            Key::QuotaResetDoneMsg, Key::CountdownPastReset, Key::CountdownUnder30Min,
-            Key::CountdownAbout30Min, Key::CountdownAboutHours, Key::TestTitle, Key::TestMessage,
-            Key::TestSpeech, Key::QuotaNoSnapshot, Key::QuotaNoCodex, Key::JumpNoId,
-            Key::JumpNotFound, Key::JumpHistoryNotFound, Key::SndOnlyWavMp3, Key::SndCannotRead,
-            Key::SndNotFile, Key::SndEmptyFile, Key::SndTooLarge, Key::SndWavBroken,
-            Key::SndMkdirFailed, Key::SndBadName, Key::SndCopyFailed, Key::SndPickUnsupported,
-            Key::FilterJson, Key::FilterCsv, Key::FilterAudio, Key::DlgOpenGenericFailed,
-            Key::DlgSaveFailed, Key::DlgPickFailed, Key::DlgSaveShowError, Key::DlgPickShowError,
-            Key::DlgCrashed, Key::DlgPickCrashed, Key::DlgSaveGetResultFailed,
-            Key::DlgGetFileFailed, Key::DlgGetPathFailed, Key::DlgPathNotUnicode,
-            Key::DlgUnsupportedPlatform, Key::DlgTitleExportSettings, Key::DlgTitleImportSettings,
-            Key::DlgTitleExportHistoryCsv, Key::DlgTitleExportHistoryJson, Key::DlgTitlePickSound,
-            Key::DlgOkUseSound, Key::ImportNotJson, Key::ImportNotSettings, Key::ImportNoKnownKeys,
-            Key::ImportInvalidValue, Key::ImportReadFailed, Key::ExportTidyFailed,
-            Key::ExportBoxError, Key::ExportRunError, Key::PickBoxError, Key::WriteFailed,
-            Key::CsvNoHistory, Key::AutostartFailed, Key::AutostartBackendMissing,
-            Key::AutostartUnsupported, Key::CsvTime, Key::CsvAgent, Key::CsvType, Key::CsvTitle,
-            Key::CsvProject, Key::CsvMessage, Key::CsvDuplicates, Key::CsvWorkingDir,
-            Key::PlaceholderLocal, Key::PlaceholderUnnamedProject, Key::PlaceholderHidden,
-            Key::PlaceholderUnnamedConversation, Key::AgentGeneric, Key::AgentFallback,
-            Key::EventCompleted, Key::EventNeedsInput, Key::EventError, Key::EventUsage,
-            Key::EventNotify, Key::SpeechCompleted, Key::SpeechNeedsInput, Key::SpeechError,
-            Key::SpeechUsage, Key::SpeechGeneric, Key::SpeechFmtStandard,
-            Key::SpeechFmtWithProject, Key::SpeechDetailsConfirm, Key::SpeechDetailsReason,
-            Key::ToolConfirmHead, Key::VoicePreview, Key::McpToolNotifyDesc,
-            Key::McpToolNotifyAgent, Key::McpToolNotifyEvent, Key::McpToolNotifyTitle,
-            Key::McpToolNotifyMessage, Key::McpToolNotifySessionId, Key::McpToolNotifyCwd,
-            Key::McpToolStatusDesc, Key::McpToolAckDesc, Key::McpToolListPendingDesc,
-            Key::McpToolMuteDesc, Key::McpToolMuteMinutes, Key::McpErrMissingCallName,
-            Key::McpErrUnknownMethod, Key::McpErrUnknownTool, Key::McpErrUnsupportedEvent,
+            Key::QuotaTierBelow,
+            Key::QuotaRemaining,
+            Key::QuotaResetSuffix,
+            Key::QuotaWindowResetNoData,
+            Key::QuotaDataSource,
+            Key::QuotaResetDoneTitle,
+            Key::QuotaResetDoneMsg,
+            Key::CountdownPastReset,
+            Key::CountdownUnder30Min,
+            Key::CountdownAbout30Min,
+            Key::CountdownAboutHours,
+            Key::TestTitle,
+            Key::TestMessage,
+            Key::TestSpeech,
+            Key::QuotaNoSnapshot,
+            Key::QuotaNoCodex,
+            Key::JumpNoId,
+            Key::JumpNotFound,
+            Key::JumpHistoryNotFound,
+            Key::SndOnlyWavMp3,
+            Key::SndCannotRead,
+            Key::SndNotFile,
+            Key::SndEmptyFile,
+            Key::SndTooLarge,
+            Key::SndWavBroken,
+            Key::SndMkdirFailed,
+            Key::SndBadName,
+            Key::SndCopyFailed,
+            Key::SndPickUnsupported,
+            Key::FilterJson,
+            Key::FilterCsv,
+            Key::FilterAudio,
+            Key::DlgOpenGenericFailed,
+            Key::DlgSaveFailed,
+            Key::DlgPickFailed,
+            Key::DlgSaveShowError,
+            Key::DlgPickShowError,
+            Key::DlgCrashed,
+            Key::DlgPickCrashed,
+            Key::DlgSaveGetResultFailed,
+            Key::DlgGetFileFailed,
+            Key::DlgGetPathFailed,
+            Key::DlgPathNotUnicode,
+            Key::DlgUnsupportedPlatform,
+            Key::DlgTitleExportSettings,
+            Key::DlgTitleImportSettings,
+            Key::DlgTitleExportHistoryCsv,
+            Key::DlgTitleExportHistoryJson,
+            Key::DlgTitlePickSound,
+            Key::DlgOkUseSound,
+            Key::ImportNotJson,
+            Key::ImportNotSettings,
+            Key::ImportNoKnownKeys,
+            Key::ImportInvalidValue,
+            Key::ImportReadFailed,
+            Key::ExportTidyFailed,
+            Key::ExportBoxError,
+            Key::ExportRunError,
+            Key::PickBoxError,
+            Key::WriteFailed,
+            Key::CsvNoHistory,
+            Key::AutostartFailed,
+            Key::AutostartBackendMissing,
+            Key::AutostartUnsupported,
+            Key::CsvTime,
+            Key::CsvAgent,
+            Key::CsvType,
+            Key::CsvTitle,
+            Key::CsvProject,
+            Key::CsvMessage,
+            Key::CsvDuplicates,
+            Key::CsvWorkingDir,
+            Key::PlaceholderLocal,
+            Key::PlaceholderUnnamedProject,
+            Key::PlaceholderHidden,
+            Key::PlaceholderUnnamedConversation,
+            Key::AgentGeneric,
+            Key::AgentFallback,
+            Key::EventCompleted,
+            Key::EventNeedsInput,
+            Key::EventError,
+            Key::EventUsage,
+            Key::EventNotify,
+            Key::SpeechCompleted,
+            Key::SpeechNeedsInput,
+            Key::SpeechError,
+            Key::SpeechUsage,
+            Key::SpeechGeneric,
+            Key::SpeechFmtStandard,
+            Key::SpeechFmtWithProject,
+            Key::SpeechDetailsConfirm,
+            Key::SpeechDetailsReason,
+            Key::ToolConfirmHead,
+            Key::VoicePreview,
+            Key::McpToolNotifyDesc,
+            Key::McpToolNotifyAgent,
+            Key::McpToolNotifyEvent,
+            Key::McpToolNotifyTitle,
+            Key::McpToolNotifyMessage,
+            Key::McpToolNotifySessionId,
+            Key::McpToolNotifyCwd,
+            Key::McpToolStatusDesc,
+            Key::McpToolAckDesc,
+            Key::McpToolListPendingDesc,
+            Key::McpToolMuteDesc,
+            Key::McpToolMuteMinutes,
+            Key::McpErrMissingCallName,
+            Key::McpErrUnknownMethod,
+            Key::McpErrUnknownTool,
+            Key::McpErrUnsupportedEvent,
             Key::McpErrBackendUnreachable,
+            Key::McpErrInvalidParams,
+            Key::McpErrInvalidRequest,
+            Key::McpErrParseError,
+            Key::PipeUiNotReady,
+            Key::PipeBadOpenView,
+            Key::PipeBadOpenTab,
+            Key::TrayTipIdle,
+            Key::TrayTipPending,
+            Key::TrayTipMuted,
+            Key::TrayTipPaused,
+            Key::TrayTipMeeting,
+            Key::TrayTipSep,
         ];
         for key in keys {
             let (zh_cn, zh_tw, en, ja, es) = entry(key);
@@ -1502,8 +1742,14 @@ mod tests {
     fn error_entries_have_all_five_languages() {
         assert_eq!(t(Key::SndOnlyWavMp3, Lang::ZhCn), "只支持 WAV 或 MP3 音频");
         assert_eq!(t(Key::CsvNoHistory, Lang::ZhCn), "还没有可导出的历史记录");
-        assert_eq!(t(Key::AutostartBackendMissing, Lang::ZhCn), "找不到后台程序文件");
-        assert_eq!(t(Key::JumpNotFound, Lang::ZhTw), "找不到這筆提醒，或它的落點打不開");
+        assert_eq!(
+            t(Key::AutostartBackendMissing, Lang::ZhCn),
+            "找不到后台程序文件"
+        );
+        assert_eq!(
+            t(Key::JumpNotFound, Lang::ZhTw),
+            "找不到這筆提醒，或它的落點打不開"
+        );
         assert!(t(Key::ImportNotSettings, Lang::En).contains("AgentBell"));
         assert!(t(Key::ImportNotSettings, Lang::Ja).contains("AgentBell"));
         assert!(t(Key::ImportNotSettings, Lang::Es).contains("AgentBell"));
@@ -1518,13 +1764,34 @@ mod tests {
     #[test]
     fn display_names_translate_placeholders_only() {
         for lang in Lang::all() {
-            assert_eq!(translate_event_label(lang, "已完成"), t(Key::EventCompleted, lang));
-            assert_eq!(translate_event_label(lang, "待处理"), t(Key::EventNeedsInput, lang));
-            assert_eq!(translate_event_label(lang, "异常"), t(Key::EventError, lang));
-            assert_eq!(translate_event_label(lang, "用量告警"), t(Key::EventUsage, lang));
-            assert_eq!(translate_event_label(lang, "提醒"), t(Key::EventNotify, lang));
-            assert_eq!(translate_agent_name(lang, "通用"), t(Key::AgentGeneric, lang));
-            assert_eq!(translate_agent_name(lang, "智能体"), t(Key::AgentFallback, lang));
+            assert_eq!(
+                translate_event_label(lang, "已完成"),
+                t(Key::EventCompleted, lang)
+            );
+            assert_eq!(
+                translate_event_label(lang, "待处理"),
+                t(Key::EventNeedsInput, lang)
+            );
+            assert_eq!(
+                translate_event_label(lang, "异常"),
+                t(Key::EventError, lang)
+            );
+            assert_eq!(
+                translate_event_label(lang, "用量告警"),
+                t(Key::EventUsage, lang)
+            );
+            assert_eq!(
+                translate_event_label(lang, "提醒"),
+                t(Key::EventNotify, lang)
+            );
+            assert_eq!(
+                translate_agent_name(lang, "通用"),
+                t(Key::AgentGeneric, lang)
+            );
+            assert_eq!(
+                translate_agent_name(lang, "智能体"),
+                t(Key::AgentFallback, lang)
+            );
             assert_eq!(
                 translate_project(lang, "本机"),
                 Some(t(Key::PlaceholderLocal, lang))
@@ -1533,7 +1800,10 @@ mod tests {
                 translate_project(lang, "未命名项目"),
                 Some(t(Key::PlaceholderUnnamedProject, lang))
             );
-            assert_eq!(translate_project(lang, "已隐藏"), Some(t(Key::PlaceholderHidden, lang)));
+            assert_eq!(
+                translate_project(lang, "已隐藏"),
+                Some(t(Key::PlaceholderHidden, lang))
+            );
         }
         assert_eq!(translate_agent_name(Lang::ZhCn, "通用"), "通用");
         assert_eq!(translate_project(Lang::ZhCn, "已隐藏"), Some("已隐藏"));
@@ -1542,7 +1812,10 @@ mod tests {
         assert_eq!(translate_project(Lang::Es, "agentbell"), None);
         assert_eq!(translate_agent_name(Lang::En, "ZCode"), "ZCode");
         assert_eq!(translate_event_label(Lang::En, "自定义类型"), "自定义类型");
-        assert_eq!(translate_agent_name(Lang::ZhTw, "Claude Code"), "Claude Code");
+        assert_eq!(
+            translate_agent_name(Lang::ZhTw, "Claude Code"),
+            "Claude Code"
+        );
     }
 
     /// 占位标题：只有「未命名对话 · 短号」整体换前缀，短号原样保留。
@@ -1635,7 +1908,19 @@ mod tests {
         };
         assert_eq!(
             tool_confirm_sentence(&no_tool, Lang::ZhCn).unwrap(),
-            "某个工具：ls"
+            "某个工具请求确认：ls"
+        );
+        assert_eq!(
+            tool_confirm_sentence(&no_tool, Lang::En).unwrap(),
+            "A tool needs your confirmation: ls"
+        );
+        assert_eq!(
+            translate_title(Lang::En, "未命名对话的排查方案"),
+            "未命名对话的排查方案"
+        );
+        assert_eq!(
+            t2(Key::QuotaRemaining, Lang::En, "{1}", "10"),
+            "{1}: about 10% left"
         );
         assert_eq!(
             localize_message(Lang::En, "工具 Bash 请求确认", None),

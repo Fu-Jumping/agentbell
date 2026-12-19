@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionHint {
@@ -9,7 +11,7 @@ pub struct SessionHint {
     pub updated_at: String,
 }
 
-fn safe_name(session: &str) -> String {
+fn legacy_safe_name(session: &str) -> String {
     let mut out = String::with_capacity(session.len());
     for ch in session.chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -25,12 +27,63 @@ fn safe_name(session: &str) -> String {
     }
 }
 
+fn is_windows_reserved(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// 生成安全且不冲突的会话文件名：限制前缀长度、规避 Windows 保留设备名，并附加原文 SHA-256 短哈希。
+fn safe_name(session: &str) -> String {
+    let mut prefix: String = session
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    if prefix.is_empty() || is_windows_reserved(&prefix) {
+        prefix = format!("s_{prefix}");
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(session.as_bytes());
+    let digest = hasher.finalize();
+    let short_hash: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{prefix}_{short_hash}")
+}
+
 pub fn hint_path(session: &str) -> PathBuf {
     crate::paths::sessions_dir().join(format!("{}.json", safe_name(session)))
 }
 
-pub fn save_hint(session: &str, title: &str, cwd: &str) -> std::io::Result<()> {
-    crate::paths::ensure_dirs()?;
+pub fn save_hint_in(dir: &Path, session: &str, title: &str, cwd: &str) -> std::io::Result<()> {
     let hint = SessionHint {
         session_id: session.to_string(),
         title: title.to_string(),
@@ -38,10 +91,101 @@ pub fn save_hint(session: &str, title: &str, cwd: &str) -> std::io::Result<()> {
         updated_at: crate::util::now_iso(),
     };
     let data = serde_json::to_vec(&hint).map_err(std::io::Error::other)?;
-    std::fs::write(hint_path(session), data)
+    let path = dir.join(format!("{}.json", safe_name(session)));
+    crate::util::atomic_write(&path, &data)
+}
+
+pub fn save_hint(session: &str, title: &str, cwd: &str) -> std::io::Result<()> {
+    crate::paths::ensure_dirs()?;
+    save_hint_in(&crate::paths::sessions_dir(), session, title, cwd)
+}
+
+pub fn load_hint_in(dir: &Path, session: &str) -> Option<SessionHint> {
+    let path = dir.join(format!("{}.json", safe_name(session)));
+    if let Ok(raw) = std::fs::read(&path) {
+        return serde_json::from_slice(&raw).ok();
+    }
+    // 兼容旧版未带哈希的文件名（长度安全时尝试读取）。
+    let legacy = legacy_safe_name(session);
+    if legacy.len() <= 120 && !is_windows_reserved(&legacy) {
+        let legacy_path = dir.join(format!("{legacy}.json"));
+        if let Ok(raw) = std::fs::read(&legacy_path) {
+            return serde_json::from_slice(&raw).ok();
+        }
+    }
+    None
 }
 
 pub fn load_hint(session: &str) -> Option<SessionHint> {
-    let raw = std::fs::read(hint_path(session)).ok()?;
-    serde_json::from_slice(&raw).ok()
+    load_hint_in(&crate::paths::sessions_dir(), session)
+}
+
+/// 清理超过 max_age 未更新的旧会话标题缓存文件，避免长期运行后 sessions/ 无限膨胀。
+pub fn prune_stale_hints_in(dir: &Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let cutoff = SystemTime::now().checked_sub(max_age);
+    let Some(cutoff) = cutoff else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified < cutoff && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn prune_stale_hints(max_age: Duration) -> usize {
+    prune_stale_hints_in(&crate::paths::sessions_dir(), max_age)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_name_avoids_reserved_overflow_and_collisions() {
+        let con = safe_name("CON");
+        assert!(!con.starts_with("CON."), "{con}");
+        assert!(con.starts_with("s_CON_"), "{con}");
+
+        let long = safe_name(&"a".repeat(400));
+        assert!(long.len() < 80, "filename must be bounded: {}", long.len());
+
+        // 原本都会被替换成 a_b 的两个不同 ID，加哈希后互不覆盖。
+        assert_ne!(safe_name("a/b"), safe_name("a:b"));
+        assert_ne!(safe_name("Abc"), safe_name("abc"));
+    }
+
+    #[test]
+    fn save_and_load_hint_roundtrip_and_prune() {
+        let dir = std::env::temp_dir().join(format!("agentbell-session-{}", uuid::Uuid::new_v4()));
+        save_hint_in(&dir, "a/b:123", "修复测试", r"E:\work\demo").unwrap();
+        let loaded = load_hint_in(&dir, "a/b:123").unwrap();
+        assert_eq!(loaded.title, "修复测试");
+        assert_eq!(loaded.cwd, r"E:\work\demo");
+
+        // 刚写入的文件不应被 1 小时阈值清掉；0 秒阈值应被清理。
+        assert_eq!(prune_stale_hints_in(&dir, Duration::from_secs(3600)), 0);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(prune_stale_hints_in(&dir, Duration::from_secs(0)), 1);
+        assert!(load_hint_in(&dir, "a/b:123").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

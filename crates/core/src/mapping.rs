@@ -63,29 +63,87 @@ pub fn session_id_of(payload: &Value) -> Option<String> {
     )
 }
 
-/// 模型回复中明确表示「这不是成功完成」的强特征。
-/// 只收录高置信度标记，避免把正常讨论里出现的「失败」二字误判成错误。
-const FAILURE_MARKERS: &[&str] = &[
+/// 模型回复中明确表示「这不是成功完成」的高置信度特征。
+/// 收紧为短文本 + 明确的出错前缀或不可歧义的限流/配额错误短语，
+/// 避免正常开发回复里提到 rate limit / overloaded / timed out 被误报成异常。
+const STRONG_ERROR_PHRASES: &[&str] = &[
     "使用量已超出",
-    "频率限制",
     "超出配额",
     "请求配额",
+    "quota exceeded",
+    "rate limit exceeded",
+    "rate_limit_exceeded",
+    "too many requests",
+    "服务暂不可用",
+    "internal server error",
+    "econnreset",
+];
+
+const ERROR_PREFIXES: &[&str] = &[
+    "error:",
+    "api error",
+    "failed:",
+    "request failed",
+    "请求失败",
+    "请求超时",
+    "连接失败",
+    "网络错误",
+    "频率限制",
+];
+
+const SHORT_FAILURE_MARKERS: &[&str] = &[
+    "频率限制",
     "rate limit",
     "rate_limit",
-    "quota exceeded",
     "overloaded",
     "请求超时",
     "timed out",
     "连接失败",
     "网络错误",
-    "econnreset",
-    "服务暂不可用",
-    "internal server error",
 ];
 
 fn is_failure_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    FAILURE_MARKERS.iter().any(|m| lower.contains(m))
+    let cleaned = util::clean_text(text);
+    if cleaned.is_empty() || cleaned.chars().count() > 320 {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if STRONG_ERROR_PHRASES.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    if ERROR_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    // HTTP 429/502/503 错误码前缀或独立状态码配合短文本。
+    let has_http_status = cleaned.chars().count() <= 160
+        && (lower.starts_with("429 ")
+            || lower.starts_with("502 ")
+            || lower.starts_with("503 ")
+            || lower.contains("http 429")
+            || lower.contains("status 429")
+            || lower.contains("status 503"));
+    if has_http_status {
+        return true;
+    }
+    cleaned.chars().count() <= 80 && SHORT_FAILURE_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn error_text_of(payload: &Value) -> Option<String> {
+    for key in ["error", "error_details"] {
+        if let Some(v) = payload.get(key) {
+            if let Some(s) = v.as_str().filter(|s| !s.trim().is_empty()) {
+                return Some(s.to_string());
+            }
+            if let Some(s) = v
+                .get("message")
+                .and_then(|m| m.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// WorkBuddy 把与用户无关的宿主事件也塞进 `Notification` 通道，靠 `notification_type` 区分。
@@ -104,11 +162,19 @@ fn is_failure_text(text: &str) -> bool {
 const IGNORED_NOTIFICATIONS: &[&str] = &["auth_success", "idle_prompt"];
 
 fn is_abnormal_stop(payload: &Value) -> bool {
+    let Some(reason) = pick(payload, &["stop_reason", "stopReason", "final_stop_reason"]) else {
+        return false;
+    };
     matches!(
-        pick(payload, &["stop_reason", "stopReason", "final_stop_reason"]),
-        Some("interrupted" | "error" | "cancelled" | "aborted" | "failed")
+        reason.trim().to_ascii_lowercase().as_str(),
+        "interrupted" | "error" | "cancelled" | "canceled" | "aborted" | "failed"
     )
 }
+
+const MAX_CONFIRM_TOOL_CHARS: usize = 64;
+const MAX_CONFIRM_PARAM_CHARS: usize = 80;
+const MAX_CONFIRM_PARAMS: usize = 3;
+const MAX_CONFIRM_REASON_CHARS: usize = 60;
 
 /// 待确认卡片的工具确认说明（1.3 第 8 条）：PermissionRequest 类负载没有现成
 /// 文案（message/reason）时，由工具名 + tool_input 组出「要做什么＋关键参数」，
@@ -116,7 +182,10 @@ fn is_abnormal_stop(payload: &Value) -> bool {
 /// 说几个；一个关键参数都认不出时返回 None，由调用方沿用「工具 X 请求确认」的
 /// 现状口径。tool_input 里助手自己写的 description（如 Bash 的理由）括在末尾。
 fn tool_request_message(tool: Option<&str>, tool_input: Option<&Value>) -> Option<String> {
-    let tool = tool?;
+    let tool = tool.map(|t| util::truncate(&util::clean_text(t), MAX_CONFIRM_TOOL_CHARS))?;
+    if tool.is_empty() {
+        return None;
+    }
     let mut params: Vec<String> = Vec::new();
     let mut reason = String::new();
     match tool_input {
@@ -124,11 +193,11 @@ fn tool_request_message(tool: Option<&str>, tool_input: Option<&Value>) -> Optio
             // 少数宿主把参数直接放成一段文字：照抄为关键参数。
             let text = util::clean_text(text);
             if !text.is_empty() {
-                params.push(util::truncate(&text, 80));
+                params.push(util::truncate(&text, MAX_CONFIRM_PARAM_CHARS));
             }
         }
         Some(Value::Object(map)) => {
-            // 按常见程度认领：命令、文件路径、网址、检索式；重复值只认一次。
+            // 按常见程度认领：命令、文件路径、网址、检索式；先截断再去重，避免长值绕过去重。
             for key in [
                 "command",
                 "file_path",
@@ -139,16 +208,22 @@ fn tool_request_message(tool: Option<&str>, tool_input: Option<&Value>) -> Optio
                 "pattern",
                 "query",
             ] {
+                if params.len() >= MAX_CONFIRM_PARAMS {
+                    break;
+                }
                 if let Some(value) = map.get(key).and_then(|v| v.as_str()) {
                     let value = util::clean_text(value);
-                    if !value.is_empty() && !params.contains(&value) {
-                        params.push(util::truncate(&value, 80));
+                    if !value.is_empty() {
+                        let truncated = util::truncate(&value, MAX_CONFIRM_PARAM_CHARS);
+                        if !params.contains(&truncated) {
+                            params.push(truncated);
+                        }
                     }
                 }
             }
             // 助手给出的理由（如 Bash 的 description）。
             if let Some(text) = map.get("description").and_then(|v| v.as_str()) {
-                reason = util::clean_text(text);
+                reason = util::truncate(&util::clean_text(text), MAX_CONFIRM_REASON_CHARS);
             }
         }
         _ => {}
@@ -162,28 +237,33 @@ fn tool_request_message(tool: Option<&str>, tool_input: Option<&Value>) -> Optio
     }
     // 理由与关键参数同文（助手拿命令本身当说明）时不重复展示。
     if !reason.is_empty() && !params.contains(&reason) {
-        message.push_str(&format!("（{}）", util::truncate(&reason, 60)));
+        message.push_str(&format!("（{reason}）"));
     }
     Some(message)
 }
 
 /// 工具确认的结构化拆传（第 2 波）：与 [`tool_request_message`] 同一套认领
-/// 口径（常见键名逐个认领、重复值只认一次、理由取 description），把工具名 /
+/// 口径（常见键名逐个认领、先截断再去重、限制字段长度与个数），把工具名 /
 /// 关键参数 / 理由打包成可选字段随事件带给桌面端，供按当前语言现场重拼
-/// 三语句式。认不出任何内容时返回 None（老数据形态，保底显示原 message）。
+/// 五语句式。认不出任何内容时返回 None（老数据形态，保底显示原 message）。
 fn structured_tool_confirm(
     tool: Option<&str>,
     tool_input: Option<&Value>,
 ) -> Option<crate::i18n::ToolConfirm> {
     let mut confirm = crate::i18n::ToolConfirm {
-        tool: tool.filter(|t| !t.trim().is_empty()).map(str::to_string),
+        tool: tool
+            .map(util::clean_text)
+            .filter(|t| !t.is_empty())
+            .map(|t| util::truncate(&t, MAX_CONFIRM_TOOL_CHARS)),
         ..crate::i18n::ToolConfirm::default()
     };
     match tool_input {
         Some(Value::String(text)) => {
             let text = util::clean_text(text);
             if !text.is_empty() {
-                confirm.params.push(util::truncate(&text, 80));
+                confirm
+                    .params
+                    .push(util::truncate(&text, MAX_CONFIRM_PARAM_CHARS));
             }
         }
         Some(Value::Object(map)) => {
@@ -198,17 +278,23 @@ fn structured_tool_confirm(
                 "pattern",
                 "query",
             ] {
+                if confirm.params.len() >= MAX_CONFIRM_PARAMS {
+                    break;
+                }
                 if let Some(value) = map.get(key).and_then(|v| v.as_str()) {
                     let value = util::clean_text(value);
-                    if !value.is_empty() && !confirm.params.contains(&value) {
-                        confirm.params.push(util::truncate(&value, 80));
+                    if !value.is_empty() {
+                        let truncated = util::truncate(&value, MAX_CONFIRM_PARAM_CHARS);
+                        if !confirm.params.contains(&truncated) {
+                            confirm.params.push(truncated);
+                        }
                     }
                 }
             }
             if let Some(text) = map.get("description").and_then(|v| v.as_str()) {
                 let text = util::clean_text(text);
                 if !text.is_empty() {
-                    confirm.reason = Some(text);
+                    confirm.reason = Some(util::truncate(&text, MAX_CONFIRM_REASON_CHARS));
                 }
             }
         }
@@ -256,42 +342,51 @@ pub fn map_event(
     let session_id = session_id_of(payload);
     let cwd = cwd_of(payload);
     let transcript = owned(payload, &["transcript_path", "transcriptPath"]);
+    let turn_id = owned(payload, &["turn_id", "turnId", "call_id", "tool_use_id"]);
+    let cached_title = || {
+        cached
+            .map(|h| h.title.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let cached_cwd = || {
+        cached
+            .map(|h| h.cwd.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
 
     match hook_event {
         "stop" => {
             // Stop hook 请求继续时模型还会接着跑，不能报「已完成」。
-            if payload
-                .get("stop_hook_active")
-                .and_then(|v| v.as_bool())
-                == Some(true)
-            {
+            if payload.get("stop_hook_active").and_then(|v| v.as_bool()) == Some(true) {
                 return None;
             }
             let assistant = pick(payload, &["last_assistant_message", "lastAssistantMessage"]);
-            let error_text = pick(payload, &["error", "error_details"]);
+            let error_text = error_text_of(payload);
+            let is_error_flag = payload.get("is_error").and_then(|v| v.as_bool()) == Some(true);
             // WorkBuddy 的 Stop 在限流、异常终止时同样会触发；
             // 这里把明确失败降级为临时 error，避免把 429 报成「已完成」。
-            let failed = error_text.is_some()
+            let failed = is_error_flag
+                || error_text.is_some()
                 || is_abnormal_stop(payload)
                 || assistant.map(is_failure_text).unwrap_or(false);
 
             let title = pick(payload, &["title", "session_title", "thread_name"])
                 .map(|s| util::title_hint(s, 40))
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| cached.map(|h| h.title.clone()))
+                .or_else(cached_title)
                 .or_else(|| cwd.as_deref().map(util::project_name));
-            let cwd = cwd.or_else(|| cached.map(|h| h.cwd.clone()));
+            let cwd = cwd.or_else(cached_cwd);
 
-            let mut ev = Event::new(
-                agent,
-                if failed { "error" } else { "completed" },
-                "hook",
-            );
+            let mut ev = Event::new(agent, if failed { "error" } else { "completed" }, "hook");
             ev.session_id = session_id;
+            ev.turn_id = turn_id;
             ev.title_hint = title;
             ev.cwd = cwd;
             ev.transcript_path = transcript;
             ev.message = error_text
+                .as_deref()
                 .or(assistant)
                 .map(|m| util::readable_excerpt(m, 200));
             if failed {
@@ -301,9 +396,11 @@ pub fn map_event(
             Some(ev)
         }
         "permission" => {
-            // WorkBuddy 的 Notification 事件覆盖多种通知类型；
+            // WorkBuddy / Qoder / Trae 的 Notification 事件覆盖多种通知类型；
             // 只有权限等待才是常驻的 needs_input，其余降级为自动收起的普通提醒。
-            let is_notification = pick(payload, &["hook_event_name"]) == Some("Notification");
+            let hook_name = pick(payload, &["hook_event_name", "hookEventName"]);
+            let is_notification =
+                hook_name == Some("Notification") || payload.get("notification_type").is_some();
             let notice_type = pick(payload, &["notification_type"]);
             // 鉴权成功、空闲 60 秒后的 idle_prompt 等宿主内部事件与任务进展无关，
             // 出卡片就是误报；idle_prompt 与 Stop 的完成卡片重复，见常量处说明。
@@ -313,7 +410,7 @@ pub fn map_event(
             if is_notification && ignored {
                 return None;
             }
-            let generic_notification = is_notification
+            let generic_notification = hook_name == Some("Notification")
                 && !matches!(
                     notice_type,
                     None | Some(
@@ -331,8 +428,9 @@ pub fn map_event(
             if generic_notification {
                 let mut ev = Event::new(agent, "notify", "hook");
                 ev.session_id = session_id;
-                ev.title_hint = cached.map(|h| h.title.clone());
-                ev.cwd = cwd.or_else(|| cached.map(|h| h.cwd.clone()));
+                ev.turn_id = turn_id;
+                ev.title_hint = cached_title();
+                ev.cwd = cwd.or_else(cached_cwd);
                 ev.transcript_path = transcript;
                 ev.message = pick(payload, &["message"]).map(|m| util::readable_excerpt(m, 200));
                 ev.transient = Some(true);
@@ -344,24 +442,28 @@ pub fn map_event(
             // 待确认说明（1.3 第 8 条）：优先用各家现成的文案（助手自己的措辞）；
             // 没有文案时由工具名 + tool_input 组出「要做什么＋关键参数」，
             // 连工具名都没有才留空（与原行为一致）。
-            let tool_input = payload.get("tool_input").or_else(|| payload.get("toolInput"));
+            let tool_input = payload
+                .get("tool_input")
+                .or_else(|| payload.get("toolInput"));
             let agent_wording = pick(payload, &["message", "reason", "display_reason"])
-                .map(util::clean_text);
+                .map(util::clean_text)
+                .filter(|s| !s.is_empty());
             let message = agent_wording
                 .clone()
                 .or_else(|| tool_request_message(tool, tool_input))
                 .or_else(|| tool.map(|t| format!("工具 {t} 请求确认")));
             let mut ev = Event::new(agent, "needs_input", "hook");
             ev.session_id = session_id;
-            ev.title_hint = cached.map(|h| h.title.clone());
-            ev.cwd = cwd.or_else(|| cached.map(|h| h.cwd.clone()));
+            ev.turn_id = turn_id;
+            ev.title_hint = cached_title();
+            ev.cwd = cwd.or_else(cached_cwd);
             ev.transcript_path = transcript;
             ev.message = message.map(|m| util::truncate(&m, 200));
             // 工具确认结构化拆传（第 2 波）：说明是拼句或工具名兜底（没用助手
             // 措辞）时，把工具名 / 关键参数 / 理由以可选字段一并带上，桌面端
-            // 按当前语言现场重拼三语句式；message 本身保持简中默认文案逐字
+            // 按当前语言现场重拼五语句式；message 本身保持简中默认文案逐字
             // 不变。助手自己给了措辞时不带结构——展示端保底显示原 message，
-            // 「助手措辞优先」的既有优先级两语言下都不变。
+            // 「助手措辞优先」的既有优先级各语言下都不变。
             ev.tool_confirm = if agent_wording.is_some() {
                 None
             } else {
@@ -374,14 +476,22 @@ pub fn map_event(
         "error" => {
             let mut ev = Event::new(agent, "error", "hook");
             ev.session_id = session_id;
-            ev.cwd = cwd.or_else(|| cached.map(|h| h.cwd.clone()));
+            ev.turn_id = turn_id;
+            ev.cwd = cwd.or_else(cached_cwd);
             ev.transcript_path = transcript;
-            ev.title_hint = pick(payload, &["title", "message"])
+            ev.title_hint = pick(payload, &["title"])
                 .map(|m| util::title_hint(m, 40))
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| cached.map(|h| h.title.clone()));
-            ev.message = pick(payload, &["message", "error", "display_reason"])
-                .map(|m| util::readable_excerpt(m, 200));
+                .or_else(cached_title)
+                .or_else(|| {
+                    pick(payload, &["message"])
+                        .map(|m| util::title_hint(m, 40))
+                        .filter(|s| !s.trim().is_empty())
+                });
+            ev.message = pick(payload, &["message", "display_reason"])
+                .map(str::to_string)
+                .or_else(|| error_text_of(payload))
+                .map(|m| util::readable_excerpt(&m, 200));
             ev.transient = Some(true);
             ev.pid = Some(std::process::id());
             Some(ev)
@@ -389,9 +499,10 @@ pub fn map_event(
         other => {
             let mut ev = Event::new(agent, "notify", "hook");
             ev.session_id = session_id;
-            ev.cwd = cwd;
+            ev.turn_id = turn_id;
+            ev.cwd = cwd.or_else(cached_cwd);
             ev.transcript_path = transcript;
-            ev.title_hint = cached.map(|h| h.title.clone());
+            ev.title_hint = cached_title();
             ev.message = pick(payload, &["message"]).map(|m| util::readable_excerpt(m, 200));
             ev.pid = Some(std::process::id());
             let _ = other;
@@ -491,7 +602,11 @@ mod tests {
         assert_eq!(ev.event, "error");
         assert_eq!(ev.transient, Some(true));
         assert_eq!(ev.title_hint.as_deref(), Some("重构登录模块"));
-        assert!(ev.message.as_deref().unwrap_or_default().contains("频率限制"));
+        assert!(ev
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("频率限制"));
     }
 
     #[test]
@@ -562,7 +677,14 @@ mod tests {
     #[test]
     fn idle_prompt_is_dropped_for_every_agent() {
         // 不是 WorkBuddy 独有：Qoder / Trae 每轮结束也会发，统一在映射层拦掉。
-        for agent in ["workbuddy", "qodercn", "trae", "zcode", "claudecode", "codex"] {
+        for agent in [
+            "workbuddy",
+            "qodercn",
+            "trae",
+            "zcode",
+            "claudecode",
+            "codex",
+        ] {
             let payload = json!({
                 "session_id": "s1",
                 "hook_event_name": "Notification",
@@ -756,7 +878,11 @@ mod tests {
         assert_eq!(ev.event, "completed");
         assert_eq!(ev.session_id.as_deref(), Some("6afa6483a6785b02f190d3e9"));
         assert_eq!(ev.cwd.as_deref(), Some("E:\\project\\code\\agentbell"));
-        assert!(ev.message.as_deref().unwrap_or_default().contains("登录模块"));
+        assert!(ev
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("登录模块"));
         assert_eq!(ev.title_hint.as_deref(), Some("agentbell"));
     }
 
@@ -867,14 +993,21 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(ev.message.as_deref(), Some("工具 Bash 请求确认：cargo test（跑测试）"));
+        assert_eq!(
+            ev.message.as_deref(),
+            Some("工具 Bash 请求确认：cargo test（跑测试）")
+        );
         let confirm = ev.tool_confirm.expect("拼句说明应带结构化字段");
         assert_eq!(confirm.tool.as_deref(), Some("Bash"));
         assert_eq!(confirm.params, vec!["cargo test".to_string()]);
         assert_eq!(confirm.reason.as_deref(), Some("跑测试"));
         // 结构化字段重拼出的英文句式：原文（命令与理由）原样拼入不翻译。
         assert_eq!(
-            crate::i18n::localize_message(crate::i18n::Lang::En, ev.message.as_deref().unwrap(), Some(&confirm)),
+            crate::i18n::localize_message(
+                crate::i18n::Lang::En,
+                ev.message.as_deref().unwrap(),
+                Some(&confirm)
+            ),
             "Tool Bash needs your confirmation: cargo test (跑测试)"
         );
     }

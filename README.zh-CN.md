@@ -47,7 +47,7 @@ AgentBell 由四个部分组成，装好后各司其职：
 | `agentbell`（后台托盘程序） | 常驻在屏幕右下角托盘里的主程序 | 接收提醒、弹卡片、放提示音、语音播报、维护托盘菜单 |
 | `agentbell-cli`（命令行工具） | 在终端里敲命令用的小工具 | 一条命令接入/卸载各个智能体，也用于自检和手动发提醒 |
 | `agentbell-mcp`（接口服务） | MCP 服务。MCP（Model Context Protocol）是一种让 AI 助手连接外部工具的标准接口，助手可以像调用自带功能一样调用它 | 给支持 MCP 的智能体提供 notify / status / ack / list_pending / mute 五个工具 |
-| `agentbell-notify`（技能包） | 一份写给 AI 助手看的说明书，告诉它什么时候、怎么调用提醒（说明有中英两份，接入时按界面语言写入：简中、繁中用中文版，英文、日文、西文用英文版） | ZCode、Claude Code 接入时自动安装，让助手"学会"主动提醒 |
+| `agentbell-notify`（技能包） | 一份写给 AI 助手看的说明书，告诉它什么时候、怎么调用提醒（说明有中英两份，接入时按界面语言写入：简中、繁中用中文版，英文、日文、西文用英文版） | ZCode、Claude Code、Trae、WorkBuddy 接入时自动安装，让助手"学会"主动提醒 |
 
 各智能体并不是自己直接弹卡片，而是通过 **hook 触发点**（智能体在关键时机——比如回答结束、需要审批、出错——自动调用外部程序的机制）把事件转发给 `agentbell-cli hook`，由它转成标准格式交给后台程序。整个过程都在你自己的电脑上完成，不需要联网，也没有任何服务器。`agentbell-cli hook` 的 `--event` 取值为 `prompt` / `stop` / `permission` / `error` / `notify`：`prompt` 只记录对话标题、不发提醒，其余四种分别转成完成、需要确认、出错与普通通知（各助手具体映射见「接入各智能体」）。
 
@@ -75,7 +75,7 @@ agentbell-cli setup
 
 不想开机自启就加一个开关：`agentbell-cli setup --no-autostart`。
 
-`setup` 把程序安装到 `%LOCALAPPDATA%\Programs\AgentBell`（用户级安装，无需管理员），数据则放在 `%LOCALAPPDATA%\AgentBell`（见下文「数据落盘与隐私」）。想打一个可分发的压缩包（内含三个程序、双语文档与安装说明），运行 `scripts/package.ps1`（Windows）或 `scripts/package.sh`（macOS / Linux）——脚本会先执行 `cargo build --release`，所以同样需要 Rust 工具链；正式的一键安装包仍在路线图上。
+`setup` 把程序安装到 `%LOCALAPPDATA%\Programs\AgentBell`（用户级安装，无需管理员），数据则放在 `%LOCALAPPDATA%\AgentBell`（见下文「数据落盘与隐私」）。想打一个可分发的压缩包（内含三个程序、双语文档、安装说明与 `SHA256SUMS.txt` 校验文件），运行 `scripts/package.ps1`（Windows）或 `scripts/package.sh`（macOS / Linux）——脚本会先执行 `cargo build --release --locked`，所以同样需要 Rust 工具链；正式的一键安装包仍在路线图上。
 
 之后启动后台程序：Windows 下运行 `agentbell.exe`，macOS / Linux 下运行 `agentbell`。看到托盘里出现 AgentBell 图标，就说明它在待命了。可以先从托盘菜单点"发送测试提醒"试试效果。
 
@@ -228,7 +228,7 @@ AgentBell 的后台跑在 Windows 侧；WSL 里的助手想收到提醒，有两
 | 登记到 profile | 自动执行 `dsh plugin --profile <当前 profile> add link:<插件包目录>`。这是 DSH 官方的插件入口（转发给 profile 里的 pnpm），成功后会把包名写进 `dsh.profile.bundles` |
 | 重启生效 | 插件在 harness 启动时加载，装完要重启 DSH（桌面端会自己重启 harness）；`agentbell-cli doctor` 的「DSH 接入」项应显示通过；插件还是旧版（不带各语言的审批理由原文）时该项降为「警告」并提示重新接入 |
 
-profile 的选择顺序：命令行显式指定 > 桌面端记住的当前 profile（`%APPDATA%\dsh-tauri\.store.dat` 里的 `setting.active_profile`）> 最近改动过的 profile。早先版本写死优先 `tauri`，而桌面端实际跑的可能是 `core-021` 这类自建 profile，装错等于没装。找不到 `dsh` 命令时只生成插件包，并把要执行的命令原样打印出来。
+profile 的选择顺序：命令行显式 `--profile <名字>`（`install --agent dsh` 与 `uninstall --agent dsh` 均支持）> 桌面端记住的当前 profile（`%APPDATA%\dsh-tauri\.store.dat` 里的 `setting.active_profile`）> 最近改动过的 profile。早先版本写死优先 `tauri`，而桌面端实际跑的可能是 `core-021` 这类自建 profile，装错等于没装。找不到 `dsh` 命令时只生成插件包，并把要执行的命令原样打印出来。
 
 事件映射（对照 `@deepseek-ai/dsh-agent` 与 `dsh-user-approval` 的类型声明）：
 
@@ -295,6 +295,7 @@ agentbell-cli open list history              # 打开主界面「列表 → 历�
 agentbell-cli list                           # 打开主界面「列表 → 待处理」（与 open list pending 等价）并返回待处理条数
 agentbell-cli ack                            # 确认当前提醒，关闭卡片并清空待处理计数
 agentbell-cli ack-one --id <编号>            # 只确认指定的某一条待处理提醒
+agentbell-cli mute [分钟数]                   # 静音指定分钟数（默认 30，传 0 取消）
 agentbell-cli unmute                         # 取消静音，恢复提醒声音
 agentbell-cli quit                           # 让后台正常退出（托盘图标一并消失）
 ```
@@ -333,16 +334,24 @@ WorkBuddy 首次启用需在连接器面板对 `agentbell` 点「信任」；其
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\AgentBell`（即 `C:\Users\你的用户名\AppData\Local\AgentBell`） |
 | macOS | `~/Library/Application Support/AgentBell` |
-| Linux | `~/.local/share/agentbell` |
+| Linux | `$XDG_DATA_HOME/agentbell`（缺省 `~/.local/share/agentbell`） |
 
-目录里有四类文件，全部是明文（用记事本就能直接打开看）：
+目录里有以下文件与子目录（设置、历史、日志与备份为明文，用文本编辑器就能直接查看）：
 
+- `settings.json`：应用设置（主题、提醒样式、提示音、语音、快捷键、语言、保留天数）。
+- `history/reminders.jsonl`：提醒历史记录（每行一条 JSON，按保留天数清理）。
+- `sounds/`：设置页选取后复制到本机的自定义提示音文件（WAV / MP3）。
 - `sessions/`：会话标题缓存。为了把提醒显示得更友好，会把各个助手的对话标题记下来。
 - `spool/`：积压提醒。后台没运行时收到的提醒先存在这里，启动后补发、发完即清。
 - `logs/`：程序运行的流水账记录，用于排查问题。
-- `backups/`：接入安全网的备份。`install` 改动助手配置前，原文件按助手分目录备份在这里，卸载时用它一键还原。
+- `backups/`：接入安全网的备份。`install` 改动助手配置前，原文件按助手分目录备份在这里（保留首次安装前的原始快照），卸载时用它一键还原。
+- `quota-state.json`：概览通知使用的 Codex 额度状态缓存。
+- `marketplaces/codex/`：生成的本地 Codex 插件市场文件。
+- `plugins/dsh/`：生成的本地 DSH 插件包文件。
+- `bin/`（仅 macOS / Linux）：安装后的可执行文件（`agentbell`、`agentbell-cli`、`agentbell-mcp`）。
+- `agentbell.<hash>.lock`（仅 macOS / Linux）：单实例锁文件（Unix 域套接字通常位于 `$XDG_RUNTIME_DIR` 或本目录）。
 
-这些文件包含对话标题和部分对话内容，如果你介意，随时可以删除整个数据目录（或其中的任意文件），程序下次运行会自动重建，不影响其他功能。
+**删除前注意**：这些文件包含设置、历史记录、自定义提示音、生成的 Codex / DSH 插件以及安装前备份。直接删掉整个数据目录会永久丢失以上内容——若已接入过智能体，请先运行 `agentbell-cli uninstall --agent <名字>` 自动还原原始配置；在 macOS / Linux 上删除数据目录还会一并删除 `bin/` 中的程序。
 
 ## 平台支持状态
 
@@ -360,14 +369,16 @@ crates/gui    # agentbell：后台托盘程序，卡片、提示音、语音播�
 crates/mcp    # agentbell-mcp：MCP 接口服务
 skills/       # agentbell-notify 技能包（写给 AI 助手看的提醒说明书）
 docs/         # 跨平台方案等文档
+scripts/      # 打包脚本（package.ps1 / package.sh）
 tests/        # 测试样例与界面截图（artifacts）
 ```
 
 ## 开发
 
 ```bash
-cargo check --workspace        # 快速检查全部代码能否通过编译
-cargo test -p agentbell-core   # 运行公共逻辑包的测试
+cargo fmt --all -- --check                             # 检查代码格式
+cargo clippy --workspace --all-targets -- -D warnings  # 检查全部目标的静态问题
+cargo test --workspace --locked                        # 运行工作区全部测试
 ```
 
 ## 相关文档

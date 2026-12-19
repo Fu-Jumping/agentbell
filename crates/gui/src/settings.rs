@@ -32,10 +32,6 @@ mod autostart {
     use super::AutostartFailure;
     use agentbell_core::paths;
     use std::path::PathBuf;
-    use std::process::Command;
-
-    const REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE_NAME: &str = "AgentBell";
 
     /// 自启应指向的程序：优先安装目录里的正式版，装目录里没有就用当前正在运行的这份。
     fn target_exe() -> PathBuf {
@@ -48,10 +44,8 @@ mod autostart {
     }
 
     pub fn enabled() -> bool {
-        Command::new("reg")
-            .args(["query", REG_KEY, "/v", VALUE_NAME])
-            .output()
-            .map(|out| out.status.success())
+        agentbell_core::autostart::read_run_value()
+            .map(|v| v.is_some())
             .unwrap_or(false)
     }
 
@@ -60,43 +54,11 @@ mod autostart {
         if !exe.exists() {
             return Err(AutostartFailure::BackendMissing);
         }
-        // 引号包住完整路径：用户名带空格时也能正确启动。
-        let out = Command::new("reg")
-            .args([
-                "add",
-                REG_KEY,
-                "/v",
-                VALUE_NAME,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &format!("\"{}\"", exe.display()),
-                "/f",
-            ])
-            .output()
-            .map_err(|e| AutostartFailure::System(e.to_string()))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(AutostartFailure::System(
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ))
-        }
+        agentbell_core::autostart::write_run_value(&exe).map_err(AutostartFailure::System)
     }
 
     pub fn disable() -> Result<(), AutostartFailure> {
-        let out = Command::new("reg")
-            .args(["delete", REG_KEY, "/v", VALUE_NAME, "/f"])
-            .output()
-            .map_err(|e| AutostartFailure::System(e.to_string()))?;
-        // 值本来就不存在也算删除成功。
-        if out.status.success() || !enabled() {
-            Ok(())
-        } else {
-            Err(AutostartFailure::System(
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ))
-        }
+        agentbell_core::autostart::delete_run_value().map_err(AutostartFailure::System)
     }
 }
 
@@ -117,10 +79,7 @@ mod autostart {
 
 /// 自启失败原因 → 当前语言的用户可见文案（纯逻辑换算，自动检查覆盖）：
 /// 系统命令的原始错误文本是外部原文，按「失败：原文」的句式拼入。
-fn autostart_error_text(
-    failure: AutostartFailure,
-    lang: agentbell_core::i18n::Lang,
-) -> String {
+fn autostart_error_text(failure: AutostartFailure, lang: agentbell_core::i18n::Lang) -> String {
     use agentbell_core::i18n::{t, t1, Key};
     match failure {
         AutostartFailure::BackendMissing => t(Key::AutostartBackendMissing, lang).to_string(),
@@ -165,17 +124,20 @@ impl std::str::FromStr for Position {
 
 impl Position {
     /// 在工作区 (wx, wy, ww×wh) 内安放 cw×ch 的窗口，m 为边缘留白，返回窗口左上角坐标。
+    #[allow(clippy::too_many_arguments)]
     pub fn place(self, wx: i32, wy: i32, ww: i32, wh: i32, cw: i32, ch: i32, m: i32) -> (i32, i32) {
-        let x = match self {
+        let raw_x = match self {
             Self::TopLeft | Self::CenterLeft | Self::BottomLeft => wx + m,
             Self::TopCenter | Self::Center | Self::BottomCenter => wx + (ww - cw) / 2,
             Self::TopRight | Self::CenterRight | Self::BottomRight => wx + ww - cw - m,
         };
-        let y = match self {
+        let raw_y = match self {
             Self::TopLeft | Self::TopCenter | Self::TopRight => wy + m,
             Self::CenterLeft | Self::Center | Self::CenterRight => wy + (wh - ch) / 2,
             Self::BottomLeft | Self::BottomCenter | Self::BottomRight => wy + wh - ch - m,
         };
+        let x = raw_x.clamp(wx, (wx + ww - cw).max(wx));
+        let y = raw_y.clamp(wy, (wy + wh - ch).max(wy));
         (x, y)
     }
 }
@@ -739,7 +701,10 @@ pub fn sanitize_muted_keywords(raw: Vec<String>) -> Vec<String> {
             if word.is_empty() {
                 continue;
             }
-            if out.iter().any(|kept| kept.to_lowercase() == word.to_lowercase()) {
+            if out
+                .iter()
+                .any(|kept| kept.to_lowercase() == word.to_lowercase())
+            {
                 continue;
             }
             out.push(word.to_string());
@@ -1285,36 +1250,191 @@ pub fn load() -> Settings {
     if !recorded {
         settings.autostart = autostart::enabled();
     }
+    settings.sanitize();
     settings
 }
 
 impl Settings {
+    /// 统一校验并清洗边界、无效档位、受管音频路径与屏蔽列表（启动读取与保存生效共用）。
+    pub fn sanitize(&mut self) {
+        self.voice_volume = self.voice_volume.clamp(0, 100);
+        self.voice_rate = self.voice_rate.clamp(-10, 10);
+        self.sound_volume = self.sound_volume.clamp(1, 100);
+        self.auto_hide_secs = clamp_auto_hide_secs(self.auto_hide_secs);
+        self.presence_idle_mins = clamp_presence_idle_mins(self.presence_idle_mins);
+        self.mask_timeout_mins = clamp_mask_timeout_mins(self.mask_timeout_mins);
+        self.small_task_threshold_secs =
+            clamp_small_task_threshold_secs(self.small_task_threshold_secs);
+        self.usage_poll_mins = clamp_usage_poll_mins(self.usage_poll_mins);
+        let (usage_tier1, usage_tier2) = clamp_usage_tiers(self.usage_tier1, self.usage_tier2);
+        self.usage_tier1 = usage_tier1;
+        self.usage_tier2 = usage_tier2;
+        self.rapid_repeat_threshold = clamp_rapid_repeat_threshold(self.rapid_repeat_threshold);
+        self.bar_linger_secs = clamp_bar_linger_secs(self.bar_linger_secs);
+        self.history_keep_days = clamp_history_keep_days(self.history_keep_days);
+        self.quick_mute_mins = clamp_quick_mute_mins(self.quick_mute_mins);
+        for mins in [
+            &mut self.quiet_start_min,
+            &mut self.quiet_end_min,
+            &mut self.dnd_start_min,
+            &mut self.dnd_end_min,
+        ] {
+            *mins = (*mins).min(1439);
+        }
+        // 嗓音没选（或存了空串）都当「系统默认人声」处理。
+        if self
+            .voice_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            self.voice_id = None;
+        }
+        // 自定义提示音必须安全落在数据目录 sounds/ 内且真实存在；失效或越界路径回落系统默认音。
+        for path in [
+            &mut self.sound_file,
+            &mut self.sound_file_completed,
+            &mut self.sound_file_needs_input,
+            &mut self.sound_file_error,
+        ] {
+            if let Some(p) = path.as_deref() {
+                if !crate::sound::is_managed_sound_path(p) {
+                    *path = None;
+                }
+            }
+        }
+        self.agent_sound_files
+            .retain(|_, path| crate::sound::is_managed_sound_path(path));
+
+        let mut projects: Vec<String> = self
+            .muted_projects
+            .iter()
+            .map(|p| normalize_dir_path(p))
+            .filter(|p| !p.is_empty())
+            .collect();
+        projects.sort();
+        projects.dedup();
+        self.muted_projects = projects;
+
+        self.muted_keywords = sanitize_muted_keywords(std::mem::take(&mut self.muted_keywords));
+        self.terminal_extra_exes =
+            sanitize_exe_names(std::mem::take(&mut self.terminal_extra_exes));
+        self.terminal_first_agents =
+            sanitize_agent_ids(std::mem::take(&mut self.terminal_first_agents));
+    }
+
     pub fn save(&self) {
-        let _ = agentbell_core::paths::ensure_dirs();
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(settings_path(), json);
+        if let Err(e) = agentbell_core::paths::ensure_dirs() {
+            crate::pipe::log(&format!("settings ensure_dirs failed: {e}"));
+            return;
+        }
+        match serde_json::to_string_pretty(self) {
+            Ok(json) => {
+                if let Err(e) =
+                    agentbell_core::util::atomic_write(&settings_path(), json.as_bytes())
+                {
+                    crate::pipe::log(&format!("settings atomic_write failed: {e}"));
+                }
+            }
+            Err(e) => crate::pipe::log(&format!("settings serialize failed: {e}")),
         }
     }
 }
 
+enum SaveMsg {
+    Write(Box<Settings>),
+    Flush(mpsc::Sender<()>),
+}
+
 /// 后台写盘：设置页连点时只落最后一版，主线程不碰磁盘。
 /// 连续改动（例如拖音量、快速点九宫格）会合并成一次写入。
-static WRITER: OnceLock<mpsc::Sender<Settings>> = OnceLock::new();
+static WRITER: OnceLock<mpsc::Sender<SaveMsg>> = OnceLock::new();
 
-pub fn save_async(settings: Settings) {
-    let tx = WRITER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Settings>();
+fn writer_tx() -> &'static mpsc::Sender<SaveMsg> {
+    WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<SaveMsg>();
         std::thread::spawn(move || {
-            while let Ok(mut latest) = rx.recv() {
-                while let Ok(newer) = rx.try_recv() {
-                    latest = newer;
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    SaveMsg::Write(mut latest) => {
+                        let mut flushers = Vec::new();
+                        while let Ok(next) = rx.try_recv() {
+                            match next {
+                                SaveMsg::Write(newer) => latest = newer,
+                                SaveMsg::Flush(done) => flushers.push(done),
+                            }
+                        }
+                        latest.save();
+                        for done in flushers {
+                            let _ = done.send(());
+                        }
+                    }
+                    SaveMsg::Flush(done) => {
+                        let _ = done.send(());
+                    }
                 }
-                latest.save();
             }
         });
         tx
-    });
-    let _ = tx.send(settings);
+    })
+}
+
+pub fn save_async(settings: Settings) {
+    let _ = writer_tx().send(SaveMsg::Write(Box::new(settings)));
+}
+
+/// 退出前等待尚未落盘的设置写入完成，避免关机或退出瞬间丢配置。
+pub fn flush_pending_saves() {
+    let Some(tx) = WRITER.get() else {
+        return;
+    };
+    let (done_tx, done_rx) = mpsc::channel();
+    if tx.send(SaveMsg::Flush(done_tx)).is_ok() {
+        let _ = done_rx.recv_timeout(Duration::from_secs(3));
+    }
+}
+
+/// 串行化设置修改（保存 / 导入 / 恢复默认），防止并发交错导致旧快照覆盖新值。
+fn settings_mutation_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn settings_value_with_langs(snapshot: &Settings) -> serde_json::Value {
+    let system = crate::lang::system_lang();
+    let effective = snapshot.ui_language.resolve(system);
+    let mut value = serde_json::to_value(snapshot).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "effective_language".into(),
+            serde_json::Value::String(effective.code().to_string()),
+        );
+        object.insert(
+            "system_language".into(),
+            serde_json::Value::String(system.code().to_string()),
+        );
+    }
+    value
+}
+
+fn prune_unused_sounds(settings: &Settings) {
+    let mut refs = std::collections::HashSet::new();
+    for p in [
+        settings.sound_file.as_deref(),
+        settings.sound_file_completed.as_deref(),
+        settings.sound_file_needs_input.as_deref(),
+        settings.sound_file_error.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        refs.insert(PathBuf::from(p));
+    }
+    for p in settings.agent_sound_files.values() {
+        refs.insert(PathBuf::from(p));
+    }
+    crate::sound::prune_unreferenced(&refs);
 }
 
 // ---------------- 文件选择框（第 8 波导入导出共用） ----------------
@@ -1382,18 +1502,18 @@ mod filedlg {
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
             COINIT_APARTMENTTHREADED,
         };
-        use windows::Win32::UI::Shell::{
-            FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH,
-        };
+        use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, SIGDN_FILESYSPATH};
 
         // 用户点「取消」时 Show 返回 0x800704C7（用户取消），不是故障。
         const CANCELLED: i32 = 0x8007_04C7u32 as i32;
 
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr.0 == 0 || hr.0 == 1;
             let result = (|| -> Result<Option<PathBuf>, String> {
-                let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| t1(Key::DlgSaveFailed, lang, &e.to_string()))?;
+                let dialog: IFileSaveDialog =
+                    CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
+                        .map_err(|e| t1(Key::DlgSaveFailed, lang, &e.to_string()))?;
                 let (filter_name, filter_spec) = filters_for(lang, filter);
                 let filters = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
                     pszName: windows::core::PCWSTR(filter_name.as_ptr()),
@@ -1427,7 +1547,9 @@ mod filedlg {
                     Ok(Some(PathBuf::from(path?)))
                 }
             })();
-            CoUninitialize();
+            if should_uninit {
+                CoUninitialize();
+            }
             result
         }
     }
@@ -1440,17 +1562,19 @@ mod filedlg {
         };
         use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
         use windows::Win32::UI::Shell::{
-            FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-            SIGDN_FILESYSPATH,
+            FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+            FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
         };
 
         const CANCELLED: i32 = 0x8007_04C7u32 as i32;
 
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr.0 == 0 || hr.0 == 1;
             let result = (|| -> Result<Option<PathBuf>, String> {
-                let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                        .map_err(|e| t1(Key::DlgPickFailed, lang, &e.to_string()))?;
                 let (filter_name, filter_spec) = filters_for(lang, Key::FilterJson);
                 let filters = [COMDLG_FILTERSPEC {
                     pszName: windows::core::PCWSTR(filter_name.as_ptr()),
@@ -1484,7 +1608,9 @@ mod filedlg {
                     Ok(Some(PathBuf::from(path?)))
                 }
             })();
-            CoUninitialize();
+            if should_uninit {
+                CoUninitialize();
+            }
             result
         }
     }
@@ -1534,7 +1660,7 @@ mod filedlg {
 fn known_setting_keys() -> &'static std::collections::HashSet<String> {
     static KEYS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
     KEYS.get_or_init(|| {
-        serde_json::to_value(&Settings::default())
+        serde_json::to_value(Settings::default())
             .ok()
             .and_then(|value| value.as_object().cloned())
             .map(|object| object.into_iter().map(|(key, _)| key).collect())
@@ -1551,13 +1677,10 @@ fn known_setting_keys() -> &'static std::collections::HashSet<String> {
 /// 就是要它生效，悄悄换成默认值等于导入了个寂寞还骗人成功。三道检查
 /// 缺一不可——设置声明允许缺字段取默认、多余字段被忽略，所以光靠解析
 /// 本身拦不住「选错文件全量重置」。
-pub fn parse_imported(
-    raw: &str,
-    lang: agentbell_core::i18n::Lang,
-) -> Result<Settings, String> {
+pub fn parse_imported(raw: &str, lang: agentbell_core::i18n::Lang) -> Result<Settings, String> {
     use agentbell_core::i18n::{t, t1, Key};
-    let value: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|e| t1(Key::ImportNotJson, lang, &e.to_string()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| t1(Key::ImportNotJson, lang, &e.to_string()))?;
     let object = value
         .as_object()
         .ok_or_else(|| t(Key::ImportNotSettings, lang).to_string())?;
@@ -1587,7 +1710,7 @@ pub fn prepare_imported(
             .map(str::trim)
             .unwrap_or("")
             .to_string();
-        if known.is_empty() || !machine_voice_ids.iter().any(|id| *id == known) {
+        if known.is_empty() || !machine_voice_ids.contains(&known) {
             imported.voice_id = None;
         }
     }
@@ -1599,31 +1722,39 @@ pub fn prepare_imported(
 /// 导入，也能当普通设置文件手动放回数据目录用）。用户取消返回 None；
 /// 写盘失败带原因报错（报错按当前语言）。
 #[tauri::command]
-pub async fn export_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
+pub async fn export_settings(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    crate::win::require_settings_window(&window)?;
     use agentbell_core::i18n::{t, t1, Key};
     let lang = state.effective_language();
-    let snapshot = state.settings.lock().unwrap().clone();
+    let snapshot = crate::state::lock_or_recover(&state.settings).clone();
     let json = serde_json::to_string_pretty(&snapshot)
         .map_err(|e| t1(Key::ExportTidyFailed, lang, &e.to_string()))?;
     let name = format!(
         "agentbell-settings-{}.json",
         chrono::Local::now().format("%Y%m%d")
     );
-    let saved = tauri::async_runtime::spawn_blocking(move || {
-        filedlg::save_file(
+    let saved = tauri::async_runtime::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+        let Some(path) = filedlg::save_file(
             lang,
-            &t(Key::DlgTitleExportSettings, lang),
+            t(Key::DlgTitleExportSettings, lang),
             &name,
             "json",
             Key::FilterJson,
-        )
+        )?
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path, json).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
+        Ok(Some(path))
     })
     .await
     .map_err(|e| t1(Key::ExportBoxError, lang, &e.to_string()))??;
     let Some(path) = saved else {
         return Ok(None);
     };
-    std::fs::write(&path, json).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
     crate::pipe::log(&format!("settings exported path={}", path.display()));
     Ok(Some(path.to_string_lossy().into_owned()))
 }
@@ -1633,22 +1764,39 @@ pub async fn export_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<O
 /// 音频路径回系统默认）后走与手动保存同一套生效流程，立即生效并落盘。
 /// 返回生效后的完整设置供界面整页重画；用户取消返回 None。
 #[tauri::command]
-pub async fn import_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<Option<Settings>, String> {
+pub async fn import_settings(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Option<serde_json::Value>, String> {
+    crate::win::require_settings_window(&window)?;
     use agentbell_core::i18n::{t, t1, Key};
+    const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
     let lang = state.effective_language();
-    let picked =
-        tauri::async_runtime::spawn_blocking(move || {
-            filedlg::open_json(lang, &t(Key::DlgTitleImportSettings, lang))
-        })
-        .await
-        .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        filedlg::open_json(lang, t(Key::DlgTitleImportSettings, lang))
+    })
+    .await
+    .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
     let Some(path) = picked else {
         return Ok(None);
     };
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
+    let read_path = path.clone();
+    let raw = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let meta = std::fs::metadata(&read_path)
+            .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
+        if meta.len() > MAX_IMPORT_BYTES {
+            return Err(t1(
+                Key::ImportReadFailed,
+                lang,
+                &format!("file too large ({} bytes)", meta.len()),
+            ));
+        }
+        std::fs::read_to_string(&read_path)
+            .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))
+    })
+    .await
+    .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
     let imported = parse_imported(&raw, lang)?;
-    let current = state.settings.lock().unwrap().clone();
     let voices = tauri::async_runtime::spawn_blocking(|| {
         crate::audio::list_supported_voices()
             .into_iter()
@@ -1657,27 +1805,25 @@ pub async fn import_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<O
     })
     .await
     .unwrap_or_default();
-    let next = prepare_imported(imported, current.autostart, &voices);
-    apply_settings(state.inner().as_ref(), &current, next)?;
+    let applied = {
+        let _guard = crate::state::lock_or_recover(settings_mutation_lock());
+        let current = crate::state::lock_or_recover(&state.settings).clone();
+        let next = prepare_imported(imported, current.autostart, &voices);
+        apply_settings(state.inner().as_ref(), &current, next)?;
+        crate::state::lock_or_recover(&state.settings).clone()
+    };
+    prune_unused_sounds(&applied);
     crate::pipe::log(&format!("settings imported path={}", path.display()));
-    Ok(Some(state.settings.lock().unwrap().clone()))
+    Ok(Some(settings_value_with_langs(&applied)))
 }
 
 // ---------------- 设置窗口用的命令 ----------------
 
-/// 主界面（设置窗口）读取设置：完整设置对象外加当前生效语言。多语言（第 2 波）
-/// 起页面按 effective_language 直接落到正确语言，避免先画简中再切换的闪变。
+/// 主界面（设置窗口）读取设置：完整设置对象外加当前生效语言与系统语言。
 #[tauri::command]
 pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
-    let snapshot = state.settings.lock().unwrap().clone();
-    let mut value = serde_json::to_value(&snapshot).unwrap_or(serde_json::Value::Null);
-    if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "effective_language".into(),
-            serde_json::Value::String(snapshot.ui_language.resolve(crate::lang::system_lang()).code().to_string()),
-        );
-    }
-    value
+    let snapshot = crate::state::lock_or_recover(&state.settings).clone();
+    settings_value_with_langs(&snapshot)
 }
 
 /// 设置页「出现屏幕」行的显隐依据（2.3）：本机接了几块屏。
@@ -1713,11 +1859,14 @@ pub struct AgentInfo {
 /// 不出现），合并去重后按已知名单顺序返回，行序稳定。「清空历史记录」
 /// （第 4 波）清掉留底后，设置里留存的屏蔽助手与专属提示音登记仍靠这里
 /// 列出来，用户才有地方取消。
-pub(crate) fn merge_known_agents(history_seen: Vec<String>, settings_ids: Vec<String>) -> Vec<String> {
+pub(crate) fn merge_known_agents(
+    history_seen: Vec<String>,
+    settings_ids: Vec<String>,
+) -> Vec<String> {
     let known = agentbell_core::event::known_agent_ids();
     let mut ids = history_seen;
     for id in settings_ids {
-        if known.contains(&id.as_str()) && !ids.iter().any(|item| *item == id) {
+        if known.contains(&id.as_str()) && !ids.contains(&id) {
             ids.push(id);
         }
     }
@@ -1737,22 +1886,28 @@ pub(crate) fn merge_known_agents(history_seen: Vec<String>, settings_ids: Vec<St
 /// 用户才有地方取消屏蔽或摘掉专属音。合并按已知名单顺序去重，行序稳定。
 /// 没接入过任何助手时返回空列表，设置页整块只留「运行出错时弹卡片」开关。
 #[tauri::command]
-pub fn connected_agents(state: tauri::State<'_, Arc<AppState>>) -> Vec<AgentInfo> {
+pub async fn connected_agents(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<AgentInfo>, String> {
     // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
     // 不读真实历史。
-    let path = state.history_file.lock().unwrap().clone();
-    let seen = crate::history::agents_seen(&path);
-    let settings = state.settings.lock().unwrap();
-    let mut extra: Vec<String> = settings.muted_agents.clone();
-    extra.extend(settings.agent_sound_files.keys().cloned());
-    drop(settings);
-    merge_known_agents(seen, extra)
+    let path = crate::state::lock_or_recover(&state.history_file).clone();
+    let extra: Vec<String> = {
+        let settings = crate::state::lock_or_recover(&state.settings);
+        let mut extra = settings.muted_agents.clone();
+        extra.extend(settings.agent_sound_files.keys().cloned());
+        extra
+    };
+    let seen = tauri::async_runtime::spawn_blocking(move || crate::history::agents_seen(&path))
+        .await
+        .unwrap_or_default();
+    Ok(merge_known_agents(seen, extra)
         .into_iter()
         .map(|id| AgentInfo {
             name: agentbell_core::event::agent_display_name(&id).to_string(),
             id,
         })
-        .collect()
+        .collect())
 }
 
 /// 设置页「接入过的项目」一行（第 1 波按项目目录屏蔽）的数据。
@@ -1770,18 +1925,26 @@ pub struct ProjectInfo {
 /// （见 [`merge_project_dirs`]），同一目录只出一行。一个都没有时返回空列表，
 /// 设置页整块不出现。
 #[tauri::command]
-pub fn connected_projects(state: tauri::State<'_, Arc<AppState>>) -> Vec<ProjectInfo> {
+pub async fn connected_projects(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Vec<ProjectInfo>, String> {
     // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
     // 不读真实历史。
-    let path = state.history_file.lock().unwrap().clone();
-    let muted = state.settings.lock().unwrap().muted_projects.clone();
-    let cwds = merge_project_dirs(crate::history::projects_seen(&path), muted);
-    cwds.into_iter()
+    let path = crate::state::lock_or_recover(&state.history_file).clone();
+    let muted = crate::state::lock_or_recover(&state.settings)
+        .muted_projects
+        .clone();
+    let seen = tauri::async_runtime::spawn_blocking(move || crate::history::projects_seen(&path))
+        .await
+        .unwrap_or_default();
+    let cwds = merge_project_dirs(seen, muted);
+    Ok(cwds
+        .into_iter()
         .map(|cwd| ProjectInfo {
             name: agentbell_core::util::project_name(&cwd),
             cwd,
         })
-        .collect()
+        .collect())
 }
 
 /// 「普通提醒停留时长」只认这几档（2.1）：5/8/15/30 秒，0 表示不自动收起。
@@ -1836,11 +1999,7 @@ fn clamp_usage_poll_mins(mins: u32) -> u32 {
 /// 整对一起回到默认 20/10，保证「5 ≤ 第二档 < 第一档 ≤ 50」永远成立。
 /// 返回 (第一档, 第二档)。
 fn clamp_usage_tiers(tier1: u32, tier2: u32) -> (u32, u32) {
-    let tier1 = if (5..=50).contains(&tier1) {
-        tier1
-    } else {
-        20
-    };
+    let tier1 = if (5..=50).contains(&tier1) { tier1 } else { 20 };
     let tier2 = if (5..=50).contains(&tier2) && tier2 < tier1 {
         tier2
     } else {
@@ -1915,94 +2074,31 @@ impl HistoryMessageTruncate {
 /// 推给卡片页面——切换后马上能看到效果。
 #[tauri::command]
 pub fn save_settings(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     settings: Settings,
 ) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     let started = Instant::now();
-    let previous = state.settings.lock().unwrap().clone();
-    let result = apply_settings(state.inner().as_ref(), &previous, settings);
+    let applied = {
+        let _guard = crate::state::lock_or_recover(settings_mutation_lock());
+        let previous = crate::state::lock_or_recover(&state.settings).clone();
+        apply_settings(state.inner().as_ref(), &previous, settings)?;
+        crate::state::lock_or_recover(&state.settings).clone()
+    };
+    prune_unused_sounds(&applied);
     let elapsed = started.elapsed();
     if elapsed > Duration::from_millis(50) {
         crate::pipe::log(&format!("save_settings slow {}ms", elapsed.as_millis()));
     }
-    result
+    Ok(())
 }
 
 /// 把一份新设置完整落到位（保存与恢复默认共用，第 4 波抽出）：数值校验回档、
 /// 提示音路径失效清理、屏蔽目录归一化、开机自启差异登记，以及位置、常驻指示、
 /// 主题、快捷键、弹窗密度这些「改完立刻生效」的联动，最后后台写盘。
-/// 好处是「恢复默认设置」与手动保存走完全同一套生效流程——卡片位置、界面
-/// 主题、常驻指示、全局快捷键在恢复后同样立刻归位，不留下半生效状态。
 fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> Result<(), String> {
-    next.voice_volume = next.voice_volume.clamp(0, 100);
-    next.voice_rate = next.voice_rate.clamp(-10, 10);
-    next.sound_volume = next.sound_volume.clamp(1, 100);
-    next.auto_hide_secs = clamp_auto_hide_secs(next.auto_hide_secs);
-    next.presence_idle_mins = clamp_presence_idle_mins(next.presence_idle_mins);
-    next.mask_timeout_mins = clamp_mask_timeout_mins(next.mask_timeout_mins);
-    next.small_task_threshold_secs = clamp_small_task_threshold_secs(next.small_task_threshold_secs);
-    next.usage_poll_mins = clamp_usage_poll_mins(next.usage_poll_mins);
-    let (usage_tier1, usage_tier2) = clamp_usage_tiers(next.usage_tier1, next.usage_tier2);
-    next.usage_tier1 = usage_tier1;
-    next.usage_tier2 = usage_tier2;
-    next.rapid_repeat_threshold = clamp_rapid_repeat_threshold(next.rapid_repeat_threshold);
-    next.bar_linger_secs = clamp_bar_linger_secs(next.bar_linger_secs);
-    next.history_keep_days = clamp_history_keep_days(next.history_keep_days);
-    next.quick_mute_mins = clamp_quick_mute_mins(next.quick_mute_mins);
-    for mins in [
-        &mut next.quiet_start_min,
-        &mut next.quiet_end_min,
-        &mut next.dnd_start_min,
-        &mut next.dnd_end_min,
-    ] {
-        *mins = (*mins).min(1439);
-    }
-    // 嗓音没选（或存了空串）都当「系统默认人声」处理。
-    if next.voice_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        next.voice_id = None;
-    }
-    // 自定义提示音的副本可能被用户手动删掉：路径失效就当没设过，回到系统默认音。
-    // 全局音与三档分事件音同样对待。
-    for path in [
-        &mut next.sound_file,
-        &mut next.sound_file_completed,
-        &mut next.sound_file_needs_input,
-        &mut next.sound_file_error,
-    ] {
-        if let Some(p) = path.as_deref() {
-            if !std::path::Path::new(p).is_file() {
-                *path = None;
-            }
-        }
-    }
-    // 助手专属音的副本同理：失效就当没配过，落回「事件档位 → 全局」的既有顺序。
-    next
-        .agent_sound_files
-        .retain(|_, path| std::path::Path::new(path).is_file());
-
-    // 按项目目录屏蔽（第 1 波）：存盘前把目录写法归一化（统一大小写与斜杠方向、
-    // 去尾斜杠、合并连续斜杠），去掉空串并去重——磁盘上永远是规范形态，
-    // 与命中判定（project_dir_muted）同一套口径。
-    let mut projects: Vec<String> = next
-        .muted_projects
-        .iter()
-        .map(|p| normalize_dir_path(p))
-        .filter(|p| !p.is_empty())
-        .collect();
-    projects.sort();
-    projects.dedup();
-    next.muted_projects = projects;
-
-    // 按关键词屏蔽（第 6 波 mute-keywords）：存盘前清洗屏蔽词——再拆分隔符、
-    // 去空白、剔空词、按小写去重，磁盘上永远是规范形态，与命中判定
-    // （muted_keyword_hit）同一套口径。
-    next.muted_keywords = sanitize_muted_keywords(next.muted_keywords);
-
-    // 终端匹配的补充程序名（第 7 波）：存盘前清洗——去空白、转小写、补 .exe
-    // 后缀、剔空条目、去重，磁盘上永远是规范形态，与匹配判定同一套口径。
-    next.terminal_extra_exes = sanitize_exe_names(next.terminal_extra_exes);
-    // 优先切回终端的助手清单（第 7 波）：同样清洗成小写规范形态。
-    next.terminal_first_agents = sanitize_agent_ids(next.terminal_first_agents);
+    next.sanitize();
 
     if next.autostart != previous.autostart {
         let result = if next.autostart {
@@ -2016,44 +2112,36 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     }
 
     let position_changed = next.position != previous.position;
-    // 换了落点屏幕（2.3）时同样立刻把挂着的卡片挪过去，与换位置同一体验。
     let screen_changed = next.card_screen != previous.card_screen;
-    // 常驻提醒指示三件套（4.1/4.2/4.5）的开关变化：立即生效——关掉的窗口当场
-    // 收起不留幽灵，开着的当场按当前状态点亮。
-    let indicators_changed = next.indicator_tray_badge != previous.indicator_tray_badge
+    let tray_badge_changed = next.indicator_tray_badge != previous.indicator_tray_badge;
+    let indicators_changed = tray_badge_changed
         || next.indicator_edge_glow != previous.indicator_edge_glow
         || next.indicator_capsule != previous.indicator_capsule;
-    // 胶囊位置（形态细节 2）变化：立即把胶囊挪到新角落（开关开着时才真的在屏上，
-    // 关着时同步是空动作）。
     let capsule_pos_changed = next.capsule_position != previous.capsule_position;
-    // 提醒界面主题（形态细节 3）变化：立即推给卡片/细横条、遮罩与胶囊三个自绘页面。
     let theme_changed = next.ui_theme != previous.ui_theme;
-    // 全局快捷键（本批）变化：立即按新绑定重挂——先解绑旧键再绑新键，改动即时生效；
-    // 新键位被系统或其他程序占用时由 sync 记流水账，设置页按状态标注「键位被占用」。
     let hotkeys_changed = next.hotkey_open_list != previous.hotkey_open_list
         || next.hotkey_toggle_pause != previous.hotkey_toggle_pause
         || next.hotkey_toggle_mute != previous.hotkey_toggle_mute;
-    // 弹窗密度（第 3 波 card-density）变化：立即推新档给卡片页面——挂着的卡片
-    // 可见时页面按新档重排量高并回调 resize_card（宿主按新宽度与高度上限重摆），
-    // 隐藏时页面记住档位，下次展示直接按新档排。
     let density_changed = next.card_density != previous.card_density;
-    // 减弱动态效果（第 7 波 reduce-motion）变化：立即推给卡片、遮罩与光晕
-    // 三个自绘页面，切换即时生效。
     let reduce_motion_changed = next.reduce_motion != previous.reduce_motion;
-    // 防窥或屏蔽清单（按助手/按项目/关键词）变化：主界面的列表要跟着藏或露
-    // 项目名与正文，推送一条刷新让页面重新取数重画（三区工作台）。
     let privacy_changed = next.privacy_hide_details != previous.privacy_hide_details
         || next.muted_agents != previous.muted_agents
         || next.muted_projects != previous.muted_projects
         || next.muted_keywords != previous.muted_keywords;
-    // 界面语言（第 2 波多语言）变化：换托盘菜单与悬停提示、窗口标题、常驻
-    // 窗口文案，已挂着的卡片/列表/遮罩按新语言重推（apply_language 内部做）。
+    let quota_changed = next.usage_alert != previous.usage_alert
+        || next.usage_poll_mins != previous.usage_poll_mins
+        || next.usage_tier1 != previous.usage_tier1
+        || next.usage_tier2 != previous.usage_tier2
+        || next.usage_scope != previous.usage_scope
+        || next.usage_reset_notify != previous.usage_reset_notify;
     let language_changed = next.ui_language != previous.ui_language;
-    *state.settings.lock().unwrap() = next.clone();
+    *crate::state::lock_or_recover(&state.settings) = next.clone();
     if position_changed || screen_changed {
         crate::win::reanchor_card(state);
     }
-    if indicators_changed || capsule_pos_changed {
+    if tray_badge_changed {
+        state.refresh_indicators();
+    } else if indicators_changed || capsule_pos_changed {
         crate::indicators::sync(state);
     }
     if theme_changed {
@@ -2071,6 +2159,9 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
     if privacy_changed {
         crate::win::main_refresh(state, "privacy");
     }
+    if quota_changed {
+        state.quota_notify.notify_one();
+    }
     if language_changed {
         crate::win::apply_language(state);
     }
@@ -2079,26 +2170,34 @@ fn apply_settings(state: &AppState, previous: &Settings, mut next: Settings) -> 
 }
 
 /// 设置页「恢复默认设置」（第 4 波 settings-reset-defaults）：全部配置恢复为
-/// 出厂默认值并立即同步生效，走与手动保存完全一致的生效流程（见
-/// [`apply_settings`]）。开机自启同样恢复为默认的「开」——此前手动关掉自启的
-/// 用户会被重新登记，二次确认文案里已写明这一点。返回恢复后的完整默认设置，
-/// 界面直接用它整页重画，不必再发一轮读取请求。
+/// 出厂默认值并立即同步生效，走与手动保存完全一致的生效流程。
 #[tauri::command]
-pub fn reset_settings(state: tauri::State<'_, Arc<AppState>>) -> Result<Settings, String> {
-    let previous = state.settings.lock().unwrap().clone();
-    let defaults = Settings::default();
-    apply_settings(state.inner().as_ref(), &previous, defaults.clone())?;
+pub fn reset_settings(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
+    let applied = {
+        let _guard = crate::state::lock_or_recover(settings_mutation_lock());
+        let previous = crate::state::lock_or_recover(&state.settings).clone();
+        let defaults = Settings::default();
+        apply_settings(state.inner().as_ref(), &previous, defaults)?;
+        crate::state::lock_or_recover(&state.settings).clone()
+    };
+    prune_unused_sounds(&applied);
     crate::pipe::log("settings reset to defaults");
-    Ok(defaults)
+    Ok(settings_value_with_langs(&applied))
 }
 
 /// 设置页「清空历史记录」（第 4 波 history-clear）：安全清空留底文件内容，
-/// 返回清掉的条数。只动留底文件——设置、内存里的待处理列表、诊断流水账
-/// 一概不动；清空期间到达的新提醒照常留底，不会被写花（与追加写共用
-/// 同一把进程内写锁）。
+/// 返回清掉的条数。
 #[tauri::command]
-pub fn clear_history(state: tauri::State<'_, Arc<AppState>>) -> usize {
-    state.history_clear()
+pub fn clear_history(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<usize, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(state.history_clear())
 }
 
 /// 设置页「导出历史记录 · CSV 表格」（第 8 波 history-export）：读全量留底
@@ -2108,8 +2207,10 @@ pub fn clear_history(state: tauri::State<'_, Arc<AppState>>) -> usize {
 /// 用户取消返回 None。
 #[tauri::command]
 pub async fn export_history_csv(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
+    crate::win::require_settings_window(&window)?;
     use agentbell_core::i18n::{t, t1, Key};
     let state = state.inner().clone();
     let lang = state.effective_language();
@@ -2125,7 +2226,7 @@ pub async fn export_history_csv(
         let content = crate::history::history_csv(&entries, lang);
         let Some(target) = filedlg::save_file(
             lang,
-            &t(Key::DlgTitleExportHistoryCsv, lang),
+            t(Key::DlgTitleExportHistoryCsv, lang),
             &name,
             "csv",
             Key::FilterCsv,
@@ -2149,8 +2250,10 @@ pub async fn export_history_csv(
 /// 别的工具或留档比对。其余口径与 CSV 导出一致。
 #[tauri::command]
 pub async fn export_history_json(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
+    crate::win::require_settings_window(&window)?;
     use agentbell_core::i18n::{t, t1, Key};
     let state = state.inner().clone();
     let lang = state.effective_language();
@@ -2166,7 +2269,7 @@ pub async fn export_history_json(
         let content = crate::history::history_json(&entries);
         let Some(target) = filedlg::save_file(
             lang,
-            &t(Key::DlgTitleExportHistoryJson, lang),
+            t(Key::DlgTitleExportHistoryJson, lang),
             &name,
             "json",
             Key::FilterJson,
@@ -2189,16 +2292,25 @@ pub async fn export_history_json(
 /// 第 2 波三语），选中的音频复制进数据目录，返回副本路径。用户取消返回
 /// None；其余失败（格式不支持、文件太大、复制失败）带原因给界面显示。
 #[tauri::command]
-pub async fn pick_sound_file(state: tauri::State<'_, Arc<AppState>>) -> Result<Option<String>, String> {
+pub async fn pick_sound_file(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    crate::win::require_settings_window(&window)?;
     use agentbell_core::i18n::{t1, Key};
     let lang = state.effective_language();
-    let picked = tauri::async_runtime::spawn_blocking(move || crate::sound::pick(lang))
+    let stored =
+        tauri::async_runtime::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+            let Some(src) = crate::sound::pick(lang)? else {
+                return Ok(None);
+            };
+            Ok(Some(crate::sound::store(&src, lang)?))
+        })
         .await
         .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
-    let Some(src) = picked else {
+    let Some(stored) = stored else {
         return Ok(None);
     };
-    let stored = crate::sound::store(&src, lang)?;
     crate::pipe::log(&format!("sound custom path={}", stored.display()));
     Ok(Some(stored.to_string_lossy().into_owned()))
 }
@@ -2206,8 +2318,14 @@ pub async fn pick_sound_file(state: tauri::State<'_, Arc<AppState>>) -> Result<O
 /// 设置页「试听」：只放提示音（不念语音），且不看提示音开关——点了就是要听。
 /// `path` 用于试听刚选好、还没保存的文件；不传就按当前设置放。
 #[tauri::command]
-pub fn preview_sound(state: tauri::State<'_, Arc<AppState>>, path: Option<String>) {
+pub fn preview_sound(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    path: Option<String>,
+) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     state.preview_sound(path);
+    Ok(())
 }
 
 /// 设置页「试念一句」：按界面当前选的嗓音、语速与音量念一句示例（3.9）。
@@ -2224,8 +2342,13 @@ pub fn preview_voice(
 
 /// 设置页「打开历史记录」：与托盘菜单的「历史提醒」走同一入口（4.6 第一步）。
 #[tauri::command]
-pub fn open_history_view(state: tauri::State<'_, Arc<AppState>>) {
+pub fn open_history_view(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     state.open_history();
+    Ok(())
 }
 
 /// 设置页「快捷键」各行的注册状态（本批）：动作 → 是否已成功注册。
@@ -2240,8 +2363,12 @@ pub fn hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Valu
 /// 带语种标识，第 4 波）——界面据此在下拉里区分语种，不再只列中文人声。
 /// 朗读接口在本机枚举，全程不联网；枚举失败返回空列表，界面据此隐藏该选项。
 #[tauri::command]
-pub fn list_voices() -> Vec<crate::audio::VoiceInfo> {
-    crate::audio::list_supported_voices()
+pub async fn list_voices() -> Result<Vec<crate::audio::VoiceInfo>, String> {
+    Ok(
+        tauri::async_runtime::spawn_blocking(crate::audio::list_supported_voices)
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 /// 设置页右下角「发送测试提醒」：按当前设置弹一张卡片，方便预览位置。
@@ -2397,16 +2524,19 @@ pub fn settings_open_pending_list(state: tauri::State<'_, Arc<AppState>>) {
 /// （留底、设置、备份都在那里），方便自查与清理。打开失败只记运行流水账，
 /// 不打断界面。
 #[tauri::command]
-pub fn open_data_folder() {
+pub fn open_data_folder(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     let dir = agentbell_core::paths::data_dir();
     let opened = crate::win::open_external_public(dir.to_string_lossy().as_ref());
     crate::pipe::log(&format!(
         "open data folder path={} ok={opened}",
         dir.display()
     ));
+    Ok(())
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
@@ -2418,8 +2548,13 @@ mod tests {
 
     /// 页面分两段：`<script>` 之前是标记（样式与界面结构），之后是脚本。
     fn settings_markup_and_script() -> (&'static str, &'static str) {
-        let (markup, rest) = SETTINGS_HTML.split_once("<script>").expect("设置页要有脚本");
-        let script = rest.split_once("</script>").map(|(body, _)| body).unwrap_or(rest);
+        let (markup, rest) = SETTINGS_HTML
+            .split_once("<script>")
+            .expect("设置页要有脚本");
+        let script = rest
+            .split_once("</script>")
+            .map(|(body, _)| body)
+            .unwrap_or(rest);
         (markup, script)
     }
 
@@ -2477,7 +2612,10 @@ mod tests {
             let start = markup
                 .find(&marker)
                 .unwrap_or_else(|| panic!("绑定的分段控件 #{seg} 不在页面里"));
-            let end = markup[start..].find("</div>").unwrap_or(markup.len() - start) + start;
+            let end = markup[start..]
+                .find("</div>")
+                .unwrap_or(markup.len() - start)
+                + start;
             let block = &markup[start..end];
             assert!(block.contains("data-v="), "分段控件 #{seg} 没有任何选项");
         }
@@ -2491,7 +2629,10 @@ mod tests {
         pages.dedup();
         let mut expected: Vec<&str> = SETTINGS_PAGE_IDS.to_vec();
         expected.sort_unstable();
-        assert_eq!(pages, expected, "页面里的分类页与后台 SETTINGS_PAGE_IDS 不一致");
+        assert_eq!(
+            pages, expected,
+            "页面里的分类页与后台 SETTINGS_PAGE_IDS 不一致"
+        );
     }
 
     #[test]
@@ -2500,7 +2641,10 @@ mod tests {
         assert_eq!(normalize_settings_page("data"), "data");
         assert_eq!(normalize_settings_page("general"), "general");
         assert_eq!(normalize_settings_page(""), SETTINGS_PAGE_IDS[0]);
-        assert_eq!(normalize_settings_page("no-such-page"), SETTINGS_PAGE_IDS[0]);
+        assert_eq!(
+            normalize_settings_page("no-such-page"),
+            SETTINGS_PAGE_IDS[0]
+        );
     }
 
     #[test]
@@ -2511,7 +2655,10 @@ mod tests {
         views.dedup();
         let mut expected: Vec<&str> = MAIN_VIEW_IDS.to_vec();
         expected.sort_unstable();
-        assert_eq!(views, expected, "页面里的一级视图与后台 MAIN_VIEW_IDS 不一致");
+        assert_eq!(
+            views, expected,
+            "页面里的一级视图与后台 MAIN_VIEW_IDS 不一致"
+        );
 
         // 每个一级视图都要同时有一级导航按钮（.rail-btn）和视图容器（.view）。
         for view in MAIN_VIEW_IDS {
@@ -2970,7 +3117,13 @@ mod tests {
     #[test]
     fn settings_page_footer_default_hint_fits_smallest_window() {
         let (_, script) = settings_markup_and_script();
-        for (lang, max_chars) in [("zh_cn", 16), ("zh_tw", 16), ("en", 34), ("ja", 18), ("es", 21)] {
+        for (lang, max_chars) in [
+            ("zh_cn", 16),
+            ("zh_tw", 16),
+            ("en", 34),
+            ("ja", 18),
+            ("es", 21),
+        ] {
             let value = i18n_pack_value(script, lang, "save_hint_default");
             let len = value.chars().count();
             assert!(
@@ -3028,7 +3181,13 @@ mod tests {
         );
         // 五个语言选项的名字保持各自母语写法（不进词典），切错语言也认得出来；
         // 「跟随系统」一项随界面语言翻译。
-        for native in [">简体中文<", ">繁體中文<", ">English<", ">日本語<", ">Español<"] {
+        for native in [
+            ">简体中文<",
+            ">繁體中文<",
+            ">English<",
+            ">日本語<",
+            ">Español<",
+        ] {
             assert!(
                 sel_block.contains(native),
                 "语言选项应保持母语写法：{native}"
@@ -3148,10 +3307,14 @@ mod tests {
         }
         let snapshot = status_snapshot(&state);
         assert_eq!(snapshot["dnd"], true);
-        let secs = snapshot["dnd_remaining_secs"].as_u64().expect("应有剩余秒数");
+        let secs = snapshot["dnd_remaining_secs"]
+            .as_u64()
+            .expect("应有剩余秒数");
         assert!(secs > 0 && secs <= 120, "剩余应在窗口长度内，实际 {secs}");
         assert_eq!(snapshot["quiet"], true);
-        let secs = snapshot["quiet_remaining_secs"].as_u64().expect("应有剩余秒数");
+        let secs = snapshot["quiet_remaining_secs"]
+            .as_u64()
+            .expect("应有剩余秒数");
         assert!(secs > 0 && secs <= 120, "剩余应在窗口长度内，实际 {secs}");
     }
 
@@ -3169,7 +3332,10 @@ mod tests {
             "bottom_right",
         ] {
             let parsed: Position = name.parse().map_err(|_| ()).expect(name);
-            assert_eq!(serde_json::to_string(&parsed).unwrap(), format!("\"{name}\""));
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                format!("\"{name}\"")
+            );
         }
         assert!("nope".parse::<Position>().is_err());
     }
@@ -3225,7 +3391,11 @@ mod tests {
         }
         // 旁路送来的界外值回到默认 20 秒。
         for bad in [0, 1, 5, 15, 30, 45, 100] {
-            assert_eq!(clamp_small_task_threshold_secs(bad), 20, "{bad} 应回落到 20");
+            assert_eq!(
+                clamp_small_task_threshold_secs(bad),
+                20,
+                "{bad} 应回落到 20"
+            );
         }
     }
 
@@ -3245,7 +3415,10 @@ mod tests {
         assert_eq!(settings.voice_volume, 55);
         assert!(settings.autostart);
         assert!(!settings.notify_errors);
-        assert!(settings.sound_file.is_none(), "旧文件没有这一项，应回到系统默认音");
+        assert!(
+            settings.sound_file.is_none(),
+            "旧文件没有这一项，应回到系统默认音"
+        );
     }
 
     /// 自定义提示音要能存进 settings.json 再读回来。
@@ -3281,7 +3454,8 @@ mod tests {
 
         let mut settings = Settings::default();
         settings.voice_scope = VoiceScope::ImportantOnly;
-        settings.voice_id = Some(r"HKLM\SOFTWARE\Microsoft\Speech\Voices\Tokens\TTS_MS_ZH-CN_HUIHUI_11.0".into());
+        settings.voice_id =
+            Some(r"HKLM\SOFTWARE\Microsoft\Speech\Voices\Tokens\TTS_MS_ZH-CN_HUIHUI_11.0".into());
         settings.voice_rate = 5;
         settings.sound_file_needs_input = Some(r"C:\sounds\confirm.wav".into());
         settings.quiet_enabled = true;
@@ -3316,7 +3490,11 @@ mod tests {
         assert!(settings.realert);
         assert_eq!(settings.auto_hide_secs, 8, "停留时长默认 8 秒");
         assert!(!settings.needs_input_auto_hide, "待确认卡片默认常驻");
-        assert_eq!(settings.normal_style, NormalStyle::Card, "普通级别默认弹完整卡片");
+        assert_eq!(
+            settings.normal_style,
+            NormalStyle::Card,
+            "普通级别默认弹完整卡片"
+        );
         assert_eq!(
             settings.replay_mode,
             ReplayMode::Normal,
@@ -3371,7 +3549,11 @@ mod tests {
     #[test]
     fn replay_settings_roundtrip() {
         let settings = Settings::default();
-        assert_eq!(settings.replay_mode, ReplayMode::Normal, "默认：重要全补、普通补 1 小时");
+        assert_eq!(
+            settings.replay_mode,
+            ReplayMode::Normal,
+            "默认：重要全补、普通补 1 小时"
+        );
         assert_eq!(settings.notify_replay_window, NotifyReplayWindow::OneHour);
 
         let mut settings = Settings::default();
@@ -3380,7 +3562,10 @@ mod tests {
         let raw = serde_json::to_string(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.replay_mode, ReplayMode::ImportantOnly);
-        assert_eq!(parsed.notify_replay_window, NotifyReplayWindow::TwentyFourHours);
+        assert_eq!(
+            parsed.notify_replay_window,
+            NotifyReplayWindow::TwentyFourHours
+        );
 
         let mut settings = Settings::default();
         settings.replay_mode = ReplayMode::None;
@@ -3404,7 +3589,10 @@ mod tests {
             "不认识的档位值应导致整份设置解析失败，由 load() 回到默认值兜底"
         );
         assert_eq!(Settings::default().replay_mode, ReplayMode::Normal);
-        assert_eq!(Settings::default().notify_replay_window, NotifyReplayWindow::OneHour);
+        assert_eq!(
+            Settings::default().notify_replay_window,
+            NotifyReplayWindow::OneHour
+        );
     }
 
     // ---------------- 卡片落点屏幕 / 提示音音量（2.3 / 2.4） ----------------
@@ -3426,7 +3614,11 @@ mod tests {
     #[test]
     fn defaults_follow_mouse_and_windows_volume() {
         let settings = Settings::default();
-        assert_eq!(settings.card_screen, CardScreen::FollowMouse, "默认跟随鼠标");
+        assert_eq!(
+            settings.card_screen,
+            CardScreen::FollowMouse,
+            "默认跟随鼠标"
+        );
         assert_eq!(
             settings.sound_volume_mode,
             SoundVolumeMode::FollowSystem,
@@ -3461,7 +3653,10 @@ mod tests {
             "不认识的档位值应导致整份设置解析失败"
         );
         assert_eq!(Settings::default().card_screen, CardScreen::FollowMouse);
-        assert_eq!(Settings::default().sound_volume_mode, SoundVolumeMode::FollowSystem);
+        assert_eq!(
+            Settings::default().sound_volume_mode,
+            SoundVolumeMode::FollowSystem
+        );
     }
 
     /// Default 里不能有 I/O：serde 每次反序列化都会先构造一次默认值。
@@ -3531,7 +3726,10 @@ mod tests {
                 ..Settings::default()
             };
             let json = serde_json::to_string(&settings).unwrap();
-            assert!(json.contains(&format!(r#""ui_language":"{code}""#)), "{json}");
+            assert!(
+                json.contains(&format!(r#""ui_language":"{code}""#)),
+                "{json}"
+            );
             let back: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(back.ui_language, lang);
         }
@@ -3556,7 +3754,10 @@ mod tests {
                 }
                 Lang::En => {
                     assert_eq!(missing, "The background executable was not found");
-                    assert!(unsupported.to_lowercase().contains("startup"), "{unsupported}");
+                    assert!(
+                        unsupported.to_lowercase().contains("startup"),
+                        "{unsupported}"
+                    );
                 }
                 Lang::Ja => {
                     assert_eq!(missing, "バックグラウンド実行ファイルが見つかりません");
@@ -3564,7 +3765,10 @@ mod tests {
                 }
                 Lang::Es => {
                     assert_eq!(missing, "No se encontró el ejecutable en segundo plano");
-                    assert!(unsupported.to_lowercase().contains("inicio automático"), "{unsupported}");
+                    assert!(
+                        unsupported.to_lowercase().contains("inicio automático"),
+                        "{unsupported}"
+                    );
                 }
             }
             let system = autostart_error_text(AutostartFailure::System("reg failed".into()), lang);
@@ -3657,7 +3861,10 @@ mod tests {
     #[test]
     fn indicator_defaults_keep_current_behavior() {
         let settings = Settings::default();
-        assert!(settings.indicator_tray_badge, "托盘角标默认开（现状行为不变）");
+        assert!(
+            settings.indicator_tray_badge,
+            "托盘角标默认开（现状行为不变）"
+        );
         assert!(!settings.indicator_edge_glow, "边缘光晕默认关");
         assert!(!settings.indicator_capsule, "悬浮胶囊默认关");
     }
@@ -3692,9 +3899,16 @@ mod tests {
     #[test]
     fn mask_and_alert_style_defaults() {
         let settings = Settings::default();
-        assert!(!settings.mask_enabled, "超时全屏提醒默认关（最后一级干预慎用）");
+        assert!(
+            !settings.mask_enabled,
+            "超时全屏提醒默认关（最后一级干预慎用）"
+        );
         assert_eq!(settings.mask_timeout_mins, 5, "超时档默认 5 分钟");
-        assert_eq!(settings.alert_style, AlertStyle::Card, "提醒形式默认弹卡片（现状）");
+        assert_eq!(
+            settings.alert_style,
+            AlertStyle::Card,
+            "提醒形式默认弹卡片（现状）"
+        );
     }
 
     #[test]
@@ -4095,7 +4309,10 @@ mod tests {
             serde_json::from_str::<Settings>(raw).is_err(),
             "不认识的档位值应导致整份设置解析失败"
         );
-        assert_eq!(Settings::default().capsule_position, CapsulePosition::BottomRight);
+        assert_eq!(
+            Settings::default().capsule_position,
+            CapsulePosition::BottomRight
+        );
         assert_eq!(Settings::default().ui_theme, UiTheme::FollowSystem);
     }
 
@@ -4119,9 +4336,7 @@ mod tests {
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.card_click_action, CardClickAction::Workspace);
         assert!(parsed.ack_double_click);
-        assert!(
-            raw.contains("card_click_action") && raw.contains("ack_double_click")
-        );
+        assert!(raw.contains("card_click_action") && raw.contains("ack_double_click"));
 
         let mut settings = Settings::default();
         settings.card_click_action = CardClickAction::Ack;
@@ -4148,7 +4363,10 @@ mod tests {
             serde_json::from_str::<Settings>(raw).is_err(),
             "不认识的档位值应导致整份设置解析失败"
         );
-        assert_eq!(Settings::default().card_click_action, CardClickAction::Session);
+        assert_eq!(
+            Settings::default().card_click_action,
+            CardClickAction::Session
+        );
     }
 
     // ---------------- 历史保留与脱敏（本次任务 1/2） ----------------
@@ -4172,7 +4390,10 @@ mod tests {
                 .expect("旧版设置文件应能解析");
         assert!(settings.history_keep);
         assert_eq!(settings.history_keep_days, 7);
-        assert_eq!(settings.history_message_truncate, HistoryMessageTruncate::Full);
+        assert_eq!(
+            settings.history_message_truncate,
+            HistoryMessageTruncate::Full
+        );
     }
 
     #[test]
@@ -4185,7 +4406,10 @@ mod tests {
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
         assert!(!parsed.history_keep);
         assert_eq!(parsed.history_keep_days, 30);
-        assert_eq!(parsed.history_message_truncate, HistoryMessageTruncate::Chars50);
+        assert_eq!(
+            parsed.history_message_truncate,
+            HistoryMessageTruncate::Chars50
+        );
         assert!(
             raw.contains("history_keep")
                 && raw.contains("history_keep_days")
@@ -4211,7 +4435,11 @@ mod tests {
     fn history_message_truncate_steps() {
         use HistoryMessageTruncate::{Chars100, Chars50, Full, TypeOnly};
         let long = "字".repeat(300);
-        assert_eq!(Full.apply_to_message(&long).chars().count(), 300, "完整原样");
+        assert_eq!(
+            Full.apply_to_message(&long).chars().count(),
+            300,
+            "完整原样"
+        );
         assert_eq!(Chars100.apply_to_message(&long).chars().count(), 100);
         assert_eq!(Chars50.apply_to_message(&long).chars().count(), 50);
         assert_eq!(TypeOnly.apply_to_message(&long), "", "只留类型说明清空");
@@ -4294,9 +4522,10 @@ mod tests {
         );
 
         // 绑定对象缺字段（手改文件只写了一半）时各字段取默认，不整份报废。
-        let settings: Settings =
-            serde_json::from_str(r#"{ "position": "top_left", "hotkey_open_list": { "enabled": true } }"#)
-                .expect("缺 combo 字段的绑定应能解析");
+        let settings: Settings = serde_json::from_str(
+            r#"{ "position": "top_left", "hotkey_open_list": { "enabled": true } }"#,
+        )
+        .expect("缺 combo 字段的绑定应能解析");
         assert!(settings.hotkey_open_list.enabled);
         assert_eq!(settings.hotkey_open_list.combo, HotkeyCombo::None);
     }
@@ -4341,7 +4570,11 @@ mod tests {
         assert!(settings.notify_completed, "任务完成提醒默认开（现状）");
         assert!(settings.notify_notify, "普通通报提醒默认开（现状）");
         assert!(settings.muted_projects.is_empty(), "项目屏蔽默认空清单");
-        assert_eq!(settings.ack_scope, AckScope::All, "知道了默认清空全部（现状）");
+        assert_eq!(
+            settings.ack_scope,
+            AckScope::All,
+            "知道了默认清空全部（现状）"
+        );
         assert_eq!(
             settings.suppressed_alert,
             SuppressedAlertBehavior::KeepSilent,
@@ -4376,20 +4609,14 @@ mod tests {
         assert!(!parsed.notify_completed && !parsed.notify_notify);
         assert_eq!(parsed.muted_projects.len(), 2);
         assert_eq!(parsed.ack_scope, AckScope::Current);
-        assert_eq!(
-            parsed.suppressed_alert,
-            SuppressedAlertBehavior::KeepSound
-        );
+        assert_eq!(parsed.suppressed_alert, SuppressedAlertBehavior::KeepSound);
         assert!(raw.contains("notify_completed") && raw.contains("muted_projects"));
 
         let mut settings = Settings::default();
         settings.suppressed_alert = SuppressedAlertBehavior::Replace;
         let raw = serde_json::to_string(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
-        assert_eq!(
-            parsed.suppressed_alert,
-            SuppressedAlertBehavior::Replace
-        );
+        assert_eq!(parsed.suppressed_alert, SuppressedAlertBehavior::Replace);
     }
 
     /// 目录写法归一化（第 1 波）：大小写、正反斜杠、尾斜杠、连续斜杠、首尾
@@ -4405,7 +4632,11 @@ mod tests {
             r"e:\proj\a",
             "合并连续斜杠、去首尾空白"
         );
-        assert_eq!(normalize_dir_path(r"E:\项目\目录"), r"e:\项目\目录", "中文路径原样保留");
+        assert_eq!(
+            normalize_dir_path(r"E:\项目\目录"),
+            r"e:\项目\目录",
+            "中文路径原样保留"
+        );
         assert_eq!(normalize_dir_path(""), "");
         assert_eq!(normalize_dir_path(r"\\"), "", "纯斜杠归一为空串");
         assert_eq!(
@@ -4453,14 +4684,21 @@ mod tests {
             vec![r"E:\ProjA".to_string()],
             vec![r"d:\gone-project".to_string()],
         );
-        assert_eq!(merged, vec![r"E:\ProjA".to_string(), r"d:\gone-project".to_string()]);
+        assert_eq!(
+            merged,
+            vec![r"E:\ProjA".to_string(), r"d:\gone-project".to_string()]
+        );
 
         // 大小写与斜杠方向不同的写法也算同一个目录。
         let merged = merge_project_dirs(
             vec![r"E:\ProjA\".to_string()],
             vec![r#"e:/proja/"#.to_string()],
         );
-        assert_eq!(merged, vec![r"E:\ProjA\".to_string()], "不同写法同一目录只出一行");
+        assert_eq!(
+            merged,
+            vec![r"E:\ProjA\".to_string()],
+            "不同写法同一目录只出一行"
+        );
 
         // 清单里的空串与纯斜杠条目不进结果。
         let merged = merge_project_dirs(vec![], vec![String::new(), r#"\\"#.to_string()]);
@@ -4550,8 +4788,14 @@ mod tests {
             serde_json::from_str::<Settings>(raw).is_err(),
             "不认识的档位值应导致整份设置解析失败"
         );
-        assert_eq!(Settings::default().voice_speech_format, VoiceSpeechFormat::Standard);
-        assert_eq!(Settings::default().voice_queue_mode, VoiceQueueMode::Sequential);
+        assert_eq!(
+            Settings::default().voice_speech_format,
+            VoiceSpeechFormat::Standard
+        );
+        assert_eq!(
+            Settings::default().voice_queue_mode,
+            VoiceQueueMode::Sequential
+        );
     }
 
     // ---------------- 第 3 波两项：防窥模式 / 弹窗密度 ----------------
@@ -4562,7 +4806,10 @@ mod tests {
     #[test]
     fn wave3_privacy_and_density_defaults_keep_current_behavior() {
         let settings = Settings::default();
-        assert!(!settings.privacy_hide_details, "防窥模式默认关（现状完整显示）");
+        assert!(
+            !settings.privacy_hide_details,
+            "防窥模式默认关（现状完整显示）"
+        );
         assert_eq!(
             settings.card_density,
             CardDensity::Standard,
@@ -4596,7 +4843,7 @@ mod tests {
         let raw = serde_json::to_string(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.card_density, CardDensity::Large);
-        assert_eq!(parsed.privacy_hide_details, false);
+        assert!(!parsed.privacy_hide_details);
     }
 
     /// 手改设置文件写进不认识的密度档位时与其他封闭选项同一路数：
@@ -4624,13 +4871,19 @@ mod tests {
         assert_eq!((cw, ch), (320.0, 140.0));
         assert!(cw < 380.0 && ch < 178.0, "紧凑档卡片要更窄更矮");
         assert_eq!(CardDensity::Compact.bar_size(), (320.0, 38.0));
-        assert!(CardDensity::Compact.card_max_height() < 460.0, "紧凑档高度上限收窄");
+        assert!(
+            CardDensity::Compact.card_max_height() < 460.0,
+            "紧凑档高度上限收窄"
+        );
 
         let (lw, lh) = CardDensity::Large.card_size();
         assert_eq!((lw, lh), (460.0, 220.0));
         assert!(lw > 380.0 && lh > 178.0, "大字档卡片要更宽更高");
         assert_eq!(CardDensity::Large.bar_size(), (460.0, 50.0));
-        assert!(CardDensity::Large.card_max_height() > 460.0, "大字档高度上限放宽，防止文字被裁");
+        assert!(
+            CardDensity::Large.card_max_height() > 460.0,
+            "大字档高度上限放宽，防止文字被裁"
+        );
 
         // 档位名与页面 data-density 一一对应，不认识的值不会出现。
         assert_eq!(CardDensity::Compact.page_name(), "compact");
@@ -4661,7 +4914,10 @@ mod tests {
         let raw = serde_json::to_string(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.tray_click_action, TrayClickAction::TogglePause);
-        assert!(raw.contains("tray_click_action"), "字段名应原样写进设置文件");
+        assert!(
+            raw.contains("tray_click_action"),
+            "字段名应原样写进设置文件"
+        );
     }
 
     /// 手改设置文件写进不认识的托盘动作档位时与其他封闭选项同一路数：
@@ -4673,7 +4929,10 @@ mod tests {
             serde_json::from_str::<Settings>(raw).is_err(),
             "不认识的档位值应导致整份设置解析失败"
         );
-        assert_eq!(Settings::default().tray_click_action, TrayClickAction::Smart);
+        assert_eq!(
+            Settings::default().tray_click_action,
+            TrayClickAction::Smart
+        );
     }
 
     /// 恢复默认设置（第 4 波 settings-reset-defaults）：改乱一批会即时生效的
@@ -4681,10 +4940,8 @@ mod tests {
     /// 回到出厂默认。autostart 保持与默认一致，不在这份检查里碰注册表。
     #[test]
     fn reset_defaults_restores_factory_settings_through_apply() {
-        let dir = std::env::temp_dir().join(format!(
-            "agentbell-reset-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-reset-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let (audio_tx, _audio_rx) = std::sync::mpsc::channel();
         let state = AppState::new(audio_tx);
@@ -4706,7 +4963,8 @@ mod tests {
             };
             s.muted_projects = vec![r"E:\proj".into()];
             s.muted_agents = vec!["zcode".into()];
-            s.agent_sound_files.insert("zcode".into(), r"C:\sounds\z.wav".into());
+            s.agent_sound_files
+                .insert("zcode".into(), r"C:\sounds\z.wav".into());
             s.tray_click_action = TrayClickAction::History;
             s.privacy_hide_details = true;
             s.dnd_enabled = true;
@@ -4838,7 +5096,10 @@ mod tests {
     #[test]
     fn sound_voice_gap_durations_match_options() {
         assert_eq!(SoundVoiceGap::None.duration(), Duration::ZERO, "默认不停顿");
-        assert_eq!(SoundVoiceGap::HalfSecond.duration(), Duration::from_millis(500));
+        assert_eq!(
+            SoundVoiceGap::HalfSecond.duration(),
+            Duration::from_millis(500)
+        );
         assert_eq!(SoundVoiceGap::OneSecond.duration(), Duration::from_secs(1));
         assert_eq!(
             SoundVoiceGap::OneAndHalfSeconds.duration(),
@@ -4907,7 +5168,10 @@ mod tests {
         settings.usage_reset_notify = true;
         let raw = serde_json::to_string(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed.muted_keywords, vec!["巡检报告".to_string(), "deploy check".to_string()]);
+        assert_eq!(
+            parsed.muted_keywords,
+            vec!["巡检报告".to_string(), "deploy check".to_string()]
+        );
         assert!(parsed.usage_reset_notify);
         assert!(
             raw.contains("muted_keywords") && raw.contains("usage_reset_notify"),
@@ -4922,7 +5186,12 @@ mod tests {
     fn sanitize_muted_keywords_trims_splits_and_drops_empty() {
         // 常规清洗：首尾空白、空词、大小写重复都处理。
         assert_eq!(
-            sanitize_muted_keywords(vec!["  巡检报告  ".into(), "巡检报告".into(), "".into(), "   ".into()]),
+            sanitize_muted_keywords(vec![
+                "  巡检报告  ".into(),
+                "巡检报告".into(),
+                "".into(),
+                "   ".into()
+            ]),
             vec!["巡检报告".to_string()],
             "去空白、去重、剔空词"
         );
@@ -4934,7 +5203,11 @@ mod tests {
         // 词条里还夹着分隔符：界面已拆好，这里兜住手改配置文件的整串写法。
         assert_eq!(
             sanitize_muted_keywords(vec!["巡检, deploy check\n每日报告".into()]),
-            vec!["巡检".to_string(), "deploy check".to_string(), "每日报告".to_string()],
+            vec![
+                "巡检".to_string(),
+                "deploy check".to_string(),
+                "每日报告".to_string()
+            ],
             "词条里的逗号与换行再拆一次"
         );
         assert_eq!(
@@ -4943,7 +5216,10 @@ mod tests {
             "中文逗号同样当分隔符"
         );
         // 关键边界：纯分隔符输入得到空清单——绝不留下空词去匹配空字符串。
-        assert_eq!(sanitize_muted_keywords(vec![",".into(), "，\n".into()]), Vec::<String>::new());
+        assert_eq!(
+            sanitize_muted_keywords(vec![",".into(), "，\n".into()]),
+            Vec::<String>::new()
+        );
         assert!(sanitize_muted_keywords(vec![]).is_empty());
     }
 
@@ -5038,7 +5314,11 @@ mod tests {
     #[test]
     fn sanitize_exe_names_trims_lowercases_and_appends_exe() {
         assert_eq!(
-            sanitize_exe_names(vec!["  Idea64.exe  ".into(), "warp".into(), "WARP.EXE".into()]),
+            sanitize_exe_names(vec![
+                "  Idea64.exe  ".into(),
+                "warp".into(),
+                "WARP.EXE".into()
+            ]),
             vec!["idea64.exe".to_string(), "warp.exe".to_string()],
             "转小写、补后缀、去重"
         );
@@ -5183,10 +5463,16 @@ mod tests {
         // 自启随本机：导入文件里是开，本机是关 → 保持关；反向同样。
         let mut imported = Settings::default();
         imported.voice_id = Some("voice-a".into());
-        assert!(!prepare_imported(imported, false, &voices).autostart, "自启保持本机现状（关）");
+        assert!(
+            !prepare_imported(imported, false, &voices).autostart,
+            "自启保持本机现状（关）"
+        );
         let mut imported = Settings::default();
         imported.autostart = false;
-        assert!(prepare_imported(imported, true, &voices).autostart, "自启保持本机现状（开）");
+        assert!(
+            prepare_imported(imported, true, &voices).autostart,
+            "自启保持本机现状（开）"
+        );
 
         // 人声：本机列表里有 → 原样保留（含首尾空白也修剪后比对）。
         let imported = prepare_imported(
@@ -5230,7 +5516,11 @@ mod tests {
             true,
             &[],
         );
-        assert_eq!(imported.voice_id, Some("voice-b".into()), "列表拿不到时保留原值");
+        assert_eq!(
+            imported.voice_id,
+            Some("voice-b".into()),
+            "列表拿不到时保留原值"
+        );
 
         // 没配过人声的导入文件照常保持没有。
         let imported = prepare_imported(Settings::default(), true, &voices);
@@ -5244,8 +5534,10 @@ mod tests {
     fn prepare_imported_keeps_english_and_traditional_chinese_voices() {
         // 模拟的本机名单：简中 Huihui、繁中 Hanhan、英文 Zira 风格标识各一个。
         let voices = vec![
-            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0".to_string(),
-            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0".to_string(),
+            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0"
+                .to_string(),
+            "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0"
+                .to_string(),
             "HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0".to_string(),
         ];
         let keep = |voice_id: &str| {
@@ -5261,21 +5553,27 @@ mod tests {
         };
         // 简中 / 繁中 / 英文人声标识都原样保留。
         assert_eq!(
-            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0").as_deref(),
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0")
+                .as_deref(),
             Some("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-CN_HUIHUI_11.0"),
             "简中人声应保留"
         );
         assert_eq!(
-            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0").as_deref(),
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0")
+                .as_deref(),
             Some("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_ZH-TW_HANHAN_11.0"),
             "繁中人声应保留（不得因「只认中文人声」被清）"
         );
         assert_eq!(
-            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0").as_deref(),
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0")
+                .as_deref(),
             Some("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_MS_EN-US_ZIRA_11.0"),
             "英文人声应保留"
         );
         // 名单之外的人声照常退回系统默认。
-        assert!(keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_JA_JP_HARUKA_11.0").is_none());
+        assert!(
+            keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_JA_JP_HARUKA_11.0")
+                .is_none()
+        );
     }
 }

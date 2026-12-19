@@ -1,6 +1,6 @@
 ---
 name: agentbell-notify
-description: 任务完成、需要用户确认或执行出错时，通过本机 AgentBell 发出强提醒（置顶卡片 + 提示音 + 中文语音）。也用于静音、查询状态、确认待处理提醒。适用于 WorkBuddy、ZCode、Claude Code、Codex、Qoder、Trae、DSH 等智能体。用户抱怨「智能体干完活我不知道」时优先使用。
+description: 任务完成、需要用户确认或执行出错时，通过本机 AgentBell 发出强提醒（置顶卡片 + 提示音 + 随界面语言的语音播报）。也用于静音、查询状态、确认待处理提醒。适用于 WorkBuddy、ZCode、Claude Code、Codex、Qoder、Trae、DSH 等智能体。用户抱怨「智能体干完活我不知道」时优先使用。
 ---
 
 # AgentBell 强提醒
@@ -53,7 +53,7 @@ WorkBuddy 与 ZCode 接入时会登记 `agentbell` MCP 服务。WorkBuddy 中工
   --cwd "E:\Work\demo"
 ```
 
-或把 `%LOCALAPPDATA%\Programs\AgentBell` 加入 PATH 后直接调用 `agentbell-cli`；macOS / Linux 用数据目录下的 `agentbell-cli`。
+或把 `%LOCALAPPDATA%\Programs\AgentBell` 加入 PATH 后直接调用 `agentbell-cli`；macOS / Linux 调用数据目录下的 `bin/agentbell-cli`（`~/Library/Application Support/AgentBell/bin/agentbell-cli` 或 `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`）。
 
 后台未运行时事件写入 spool，后台启动后自动补发，不会阻塞智能体。
 

@@ -4,12 +4,12 @@
 //! 各占一条，另补几条边界（指向本目录但带引号/大小写不同、没登记自启、
 //! 从别的目录运行）。
 
+#[cfg(windows)]
+use crate::parse_autostart_value;
 use crate::{
     entries_to_delete_now, late_cleanup_script, plan_uninstall_app, AutostartState, Cli,
     UninstallAppAction, UninstallAppInput,
 };
-#[cfg(windows)]
-use crate::parse_autostart_value;
 use clap::CommandFactory;
 use std::path::PathBuf;
 
@@ -113,16 +113,20 @@ fn running_from_install_dir_renames_self() {
     let exe = PathBuf::from(format!("{INSTALL_DIR}\\{CLI}"));
     let decision = plan_uninstall_app(&input(Some(exe), None, true, false, false));
     let expected_name = format!("{CLI}.old");
-    let renamed = decision
-        .actions
-        .iter()
-        .any(|a| matches!(a, UninstallAppAction::RenameSelf { to_name } if to_name == &expected_name));
+    let renamed = decision.actions.iter().any(
+        |a| matches!(a, UninstallAppAction::RenameSelf { to_name } if to_name == &expected_name),
+    );
     assert!(renamed, "从安装目录运行时计划里必须有自我改名");
     let leftover_ok = decision.actions.iter().any(|a| match a {
-        UninstallAppAction::DeleteInstallDir { leftover } => leftover.as_deref() == Some(&expected_name),
+        UninstallAppAction::DeleteInstallDir { leftover } => {
+            leftover.as_deref() == Some(&expected_name)
+        }
         _ => false,
     });
-    assert!(leftover_ok, "删除安装目录的动作要带上本程序改名后的收尾文件");
+    assert!(
+        leftover_ok,
+        "删除安装目录的动作要带上本程序改名后的收尾文件"
+    );
 }
 
 /// 情形 3 的反面：从别的目录（如 target\release）运行时没有自我改名，直接删。
@@ -137,9 +141,10 @@ fn running_elsewhere_deletes_without_rename() {
             .any(|a| matches!(a, UninstallAppAction::RenameSelf { .. })),
         "不在安装目录运行时不得改名"
     );
-    assert!(decision.actions.iter().any(
-        |a| matches!(a, UninstallAppAction::DeleteInstallDir { leftover: None })
-    ));
+    assert!(decision
+        .actions
+        .iter()
+        .any(|a| matches!(a, UninstallAppAction::DeleteInstallDir { leftover: None })));
 }
 
 /// StopBridges（结束对话接入小进程）总是列入计划：排在 StopDaemon 之后、删除安装目录之前。
@@ -184,9 +189,15 @@ fn entries_to_delete_now_skips_only_leftover() {
         ".agentbell-backup-zcode".to_string(),
         "plugins".to_string(),
     ];
-    assert_eq!(entries_to_delete_now(&entries, "agentbell-cli.exe.old"), expect_rest);
+    assert_eq!(
+        entries_to_delete_now(&entries, "agentbell-cli.exe.old"),
+        expect_rest
+    );
     // 大小写不同也算同一个收尾文件，照样跳过。
-    assert_eq!(entries_to_delete_now(&entries, "AGENTBELL-CLI.EXE.OLD"), expect_rest);
+    assert_eq!(
+        entries_to_delete_now(&entries, "AGENTBELL-CLI.EXE.OLD"),
+        expect_rest
+    );
 }
 
 /// 收尾命令文本：两个路径都要带双引号；rmdir 不带 /s（目录非空时不强删残留）。
@@ -212,13 +223,22 @@ fn late_cleanup_script_quotes_paths_and_omits_s_flag() {
 fn no_yes_means_empty_action_list() {
     let exe = PathBuf::from(format!("{INSTALL_DIR}\\{CLI}"));
     let autostart = format!("{INSTALL_DIR}\\{DAEMON}");
-    let decision = plan_uninstall_app(&input(Some(exe.clone()), Some(&autostart), false, true, true));
+    let decision = plan_uninstall_app(&input(
+        Some(exe.clone()),
+        Some(&autostart),
+        false,
+        true,
+        true,
+    ));
     assert!(
         decision.actions.is_empty(),
         "不带 --yes 时动作清单必须为空：{:?}",
         decision.actions
     );
-    assert!(decision.renames_self, "不带 --yes 时计划仍应指出需要自我改名");
+    assert!(
+        decision.renames_self,
+        "不带 --yes 时计划仍应指出需要自我改名"
+    );
     // 同样的输入带上 --yes：清单不为空。
     let decision = plan_uninstall_app(&input(Some(exe), Some(&autostart), true, true, true));
     assert!(!decision.actions.is_empty());
@@ -235,7 +255,10 @@ fn subcommand_is_named_uninstall_app_with_three_flags() {
         .expect("uninstall-app 子命令存在");
     let args: Vec<&str> = cmd.get_arguments().map(|a| a.get_id().as_str()).collect();
     for flag in ["dry_run", "yes", "purge_data"] {
-        assert!(args.contains(&flag), "uninstall-app 缺参数 {flag}：{args:?}");
+        assert!(
+            args.contains(&flag),
+            "uninstall-app 缺参数 {flag}：{args:?}"
+        );
     }
 }
 

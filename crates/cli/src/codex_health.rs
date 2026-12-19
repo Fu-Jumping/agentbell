@@ -1,5 +1,5 @@
-use agentbell_core::paths;
 use crate::i18n_cli::{tr, trf, CliKey};
+use agentbell_core::paths;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -21,11 +21,16 @@ pub fn check(config: &Path) -> Value {
     let mut checks = Vec::new();
     let result = inspect(config, &mut checks);
     let detail = match &result {
-        Ok(()) => {
-            tr(CliKey::HealthCodexLocalValid).to_string()
-        }
+        Ok(()) => tr(CliKey::HealthCodexLocalValid).to_string(),
         Err(error) => {
-            checks.push(json!({"item": tr(CliKey::ItemBlockingReason), "ok": false, "detail": error}));
+            if !checks
+                .iter()
+                .any(|c| c.get("ok").and_then(Value::as_bool) == Some(false))
+            {
+                checks.push(
+                    json!({"item": tr(CliKey::ItemBlockingReason), "ok": false, "detail": error}),
+                );
+            }
             error.clone()
         }
     };
@@ -51,14 +56,23 @@ fn require(checks: &mut Vec<Value>, name: &str, valid: bool, detail: &str) -> Re
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let raw =
-        std::fs::read(path).map_err(|error| trf(CliKey::ErrCannotRead, &[&path.display().to_string(), &error.to_string()]))?;
-    serde_json::from_slice(&raw).map_err(|_| trf(CliKey::ErrJsonUnparseable, &[&path.display().to_string()]))
+    let raw = std::fs::read(path).map_err(|error| {
+        trf(
+            CliKey::ErrCannotRead,
+            &[&path.display().to_string(), &error.to_string()],
+        )
+    })?;
+    serde_json::from_slice(&raw)
+        .map_err(|_| trf(CliKey::ErrJsonUnparseable, &[&path.display().to_string()]))
 }
 
 fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
-    let raw = std::fs::read_to_string(config)
-        .map_err(|error| trf(CliKey::ErrCannotRead, &[&config.display().to_string(), &error.to_string()]))?;
+    let raw = std::fs::read_to_string(config).map_err(|error| {
+        trf(
+            CliKey::ErrCannotRead,
+            &[&config.display().to_string(), &error.to_string()],
+        )
+    })?;
     let settings: toml::Value = raw
         .parse()
         .map_err(|_| trf(CliKey::ErrTomlUnparseable, &[&config.display().to_string()]))?;
@@ -76,13 +90,13 @@ fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
     for feature in ["hooks", "plugins"] {
         require(
             checks,
-            tr(CliKey::CodexItemFeatureSwitch),
+            &trf(CliKey::CodexItemFeature, &[feature]),
             settings
                 .get("features")
                 .and_then(|features| features.get(feature))
                 .and_then(toml::Value::as_bool)
                 != Some(false),
-            &trf(CliKey::CodexDetailFeatureNotDisabled, &[feature])
+            &trf(CliKey::CodexDetailFeatureNotDisabled, &[feature]),
         )?;
     }
     // 接入安全网（1.3 第 12 条）：用户自己的 notify 通知程序是单槽位字段、
@@ -148,9 +162,15 @@ fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
     )?;
     let entry = matching[0];
     let authentication = entry["policy"].get("authentication");
-    require(checks, tr(CliKey::CodexItemMarketPolicy), entry["policy"]["installation"] == "AVAILABLE"
-        && authentication.map(|value| matches!(value.as_str(), Some("ON_INSTALL" | "ON_USE"))).unwrap_or(true),
-        tr(CliKey::CodexDetailPolicy))?;
+    require(
+        checks,
+        tr(CliKey::CodexItemMarketPolicy),
+        entry["policy"]["installation"] == "AVAILABLE"
+            && authentication
+                .map(|value| matches!(value.as_str(), Some("ON_INSTALL" | "ON_USE")))
+                .unwrap_or(true),
+        tr(CliKey::CodexDetailPolicy),
+    )?;
     require(
         checks,
         tr(CliKey::CodexItemPluginSource),
@@ -209,13 +229,18 @@ fn inspect(config: &Path, checks: &mut Vec<Value>) -> Result<(), String> {
             .unwrap_or(false);
         require(
             checks,
-            tr(CliKey::WbItemHookEvents),
+            &trf(CliKey::CodexItemHookEvent, &[event]),
             valid,
-            &trf(CliKey::CodexDetailHookCommand, &[event, argument])
+            &trf(CliKey::CodexDetailHookCommand, &[event, argument]),
         )?;
     }
     let cli = plugin.join(paths::cli_exe_name());
-    require(checks, "Hook CLI", cli.is_file(), &cli.to_string_lossy())?;
+    require(
+        checks,
+        tr(CliKey::CodexItemHookCli),
+        cli.is_file(),
+        &cli.to_string_lossy(),
+    )?;
     Ok(())
 }
 

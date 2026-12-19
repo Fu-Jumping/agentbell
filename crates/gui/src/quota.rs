@@ -32,12 +32,16 @@ pub fn spawn_usage_watcher(state: &Arc<AppState>) {
     let state = state.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            poll_quota_once(&state);
+            let s_clone = state.clone();
+            let _ = tokio::task::spawn_blocking(move || poll_quota_once(&s_clone)).await;
             let mins = {
-                let s = state.settings.lock().unwrap();
+                let s = crate::state::lock_or_recover(&state.settings);
                 s.usage_poll_mins.max(1)
             };
-            tokio::time::sleep(Duration::from_secs(u64::from(mins) * 60)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(u64::from(mins) * 60)) => {}
+                _ = state.quota_notify.notified() => {}
+            }
         }
     });
 }
@@ -70,7 +74,7 @@ pub fn poll_quota_from(
     now_unix: i64,
 ) -> Vec<serde_json::Value> {
     let (enabled, tier1, tier2, scope, reset_notify) = {
-        let s = state.settings.lock().unwrap();
+        let s = crate::state::lock_or_recover(&state.settings);
         (
             s.usage_alert,
             s.usage_tier1,
@@ -85,11 +89,12 @@ pub fn poll_quota_from(
     let Some(snapshot) = usage::scan_codex_quota(sessions_dir) else {
         return Vec::new();
     };
-    // 告警与恢复提醒文案按当前生效语言出（第 2 波三语）。
+    // 告警与恢复提醒文案按当前生效语言出（第 2 波五语）。
     let lang = state.effective_language();
     let mut fired = Vec::new();
-    {
-        let mut states = state.quota_alerts.lock().unwrap();
+    let mut dirty = false;
+    let snapshot_to_save = {
+        let mut states = crate::state::lock_or_recover(&state.quota_alerts);
         for window in &snapshot.windows {
             // 盯守范围外的窗口直接跳过：不评估告警，也不往武装状态表里建条目，
             // 之后把范围放开时是干净的重新武装。
@@ -98,6 +103,7 @@ pub fn poll_quota_from(
             }
             let key = usage::state_key(snapshot.agent, window.label);
             let entry = states.entry(key).or_default();
+            let before = entry.clone();
             // 恢复提醒判定放在武装评估之前：窗口轮换会清掉 fired 标记，
             // 评估之后就判不出旧周期是否告警过了。额度见底停手干等期间
             // 快照不更新，恢复时机按落盘的 last_resets_at 与当前时刻比。
@@ -111,13 +117,12 @@ pub fn poll_quota_from(
                 ));
             }
             let remaining = usage::remaining_percent(window, now_unix);
-            let Some(tier) = usage::evaluate_window(
-                entry,
-                remaining,
-                window.resets_at,
-                tier1,
-                tier2,
-            ) else {
+            let maybe_tier =
+                usage::evaluate_window(entry, remaining, window.resets_at, tier1, tier2);
+            if *entry != before {
+                dirty = true;
+            }
+            let Some(tier) = maybe_tier else {
                 continue;
             };
             fired.push(usage::quota_event_payload_lang(
@@ -131,9 +136,14 @@ pub fn poll_quota_from(
                 lang,
             ));
         }
-    }
-    if !fired.is_empty() {
-        let states = state.quota_alerts.lock().unwrap();
+        if dirty || !fired.is_empty() {
+            Some(states.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(states) = snapshot_to_save {
+        // 已释放 quota_alerts 锁后再落盘，避免磁盘 IO 堵住其他线程。
         usage::save_quota_states(states_path, &states);
     }
     for payload in &fired {
@@ -169,11 +179,7 @@ mod tests {
         *state.settings.lock().unwrap() = settings;
         *state.history_file.lock().unwrap() = dir.join("reminders.jsonl");
         {
-            state
-                .quota_alerts
-                .lock()
-                .unwrap()
-                .clear();
+            state.quota_alerts.lock().unwrap().clear();
         }
         state
     }
@@ -194,11 +200,18 @@ mod tests {
         }
         write_snapshot(&sessions, 0.0, 75.0, NOW + 48 * 3600);
         let fired = poll_quota_from(&state, &sessions, &states_path, NOW);
-        assert_eq!(fired.len(), 1, "自定 30 档下剩余 25% 应报第一档，实际 {fired:?}");
+        assert_eq!(
+            fired.len(),
+            1,
+            "自定 30 档下剩余 25% 应报第一档，实际 {fired:?}"
+        );
         let title = fired[0]["title_hint"].as_str().unwrap();
         assert!(title.contains("不足 30%"), "{title}");
         assert!(fired[0]["message"].as_str().unwrap().contains("剩余约 25%"));
-        assert!(fired[0]["message"].as_str().unwrap().contains("约 48 小时后重置"));
+        assert!(fired[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("约 48 小时后重置"));
 
         // 继续跌破第二档 15%：报第二档，标题跟自定阈值走。
         write_snapshot(&sessions, 0.0, 88.0, NOW + 48 * 3600);
@@ -248,12 +261,7 @@ mod tests {
     }
 
     /// 在临时会话目录里写一份带限额快照的 Codex 会话文件。
-    fn write_snapshot(
-        dir: &Path,
-        primary_used: f64,
-        secondary_used: f64,
-        resets: i64,
-    ) {
+    fn write_snapshot(dir: &Path, primary_used: f64, secondary_used: f64, resets: i64) {
         let day = dir.join("2026").join("11").join("28");
         std::fs::create_dir_all(&day).unwrap();
         let mut file = std::fs::File::create(day.join("rollout-test.jsonl")).unwrap();
@@ -317,7 +325,11 @@ mod tests {
         // 第二次扫描的时刻取在旧窗口过期之后、新窗口过期之前。
         write_snapshot(&sessions, 0.0, 95.0, NOW + 8 * 24 * 3600);
         let refired = poll_quota_from(&state, &sessions, &states_path, NOW + 2 * 24 * 3600);
-        assert_eq!(refired.len(), 1, "窗口重置后应重新武装并再报，实际 {refired:?}");
+        assert_eq!(
+            refired.len(),
+            1,
+            "窗口重置后应重新武装并再报，实际 {refired:?}"
+        );
         assert_eq!(refired[0]["session_id"], "adhoc-quota-codex-7d");
         let saved = usage::load_quota_states(&states_path);
         let weekly = saved.get("codex|7d").unwrap();
@@ -387,15 +399,25 @@ mod tests {
         // 推进到每周窗重置时刻之后，快照仍是旧窗口（期间没产生新快照）：
         // 应发一条恢复提醒，走标准 usage 事件入账。
         let fired = poll_quota_from(&state, &sessions, &states_path, NOW + 4200);
-        assert_eq!(fired.len(), 1, "到达重置时刻应发一条恢复提醒，实际 {fired:?}");
+        assert_eq!(
+            fired.len(),
+            1,
+            "到达重置时刻应发一条恢复提醒，实际 {fired:?}"
+        );
         assert_eq!(fired[0]["event"], "usage");
         assert_eq!(fired[0]["session_id"], "adhoc-quota-reset-codex-7d");
         assert!(fired[0]["title_hint"].as_str().unwrap().contains("已重置"));
-        assert!(fired[0]["message"].as_str().unwrap().contains("可以继续使用"));
+        assert!(fired[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("可以继续使用"));
         // 恢复提醒状态已落盘，重启不重报。
         let saved = usage::load_quota_states(&states_path);
         assert!(
-            saved.get("codex|7d").map(|s| s.notified_reset).unwrap_or(false),
+            saved
+                .get("codex|7d")
+                .map(|s| s.notified_reset)
+                .unwrap_or(false),
             "恢复提醒状态应落盘"
         );
 
@@ -444,7 +466,10 @@ mod tests {
         let fired = poll_quota_from(&state2, &sessions2, &states_path2, NOW);
         assert!(fired.is_empty(), "满额窗口不报告警");
         let fired = poll_quota_from(&state2, &sessions2, &states_path2, NOW + 4200);
-        assert!(fired.is_empty(), "没告警过的窗口不发恢复提醒，实际 {fired:?}");
+        assert!(
+            fired.is_empty(),
+            "没告警过的窗口不发恢复提醒，实际 {fired:?}"
+        );
         assert!(state2.history_entries().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);

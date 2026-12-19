@@ -17,14 +17,20 @@ const SOURCES: &[(&str, &str)] = &[
         "mcp/main.rs",
         include_str!("../../../crates/mcp/src/main.rs"),
     ),
+    (
+        "gui/pipe.rs",
+        include_str!("../../../crates/gui/src/pipe.rs"),
+    ),
+    ("gui/win.rs", include_str!("../../../crates/gui/src/win.rs")),
 ];
 
-/// 写给别的程序读的内容：插件清单与市场清单里的介绍、补丁文件开头的说明。
+/// 写给别的程序读的内容：插件清单与市场清单里的介绍、补丁文件开头的说明，以及运行期按语言替换的内部占位词。
 const ALLOWED: &[&str] = &[
     "\"AgentBell：",
     "\"AgentBell 托管本地插件市场\"",
     "\"AgentBell 强提醒接入插件\"",
     "\"# AgentBell：",
+    "\"已隐藏\"",
 ];
 
 fn is_han(c: char) -> bool {
@@ -66,30 +72,69 @@ fn user_facing_text_has_no_untranslated_chinese() {
     let mut leaks = Vec::new();
     for (name, source) in SOURCES {
         let mut in_raw = false;
-        let mut in_tests = false;
+        let mut pending_test = false;
+        let mut in_test_block = false;
+        let mut test_brace_depth: i32 = 0;
         for (index, line) in source.lines().enumerate() {
-            if in_tests {
-                // 测试模块是顶层的，收尾的花括号顶格。
-                if line == "}" {
-                    in_tests = false;
+            let trimmed = line.trim();
+            if in_test_block {
+                for ch in line.chars() {
+                    if ch == '{' {
+                        test_brace_depth += 1;
+                    } else if ch == '}' {
+                        test_brace_depth -= 1;
+                    }
+                }
+                if test_brace_depth <= 0 {
+                    in_test_block = false;
+                    test_brace_depth = 0;
                 }
                 continue;
             }
-            if line.trim() == "#[cfg(test)]" {
-                in_tests = true;
+            if pending_test {
+                if trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//") {
+                    continue;
+                }
+                if trimmed.contains('{') {
+                    pending_test = false;
+                    for ch in line.chars() {
+                        if ch == '{' {
+                            test_brace_depth += 1;
+                        } else if ch == '}' {
+                            test_brace_depth -= 1;
+                        }
+                    }
+                    if test_brace_depth > 0 {
+                        in_test_block = true;
+                    } else {
+                        test_brace_depth = 0;
+                    }
+                    continue;
+                }
+                if trimmed.ends_with(';') {
+                    // `#[cfg(test)] mod foo;` 只是模块声明，不是内联测试块。
+                    pending_test = false;
+                    continue;
+                }
+                pending_test = false;
+                continue;
+            }
+            if trimmed == "#[cfg(test)]" {
+                pending_test = true;
                 continue;
             }
             if in_raw {
                 in_raw = !line.contains("\"#");
                 continue;
             }
-            // 跨行的原始字符串（DSH 插件脚本）：从 r#" 起到收尾的 "# 整段跳过。
-            if line.contains("r#\"") && !line.contains("\"#") {
-                in_raw = true;
+            let code_part = line.split("//").next().unwrap_or("");
+            let code_trimmed = code_part.trim_start();
+            if code_trimmed.is_empty() {
                 continue;
             }
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") {
+            // 跨行的原始字符串（DSH 插件脚本）：先剥离行注释再判断 r#"，防止注释里出现 r#" 误吞后续代码。
+            if code_part.contains("r#\"") && !code_part.contains("\"#") {
+                in_raw = true;
                 continue;
             }
             for literal in string_literals(line) {

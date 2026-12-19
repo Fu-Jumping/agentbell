@@ -1,9 +1,15 @@
 use crate::state::{AppState, EventOrigin};
+use agentbell_core::i18n::{t, Key};
+use agentbell_core::ipc::MAX_IPC_BYTES;
 use agentbell_core::paths;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
+
+const MAX_PIPE_CONNECTIONS: usize = 32;
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 pub fn spawn(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
@@ -12,30 +18,151 @@ pub fn spawn(state: Arc<AppState>) {
 }
 
 #[cfg(windows)]
+fn current_user_pipe_sddl() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertSidToStringSidW(sid: *mut core::ffi::c_void, string_sid: *mut PWSTR) -> i32;
+    }
+
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            needed,
+            &mut needed,
+        );
+        let _ = CloseHandle(token);
+        if ok.is_err() {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_str = PWSTR::null();
+        if ConvertSidToStringSidW(user.User.Sid.0, &mut sid_str) == 0 {
+            return None;
+        }
+        let sid_text = sid_str.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(sid_str.0 as *mut core::ffi::c_void)));
+        sid_text.map(|sid| format!("D:P(A;;GA;;;{sid})"))
+    }
+}
+
+#[cfg(windows)]
+fn create_pipe_instance(
+    name: &str,
+    first: bool,
+    sddl: Option<&str>,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+
+    const SDDL_REVISION_1: u32 = 1;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_sd: PCWSTR,
+            string_sd_revision: u32,
+            sd: *mut PSECURITY_DESCRIPTOR,
+            sd_size: *mut u32,
+        ) -> i32;
+    }
+
+    let mut opts = tokio::net::windows::named_pipe::ServerOptions::new();
+    opts.first_pipe_instance(first).reject_remote_clients(true);
+
+    let Some(sddl) = sddl else {
+        return opts.create(name);
+    };
+
+    let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: sddl_w 以 NUL 结尾；成功返回后在本次同步调用末尾通过 LocalFree 释放。
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_w.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return opts.create(name);
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: false.into(),
+    };
+    let res = unsafe {
+        opts.create_with_security_attributes_raw(
+            name,
+            (&sa as *const SECURITY_ATTRIBUTES) as *mut core::ffi::c_void,
+        )
+    };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+    res
+}
+
+#[cfg(windows)]
 async fn server_loop(state: Arc<AppState>) {
     let name = paths::pipe_name();
-    let mut first = true;
-    loop {
-        let server = match tokio::net::windows::named_pipe::ServerOptions::new()
-            .first_pipe_instance(first)
-            .create(&name)
-        {
-            Ok(server) => server,
+    let limiter = Arc::new(Semaphore::new(MAX_PIPE_CONNECTIONS));
+    let sddl: Option<String> = current_user_pipe_sddl();
+    if sddl.is_none() {
+        log("pipe security descriptor unavailable; falling back to default DACL");
+    }
+    let mut server = loop {
+        match create_pipe_instance(&name, true, sddl.as_deref()) {
+            Ok(s) => break s,
             Err(err) => {
                 log(&format!("pipe create failed: {err}"));
                 tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    };
+    loop {
+        let connected = server.connect().await;
+        // 立刻创建下一个实例接替监听，消除连接切换瞬间的管道空窗。
+        let next = match create_pipe_instance(&name, false, sddl.as_deref()) {
+            Ok(s) => s,
+            Err(err) => {
+                log(&format!("pipe recreate failed: {err}"));
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
         };
-        first = false;
-
-        if server.connect().await.is_err() {
+        let current = std::mem::replace(&mut server, next);
+        if connected.is_err() {
             continue;
         }
-
+        let Ok(permit) = limiter.clone().try_acquire_owned() else {
+            log("pipe connection limit reached; dropping connection");
+            continue;
+        };
         let state = state.clone();
         tauri::async_runtime::spawn(async move {
-            let mut reader = BufReader::new(server);
+            let _permit = permit;
+            let mut reader = BufReader::new(current);
             serve_connection(&state, &mut reader).await;
         });
     }
@@ -43,8 +170,10 @@ async fn server_loop(state: Arc<AppState>) {
 
 #[cfg(unix)]
 async fn server_loop(state: Arc<AppState>) {
+    use std::os::unix::fs::PermissionsExt;
     let path = paths::socket_path();
     let _ = paths::ensure_dirs();
+    let limiter = Arc::new(Semaphore::new(MAX_PIPE_CONNECTIONS));
     // 上一实例崩溃可能残留 socket 文件；连接失败则清掉重建。
     if path.exists() && tokio::net::UnixStream::connect(&path).await.is_err() {
         let _ = std::fs::remove_file(&path);
@@ -56,11 +185,17 @@ async fn server_loop(state: Arc<AppState>) {
             return;
         }
     };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
+                let Ok(permit) = limiter.clone().try_acquire_owned() else {
+                    log("socket connection limit reached; dropping connection");
+                    continue;
+                };
                 let state = state.clone();
                 tauri::async_runtime::spawn(async move {
+                    let _permit = permit;
                     let mut reader = BufReader::new(stream);
                     serve_connection(&state, &mut reader).await;
                 });
@@ -73,28 +208,70 @@ async fn server_loop(state: Arc<AppState>) {
     }
 }
 
-/// 一问一答：读一行请求，回一行响应。
-/// 整体限时限 5 秒：半连接/僵死客户端不会长期占用管道实例。
+/// 一问一答：有上限地读一行请求，在阻塞线程池中处理同步 IO/窗口操作，再回一行响应。
+/// quit 指令在响应 flush 之后才退出进程，确保命令行端收到 ok: true。
 async fn serve_connection(
-    state: &AppState,
+    state: &Arc<AppState>,
     reader: &mut BufReader<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
 ) {
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         let mut line = String::new();
-        if reader.read_line(&mut line).await.is_ok() && !line.trim().is_empty() {
-            let response = handle_line(state, line.trim());
-            let _ = reader.write_all(format!("{response}\n").as_bytes()).await;
+        let n = (&mut *reader)
+            .take((MAX_IPC_BYTES + 1) as u64)
+            .read_line(&mut line)
+            .await;
+        let Ok(bytes_read) = n else {
+            return;
+        };
+        if bytes_read == 0 {
+            return;
+        }
+        if line.len() > MAX_IPC_BYTES {
+            let err_resp = json!({"v": 1, "ok": false, "error": "request too large"}).to_string();
+            let _ = reader.write_all(format!("{err_resp}\n").as_bytes()).await;
             let _ = reader.flush().await;
+            return;
+        }
+        let trimmed = line.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let state_clone = state.clone();
+        let (response, should_quit) = match tokio::task::spawn_blocking(move || {
+            handle_line_with_quit(&state_clone, &trimmed)
+        })
+        .await
+        {
+            Ok(pair) => pair,
+            Err(_) => (
+                json!({"v": 1, "ok": false, "error": "internal error"}).to_string(),
+                false,
+            ),
+        };
+        let _ = reader.write_all(format!("{response}\n").as_bytes()).await;
+        let _ = reader.flush().await;
+        if should_quit {
+            if let Some(app) = state.app.get() {
+                app.exit(0);
+            }
         }
     })
     .await;
 }
 
+#[cfg(test)]
 fn handle_line(state: &AppState, line: &str) -> String {
+    handle_line_with_quit(state, line).0
+}
+
+fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
     let payload: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(err) => {
-            return json!({"v": 1, "ok": false, "error": format!("bad json: {err}")}).to_string();
+            return (
+                json!({"v": 1, "ok": false, "error": format!("bad json: {err}")}).to_string(),
+                false,
+            );
         }
     };
 
@@ -102,53 +279,73 @@ fn handle_line(state: &AppState, line: &str) -> String {
     let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
 
     match kind {
-        "event" => state.handle_event(payload, EventOrigin::Live).to_string(),
+        "event" => (
+            state.handle_event(payload, EventOrigin::Live).to_string(),
+            false,
+        ),
         "command" => {
             let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
             match action {
-                "status" => json!({
-                    "v": 1,
-                    "id": id,
-                    "ok": true,
-                    "version": agentbell_core::VERSION,
-                    "pending": state.pending(),
-                    "pending_items": state.pending_summaries(),
-                    "muted": state.is_muted(),
-                    "mute_remaining_secs": state.mute_remaining_secs(),
-                    "current": state.current_summary(),
-                })
-                .to_string(),
+                "status" => (
+                    json!({
+                        "v": 1,
+                        "id": id,
+                        "ok": true,
+                        "version": agentbell_core::VERSION,
+                        "pending": state.pending(),
+                        "pending_items": state.pending_summaries(),
+                        "muted": state.is_muted(),
+                        "mute_remaining_secs": state.mute_remaining_secs(),
+                        "current": state.current_summary(),
+                    })
+                    .to_string(),
+                    false,
+                ),
                 "ack" | "dismiss" => {
                     state.ack_all(&format!("pipe:{action}"));
-                    json!({"v": 1, "id": id, "ok": true}).to_string()
+                    (json!({"v": 1, "id": id, "ok": true}).to_string(), false)
                 }
                 "ack_one" => {
-                    let target = payload.get("target_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let target = payload
+                        .get("target_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     if target.is_empty() {
-                        json!({"v": 1, "id": id, "ok": false, "error": "missing target_id"}).to_string()
+                        (
+                            json!({"v": 1, "id": id, "ok": false, "error": "missing target_id"})
+                                .to_string(),
+                            false,
+                        )
                     } else {
                         state.dismiss(target, "pipe:ack_one");
-                        json!({"v": 1, "id": id, "ok": true}).to_string()
+                        (json!({"v": 1, "id": id, "ok": true}).to_string(), false)
                     }
                 }
                 "list" => {
-                    // 三区工作台：list 指令改为打开主界面「列表 · 待处理」页签
-                    // （与 agentbell-cli open list pending 等价）。
                     state.open_pending_list();
-                    json!({"v": 1, "id": id, "ok": true, "count": state.pending()}).to_string()
+                    (
+                        json!({"v": 1, "id": id, "ok": true, "count": state.pending()}).to_string(),
+                        false,
+                    )
                 }
-                // 三区工作台：打开主界面并落到指定视图/页签（agentbell-cli open
-                // 走这里）。视图与页签只认固定名单，空/缺省＝按上次停留的落点。
                 "open" => {
+                    let lang = state.effective_language();
                     let view = payload.get("view").and_then(|v| v.as_str());
                     let tab = payload.get("tab").and_then(|v| v.as_str());
-                    if let Err(err) = crate::win::check_open_args(view, tab) {
-                        json!({"v": 1, "id": id, "ok": false, "error": err}).to_string()
+                    if let Err(err) = crate::win::check_open_args_lang(view, tab, lang) {
+                        (
+                            json!({"v": 1, "id": id, "ok": false, "error": err}).to_string(),
+                            false,
+                        )
                     } else if let Some(app) = state.app.get() {
                         crate::win::open_main(app, view, tab);
-                        json!({"v": 1, "id": id, "ok": true}).to_string()
+                        (json!({"v": 1, "id": id, "ok": true}).to_string(), false)
                     } else {
-                        json!({"v": 1, "id": id, "ok": false, "error": "后台界面还没就绪，稍后再试"}).to_string()
+                        (
+                            json!({"v": 1, "id": id, "ok": false, "error": t(Key::PipeUiNotReady, lang)})
+                                .to_string(),
+                            false,
+                        )
                     }
                 }
                 "mute" => {
@@ -160,38 +357,60 @@ fn handle_line(state: &AppState, line: &str) -> String {
                             state.mute_remaining_secs().unwrap_or(0)
                         }
                     };
-                    json!({"v": 1, "id": id, "ok": true, "mute_remaining_secs": remaining}).to_string()
+                    (
+                        json!({"v": 1, "id": id, "ok": true, "mute_remaining_secs": remaining})
+                            .to_string(),
+                        false,
+                    )
                 }
                 "unmute" => {
                     state.mute_for_minutes(0);
-                    json!({"v": 1, "id": id, "ok": true, "muted": false}).to_string()
+                    (
+                        json!({"v": 1, "id": id, "ok": true, "muted": false}).to_string(),
+                        false,
+                    )
                 }
                 "test" => {
                     state.emit_test();
-                    json!({"v": 1, "id": id, "ok": true}).to_string()
+                    (json!({"v": 1, "id": id, "ok": true}).to_string(), false)
                 }
                 "show" => {
                     state.show_last();
-                    json!({"v": 1, "id": id, "ok": true}).to_string()
+                    (json!({"v": 1, "id": id, "ok": true}).to_string(), false)
                 }
                 "quit" => {
                     log("command quit");
-                    if let Some(app) = state.app.get() {
-                        app.exit(0);
-                    }
-                    json!({"v": 1, "id": id, "ok": true}).to_string()
+                    (json!({"v": 1, "id": id, "ok": true}).to_string(), true)
                 }
-                _ => json!({"v": 1, "id": id, "ok": false, "error": "unknown action"}).to_string(),
+                _ => (
+                    json!({"v": 1, "id": id, "ok": false, "error": "unknown action"}).to_string(),
+                    false,
+                ),
             }
         }
-        _ => json!({"v": 1, "ok": false, "error": "unknown kind"}).to_string(),
+        _ => (
+            json!({"v": 1, "ok": false, "error": "unknown kind"}).to_string(),
+            false,
+        ),
     }
 }
 
 pub fn log(message: &str) {
-    let _ = paths::ensure_dirs();
-    let line = format!("{} {message}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    static DIRS_READY: OnceLock<()> = OnceLock::new();
+    DIRS_READY.get_or_init(|| {
+        let _ = paths::ensure_dirs();
+    });
+    let line = format!(
+        "{} {message}\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
     let path = paths::logs_dir().join("gui.log");
+    // 日志超过 5 MiB 时轮转成 gui.log.1，防止长期运行无限膨胀。
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
+        let backup = paths::logs_dir().join("gui.log.1");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&path, &backup);
+    }
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -203,6 +422,7 @@ pub fn log(message: &str) {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::state::AppState;
@@ -214,36 +434,68 @@ mod tests {
     fn open_action_parses_and_reports() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let state = AppState::new(tx);
-        *state.settings.lock().unwrap() = crate::settings::Settings::default();
+        let mut s = crate::settings::Settings::default();
+        s.ui_language = crate::settings::UiLanguage::ZhCn;
+        *state.settings.lock().unwrap() = s;
 
         // 名单内的组合：参数合法，但测试环境没有界面句柄，如实回「未就绪」。
-        let ok_view = handle_line(&state, r#"{"v":1,"kind":"command","id":"o1","action":"open","view":"list","tab":"history"}"#);
+        let ok_view = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"o1","action":"open","view":"list","tab":"history"}"#,
+        );
         let parsed: Value = serde_json::from_str(&ok_view).unwrap();
         assert_eq!(parsed["ok"], false);
-        assert!(parsed["error"].as_str().unwrap().contains("就绪"), "合法参数但无句柄，回未就绪：{parsed}");
+        assert!(
+            parsed["error"].as_str().unwrap().contains("就绪"),
+            "合法参数但无句柄，回未就绪：{parsed}"
+        );
 
         // 名单外的视图：直接回错误并指出名单。
-        let bad_view = handle_line(&state, r#"{"v":1,"kind":"command","id":"o2","action":"open","view":"home"}"#);
+        let bad_view = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"o2","action":"open","view":"home"}"#,
+        );
         let parsed: Value = serde_json::from_str(&bad_view).unwrap();
         assert_eq!(parsed["ok"], false);
-        assert!(parsed["error"].as_str().unwrap().contains("视图"), "{parsed}");
+        assert!(
+            parsed["error"].as_str().unwrap().contains("视图"),
+            "{parsed}"
+        );
 
         // 名单外的页签：同样回错误。
-        let bad_tab = handle_line(&state, r#"{"v":1,"kind":"command","id":"o3","action":"open","view":"list","tab":"done"}"#);
+        let bad_tab = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"o3","action":"open","view":"list","tab":"done"}"#,
+        );
         let parsed: Value = serde_json::from_str(&bad_tab).unwrap();
         assert_eq!(parsed["ok"], false);
-        assert!(parsed["error"].as_str().unwrap().contains("页签"), "{parsed}");
+        assert!(
+            parsed["error"].as_str().unwrap().contains("页签"),
+            "{parsed}"
+        );
 
         // 不给参数（打开主界面按上次落点）：参数合法，走到「未就绪」这一步。
-        let no_args = handle_line(&state, r#"{"v":1,"kind":"command","id":"o4","action":"open"}"#);
+        let no_args = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"o4","action":"open"}"#,
+        );
         let parsed: Value = serde_json::from_str(&no_args).unwrap();
-        assert!(parsed["error"].as_str().unwrap().contains("就绪"), "{parsed}");
+        assert!(
+            parsed["error"].as_str().unwrap().contains("就绪"),
+            "{parsed}"
+        );
 
         // 空串与带前后空格的合法名：校验按「不指定 / 合法名」放行（同 win.rs
         // 的落点清洗口径），走到「未就绪」这一步，而不是被当无效值拦截。
         for (label, body) in [
-            ("空串视图", r#"{"v":1,"kind":"command","id":"o5","action":"open","view":"","tab":""}"#),
-            ("带空格合法名", r#"{"v":1,"kind":"command","id":"o6","action":"open","view":" list ","tab":" history "}"#),
+            (
+                "空串视图",
+                r#"{"v":1,"kind":"command","id":"o5","action":"open","view":"","tab":""}"#,
+            ),
+            (
+                "带空格合法名",
+                r#"{"v":1,"kind":"command","id":"o6","action":"open","view":" list ","tab":" history "}"#,
+            ),
         ] {
             let out = handle_line(&state, body);
             let parsed: Value = serde_json::from_str(&out).unwrap();
@@ -262,7 +514,10 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let state = AppState::new(tx);
         *state.settings.lock().unwrap() = crate::settings::Settings::default();
-        let out = handle_line(&state, r#"{"v":1,"kind":"command","id":"l1","action":"list"}"#);
+        let out = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"l1","action":"list"}"#,
+        );
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["count"], 0);

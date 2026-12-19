@@ -87,7 +87,9 @@ pub enum CliKey {
     CodexDetailPolicy,
     CodexDetailSourceLocal,
     CodexDetailUserNotify,
-    CodexItemFeatureSwitch,
+    CodexItemFeature,
+    CodexItemHookCli,
+    CodexItemHookEvent,
     CodexItemManifest,
     CodexItemMarketName,
     CodexItemMarketPath,
@@ -98,6 +100,7 @@ pub enum CliKey {
     CodexItemPluginSource,
     CodexItemUserNotify,
     DaemonDownDetail,
+    DoctorDetailTraeCcBoth,
     DoctorErrorLine,
     DoctorFail,
     DoctorFixLine,
@@ -116,7 +119,6 @@ pub enum CliKey {
     ErrCopyFailed,
     ErrCreateBackupDirFailed,
     ErrCreateDirFailed,
-    ErrCreateSkillDirFailed,
     ErrDaemonNotRunning,
     ErrDaemonUnreachable,
     ErrDeleteDirFailed,
@@ -135,8 +137,8 @@ pub enum CliKey {
     ErrHooksNotObject,
     ErrIllegalPath,
     ErrInstallFailed,
+    ErrInvalidEvent,
     ErrJsonUnparseable,
-    ErrLocateCli,
     ErrLocateExe,
     ErrLocateExeDir,
     ErrMarketPluginsNotArray,
@@ -154,9 +156,7 @@ pub enum CliKey {
     ErrPluginPathMissing,
     ErrProgramTimeout,
     ErrReadFailed,
-    ErrReadProgramOutputFailed,
     ErrRenameSelfFailed,
-    ErrReplaceFailed,
     ErrReplaceFailedName,
     ErrReplaceFailedOldKept,
     ErrRestoreFailed,
@@ -174,7 +174,6 @@ pub enum CliKey {
     ErrWritePathFailed,
     ErrWriteSkillFailed,
     ErrZcodeNotFound,
-    ErrZcodeUninstallNoDryRun,
     FixBackupBroken,
     FixCodexCheck,
     FixInstallDshFirst,
@@ -210,7 +209,9 @@ pub enum CliKey {
     HelpCmdUnmute,
     HelpCmdUsage,
     HelpDryRun,
+    HelpHookEvent,
     HelpHookDumpStdin,
+    HelpInstallProfile,
     HelpInstallDumpStdin,
     HelpOpenTab,
     HelpOpenView,
@@ -232,6 +233,7 @@ pub enum CliKey {
     ItemBlockingReason,
     ItemDaemonProcess,
     ItemDataDir,
+    ItemInstallDir,
     NameColonDetail,
     NoteBackupExpired,
     NoteNoManagedEntries,
@@ -248,6 +250,7 @@ pub enum CliKey {
     UaInstallDirMissing,
     UaNeedYes,
     UaPurgeRefused,
+    UaPurgeWarnPlugins,
     UaRenameSelf,
     UaStopBridges,
     UaStopDaemon,
@@ -279,7 +282,7 @@ pub enum CliKey {
     ZcodeDetailNotConnected,
     ZcodeDetailPass,
 }
- 
+
 impl CliKey {
     /// 全部词条（自动检查遍历用；与枚举一一对应）。只有自动检查用到，平时不编进程序。
     #[cfg(test)]
@@ -357,7 +360,9 @@ impl CliKey {
         CliKey::CodexDetailPolicy,
         CliKey::CodexDetailSourceLocal,
         CliKey::CodexDetailUserNotify,
-        CliKey::CodexItemFeatureSwitch,
+        CliKey::CodexItemFeature,
+        CliKey::CodexItemHookCli,
+        CliKey::CodexItemHookEvent,
         CliKey::CodexItemManifest,
         CliKey::CodexItemMarketName,
         CliKey::CodexItemMarketPath,
@@ -368,6 +373,7 @@ impl CliKey {
         CliKey::CodexItemPluginSource,
         CliKey::CodexItemUserNotify,
         CliKey::DaemonDownDetail,
+        CliKey::DoctorDetailTraeCcBoth,
         CliKey::DoctorErrorLine,
         CliKey::DoctorFail,
         CliKey::DoctorFixLine,
@@ -386,7 +392,6 @@ impl CliKey {
         CliKey::ErrCopyFailed,
         CliKey::ErrCreateBackupDirFailed,
         CliKey::ErrCreateDirFailed,
-        CliKey::ErrCreateSkillDirFailed,
         CliKey::ErrDaemonNotRunning,
         CliKey::ErrDaemonUnreachable,
         CliKey::ErrDeleteDirFailed,
@@ -405,8 +410,8 @@ impl CliKey {
         CliKey::ErrHooksNotObject,
         CliKey::ErrIllegalPath,
         CliKey::ErrInstallFailed,
+        CliKey::ErrInvalidEvent,
         CliKey::ErrJsonUnparseable,
-        CliKey::ErrLocateCli,
         CliKey::ErrLocateExe,
         CliKey::ErrLocateExeDir,
         CliKey::ErrMarketPluginsNotArray,
@@ -424,9 +429,7 @@ impl CliKey {
         CliKey::ErrPluginPathMissing,
         CliKey::ErrProgramTimeout,
         CliKey::ErrReadFailed,
-        CliKey::ErrReadProgramOutputFailed,
         CliKey::ErrRenameSelfFailed,
-        CliKey::ErrReplaceFailed,
         CliKey::ErrReplaceFailedName,
         CliKey::ErrReplaceFailedOldKept,
         CliKey::ErrRestoreFailed,
@@ -444,7 +447,6 @@ impl CliKey {
         CliKey::ErrWritePathFailed,
         CliKey::ErrWriteSkillFailed,
         CliKey::ErrZcodeNotFound,
-        CliKey::ErrZcodeUninstallNoDryRun,
         CliKey::FixBackupBroken,
         CliKey::FixCodexCheck,
         CliKey::FixInstallDshFirst,
@@ -480,7 +482,9 @@ impl CliKey {
         CliKey::HelpCmdUnmute,
         CliKey::HelpCmdUsage,
         CliKey::HelpDryRun,
+        CliKey::HelpHookEvent,
         CliKey::HelpHookDumpStdin,
+        CliKey::HelpInstallProfile,
         CliKey::HelpInstallDumpStdin,
         CliKey::HelpOpenTab,
         CliKey::HelpOpenView,
@@ -502,6 +506,7 @@ impl CliKey {
         CliKey::ItemBlockingReason,
         CliKey::ItemDaemonProcess,
         CliKey::ItemDataDir,
+        CliKey::ItemInstallDir,
         CliKey::NameColonDetail,
         CliKey::NoteBackupExpired,
         CliKey::NoteNoManagedEntries,
@@ -518,6 +523,7 @@ impl CliKey {
         CliKey::UaInstallDirMissing,
         CliKey::UaNeedYes,
         CliKey::UaPurgeRefused,
+        CliKey::UaPurgeWarnPlugins,
         CliKey::UaRenameSelf,
         CliKey::UaStopBridges,
         CliKey::UaStopDaemon,
@@ -552,7 +558,15 @@ impl CliKey {
 }
 
 /// 简中 / 繁中 / 英文 / 日文 / 西班牙文五列。
-const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+const fn entry(
+    key: CliKey,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+) {
     match key {
         CliKey::ActionCodexInstall => (
             "受管文件生成后，请运行 codex plugin add agentbell@agentbell-local，再核对宿主安装状态；Hooks 信任与真实事件仍需单独验收",
@@ -1065,12 +1079,26 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "ユーザー独自の notify 通知プログラムを検出したため、そのまま残しています。この項目には 1 つしか登録できないため、AgentBell はプラグイン hooks 経由で転送します。両方同時に使えます",
             "Se detectó tu propio programa de notificación notify y se dejó sin cambios; ese campo solo admite un programa, así que AgentBell reenvía mediante los hooks del plugin y ambos conviven",
         ),
-        CliKey::CodexItemFeatureSwitch => (
-            "功能开关",
-            "功能開關",
-            "Feature switch",
-            "機能スイッチ",
-            "Interruptor de función",
+        CliKey::CodexItemFeature => (
+            "功能开关：{0}",
+            "功能開關：{0}",
+            "Feature switch: {0}",
+            "機能スイッチ：{0}",
+            "Interruptor de función: {0}",
+        ),
+        CliKey::CodexItemHookCli => (
+            "Hook 命令行工具",
+            "Hook 命令列工具",
+            "Hook CLI",
+            "Hook CLI",
+            "CLI de hook",
+        ),
+        CliKey::CodexItemHookEvent => (
+            "Hook 事件：{0}",
+            "Hook 事件：{0}",
+            "Hook event: {0}",
+            "Hook イベント：{0}",
+            "Evento de hook: {0}",
         ),
         CliKey::CodexItemManifest => (
             "插件清单",
@@ -1142,6 +1170,13 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "バックグラウンドアプリが起動していません。{0} を起動すると通知が届きます",
             "La app en segundo plano no se está ejecutando; inicia {0} para volver a recibir avisos",
         ),
+        CliKey::DoctorDetailTraeCcBoth => (
+            "同时检测到 Trae 与 Claude Code 接入，请留意宿主 hooks 是否会重复触发提醒",
+            "同時偵測到 Trae 與 Claude Code 接入，請留意宿主 hooks 是否會重複觸發提醒",
+            "Both Trae and Claude Code integrations are active; verify host hooks do not fire duplicate reminders",
+            "Trae と Claude Code の連携が両方有効です。ホストの hooks が重複して通知しないか確認してください",
+            "Las integraciones de Trae y Claude Code están activas a la vez; comprueba que los hooks no envíen avisos duplicados",
+        ),
         CliKey::DoctorErrorLine => (
             "       补充：{0}",
             "       補充：{0}",
@@ -1185,11 +1220,11 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "AVISO",
         ),
         CliKey::DumpHintZcode => (
-            "真实 payload 落盘在 %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json，采集完请重跑 install 去掉该开关",
-            "真實 payload 落盤在 %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json，採集完請重跑 install 去掉該開關",
-            "Real payloads are saved to %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json; once done, rerun install to turn this option off",
-            "実際の payload は %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json に保存されます。収集が終わったら install を再実行してこのオプションを外してください",
-            "Los payloads reales se guardan en %LOCALAPPDATA%\\AgentBell\\logs\\payload-zcode-*.json; cuando termines, vuelve a ejecutar install para quitar esta opción",
+            "真实 payload 落盘在 {0}\\payload-zcode-*.json，采集完请重跑 install 去掉该开关",
+            "真實 payload 落盤在 {0}\\payload-zcode-*.json，採集完請重跑 install 去掉該開關",
+            "Real payloads are saved to {0}/payload-zcode-*.json; once done, rerun install to turn this option off",
+            "実際の payload は {0}/payload-zcode-*.json に保存されます。収集が終わったら install を再実行してこのオプションを外してください",
+            "Los payloads reales se guardan en {0}/payload-zcode-*.json; cuando termines, vuelve a ejecutar install para quitar esta opción",
         ),
         CliKey::ErrAgentUnsupported => (
             "暂不支持的智能体：{0}",
@@ -1267,13 +1302,6 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "Failed to create {0}: {1}",
             "{0} の作成に失敗しました：{1}",
             "Error al crear {0}: {1}",
-        ),
-        CliKey::ErrCreateSkillDirFailed => (
-            "创建技能目录失败：{0}",
-            "建立技能目錄失敗：{0}",
-            "Failed to create the skill folder: {0}",
-            "スキルフォルダーの作成に失敗しました：{0}",
-            "Error al crear la carpeta de skills: {0}",
         ),
         CliKey::ErrDaemonNotRunning => (
             "后台未运行：{0}",
@@ -1394,6 +1422,13 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "不正なパスです：{0}",
             "Ruta no válida: {0}",
         ),
+        CliKey::ErrInvalidEvent => (
+            "不支持的事件类型：{0}（可选 completed / needs_input / error / notify / usage）",
+            "不支援的事件類型：{0}（可選 completed / needs_input / error / notify / usage）",
+            "Unsupported event type: {0} (choose completed / needs_input / error / notify / usage)",
+            "未対応のイベント種別です：{0}（completed / needs_input / error / notify / usage）",
+            "Tipo de evento no compatible: {0} (usa completed / needs_input / error / notify / usage)",
+        ),
         CliKey::ErrInstallFailed => (
             "接入失败：{0}",
             "接入失敗：{0}",
@@ -1407,13 +1442,6 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "Cannot parse JSON: {0}",
             "JSON を解析できません：{0}",
             "No se puede analizar el JSON: {0}",
-        ),
-        CliKey::ErrLocateCli => (
-            "无法定位当前 CLI：{0}",
-            "無法定位目前 CLI：{0}",
-            "Cannot locate the current CLI: {0}",
-            "現在の CLI を特定できません：{0}",
-            "No se pudo localizar la CLI actual: {0}",
         ),
         CliKey::ErrLocateExe => (
             "无法定位 {0}",
@@ -1534,26 +1562,12 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "{0} の読み取りに失敗しました：{1}",
             "Error al leer {0}: {1}",
         ),
-        CliKey::ErrReadProgramOutputFailed => (
-            "读取 {0} 输出失败：{1}",
-            "讀取 {0} 輸出失敗：{1}",
-            "Failed to read the output of {0}: {1}",
-            "{0} の出力の読み取りに失敗しました：{1}",
-            "Error al leer la salida de {0}: {1}",
-        ),
         CliKey::ErrRenameSelfFailed => (
             "给运行中的本程序改名让位失败：{0}",
             "為執行中的本程式改名讓位失敗：{0}",
             "Failed to rename the running program out of the way: {0}",
             "実行中のプログラムのリネームに失敗しました：{0}",
             "No se pudo renombrar el programa en ejecución: {0}",
-        ),
-        CliKey::ErrReplaceFailed => (
-            "替换失败：{0}",
-            "替換失敗：{0}",
-            "Replace failed: {0}",
-            "置き換えに失敗しました：{0}",
-            "Error al reemplazar: {0}",
         ),
         CliKey::ErrReplaceFailedName => (
             "替换 {0} 失败：{1}",
@@ -1674,13 +1688,6 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "ZCode が見つかりません（~/.zcode/cli/config.json）",
             "No se detectó ZCode (~/.zcode/cli/config.json)",
         ),
-        CliKey::ErrZcodeUninstallNoDryRun => (
-            "ZCode 卸载暂不支持 --dry-run",
-            "ZCode 解除安裝暫不支援 --dry-run",
-            "--dry-run is not supported for ZCode removal yet",
-            "ZCode の連携解除はまだ --dry-run に対応していません",
-            "Quitar la integración de ZCode aún no admite --dry-run",
-        ),
         CliKey::FixBackupBroken => (
             "备份清单与实际文件不一致，可删除数据目录 backups/ 下对应助手的目录后重新接入",
             "備份清單與實際檔案不一致，可刪除資料目錄 backups/ 下對應智慧代理的目錄後重新接入",
@@ -1760,9 +1767,9 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
         ),
         CliKey::HealthDshOldPluginSuffix => (
             "；插件是旧版本：审批提醒的理由只按中文 / 英文挑选，重新接入后才会跟随界面语言",
-            "；外掛程式是舊版本：審批提醒的理由只按中文 / 英文挑選，重新接入後才會跟隨界面語言",
+            "；外掛程式是舊版本：審批提醒的理由只按中文 / 英文挑選，重新接入後才會跟隨介面語言",
             "; the plugin is an old version: approval reasons are picked from Chinese / English only; integrate again for them to follow the interface language",
-            "；プラグインが旧バージョンです：承認リマインダーの理由は中国語／英語からのみ選ばれます。再度連携すると界面の言語に従うようになります",
+            "；プラグインが旧バージョンです：承認リマインダーの理由は中国語／英語からのみ選ばれます。再度連携すると画面の言語に従うようになります",
             "; el plugin es una versión antigua: los motivos de las aprobaciones solo se eligen entre chino e inglés; vuelve a integrar para que sigan el idioma de la interfaz",
         ),
         CliKey::HealthDshProfile => (
@@ -1844,7 +1851,7 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
         ),
         CliKey::HelpCmdList => (
             "打开主界面的待处理列表（三区工作台；与 open list pending 等价）",
-            "開啟主界面的待處理清單（三區工作台；等同 open list pending）",
+            "開啟主畫面的待處理清單（三區工作台；等同 open list pending）",
             "Open the pending list in the main window (same as: open list pending)",
             "メイン画面の未対応一覧を開く（open list pending と同じ）",
             "Abrir la lista de pendientes en la ventana principal (equivale a: open list pending)",
@@ -1865,7 +1872,7 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
         ),
         CliKey::HelpCmdOpen => (
             "打开主界面：open [overview|list|settings] [pending|history|agents]。 不带参数＝按上次停留的落点打开；页签只在 list 视图下生效。",
-            "開啟主界面：open [overview|list|settings] [pending|history|agents]。 不帶參數＝依上次停留的位置開啟；頁籤只在 list 檢視下生效。",
+            "開啟主畫面：open [overview|list|settings] [pending|history|agents]。 不帶參數＝依上次停留的位置開啟；頁籤只在 list 檢視下生效。",
             "Open the main window: open [overview|list|settings] [pending|history|agents]. With no arguments it opens where you left off; the tab only applies to the list view.",
             "メイン画面を開く：open [overview|list|settings] [pending|history|agents]。引数なしの場合は前回の位置で開く。タブは list ビューでのみ有効。",
             "Abrir la ventana principal: open [overview|list|settings] [pending|history|agents]. Sin argumentos abre donde lo dejaste; la pestaña solo se aplica a la vista de listas.",
@@ -1926,12 +1933,26 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "変更内容の表示のみを行い、ディスクには書き込まない",
             "Solo mostrar lo que cambiaría; no escribir nada en disco",
         ),
+        CliKey::HelpHookEvent => (
+            "事件类型：prompt | stop | permission | error | notify",
+            "事件類型：prompt | stop | permission | error | notify",
+            "Event type: prompt | stop | permission | error | notify",
+            "イベント種別：prompt | stop | permission | error | notify",
+            "Tipo de evento: prompt | stop | permission | error | notify",
+        ),
         CliKey::HelpHookDumpStdin => (
             "把原始 stdin 落盘，便于采样真实 payload",
             "把原始 stdin 落盤，便於取樣真實 payload",
             "Save the raw stdin to disk to capture real payloads",
             "生の stdin をファイルに保存し、実際の payload を収集しやすくする",
             "Guardar el stdin sin procesar para capturar payloads reales",
+        ),
+        CliKey::HelpInstallProfile => (
+            "仅 DSH 使用：指定要接入的 profile 名称",
+            "僅 DSH 使用：指定要接入的 profile 名稱",
+            "DSH only: choose the target profile name",
+            "DSH のみ：対象の profile 名を指定する",
+            "Solo DSH: indica el nombre del perfil de destino",
         ),
         CliKey::HelpInstallDumpStdin => (
             "（仅 ZCode）hook 增加 --dump-stdin，用于采集真实 payload 验证字段",
@@ -2080,6 +2101,13 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "データフォルダー",
             "Carpeta de datos",
         ),
+        CliKey::ItemInstallDir => (
+            "安装目录",
+            "安裝目錄",
+            "Install folder",
+            "インストールフォルダー",
+            "Carpeta de instalación",
+        ),
         CliKey::NameColonDetail => (
             "{0}：{1}",
             "{0}：{1}",
@@ -2158,11 +2186,11 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "Borrar la carpeta de datos {0}",
         ),
         CliKey::UaDeleteInstallDir => (
-            "删除安装目录 {0}（包括 .old 与 .agentbell-backup-* 备份）",
-            "刪除安裝目錄 {0}（包括 .old 與 .agentbell-backup-* 備份）",
-            "Delete the install folder {0} (including .old and .agentbell-backup-* copies)",
-            "インストールフォルダー {0} を削除する（.old と .agentbell-backup-* を含む）",
-            "Borrar la carpeta de instalación {0} (incluye .old y .agentbell-backup-*)",
+            "删除安装目录 {0}（包括残留的 .old 文件）",
+            "刪除安裝目錄 {0}（包括殘留的 .old 檔案）",
+            "Delete the install folder {0} (including any leftover .old files)",
+            "インストールフォルダー {0} を削除する（残った .old ファイルを含む）",
+            "Borrar la carpeta de instalación {0} (incluidos los archivos .old restantes)",
         ),
         CliKey::UaDeletePartial => (
             "安装目录没有完全清空，这些文件仍被占用：{0}；请关闭正在使用 AgentBell 的助手，再手动删除它们",
@@ -2191,6 +2219,13 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
             "The data folder still holds integration backups; deletion was refused so each assistant can still be restored in one step. Run agentbell-cli uninstall --agent <name> for each one first",
             "データフォルダーには各エージェントの連携バックアップが残っているため削除を拒否しました。ワンステップで復元できるよう、先に agentbell-cli uninstall --agent <名前> を1つずつ実行してください",
             "La carpeta de datos aún tiene copias de integración; se rechazó el borrado para poder restaurar cada asistente en un paso. Ejecuta antes agentbell-cli uninstall --agent <nombre> para cada uno",
+        ),
+        CliKey::UaPurgeWarnPlugins => (
+            "数据目录里仍有仍在使用的本地插件（{0}），已拒绝删除；请先卸载对应助手",
+            "資料目錄裡仍有仍在使用的本機外掛程式（{0}），已拒絕刪除；請先解除安裝對應智慧代理",
+            "The data folder still holds local plugins in use ({0}); deletion was refused. Uninstall the corresponding assistant first",
+            "データフォルダーには使用中のローカルプラグイン（{0}）が残っているため削除を拒否しました。先に対応するエージェントの連携を解除してください",
+            "La carpeta de datos aún contiene plugins locales en uso ({0}); se rechazó el borrado. Desinstala primero el asistente correspondiente",
         ),
         CliKey::UaRenameSelf => (
             "本程序在安装目录里：先改名为 {0} 让位，退出后自动清理",
@@ -2250,9 +2285,9 @@ const fn entry(key: CliKey) -> (&'static str, &'static str, &'static str, &'stat
         ),
         CliKey::UsageWindowReset => (
             "窗口已重置（{0}），等待新数据",
-            "視窗已重設（{0}），等待新資料",
+            "週期已重設（{0}），等待新資料",
             "window already reset ({0}), waiting for new data",
-            "ウィンドウはリセット済み（{0}）。新しいデータを待機中",
+            "期間はリセット済み（{0}）。新しいデータを待機中",
             "la ventana ya se reinició ({0}), a la espera de datos nuevos",
         ),
         CliKey::WbAllPassed => (
@@ -2508,7 +2543,11 @@ mod tests {
                 ("es", Lang::Es),
             ] {
                 let text = t(*key, lang);
-                assert_eq!(placeholders(text), expected, "{key:?} 的 {name} 译文占位符与简中不一致");
+                assert_eq!(
+                    placeholders(text),
+                    expected,
+                    "{key:?} 的 {name} 译文占位符与简中不一致"
+                );
                 let bare = {
                     let mut s = text.to_string();
                     for token in &expected {
@@ -2523,7 +2562,10 @@ mod tests {
                     }
                     s
                 };
-                assert!(!bare.contains('{') && !bare.contains('}'), "{key:?} 的 {name} 译文有多余的花括号：{text}");
+                assert!(
+                    !bare.contains('{') && !bare.contains('}'),
+                    "{key:?} 的 {name} 译文有多余的花括号：{text}"
+                );
             }
         }
     }
@@ -2536,8 +2578,14 @@ mod tests {
             Lang::Ja,
             &["agentbell-mcp.exe", "C:\\{1}\\x"],
         );
-        assert_eq!(filled, "agentbell-mcp.exe が見つかりません（試した場所：C:\\{1}\\x）");
-        assert_eq!(tf(CliKey::ItemAgentIntegration, Lang::En, &["ZCode"]), "ZCode integration");
+        assert_eq!(
+            filled,
+            "agentbell-mcp.exe が見つかりません（試した場所：C:\\{1}\\x）"
+        );
+        assert_eq!(
+            tf(CliKey::ItemAgentIntegration, Lang::En, &["ZCode"]),
+            "ZCode integration"
+        );
         // 传少了参数：缺的占位符原样留着，不崩溃。
         assert!(tf(CliKey::ErrCopyFailed, Lang::ZhCn, &["a"]).contains("{1}"));
     }

@@ -23,6 +23,9 @@
   /* 胶囊本体：填满窗口，圆角收成胶囊形。颜色档与角标/光晕同一套（琥珀/红/绿/灰）。 */
   .pill {
     box-sizing: border-box;
+    appearance: none;
+    font: inherit;
+    text-align: left;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -39,6 +42,14 @@
     color: #f5f5f7;
     opacity: 1;
     transition: opacity 0.35s ease;
+  }
+  .pill:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  html.reduce-motion .pill { transition: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .pill { transition: none; }
   }
 
   /* 界面框架读不了系统深浅（不支持 light-dark() 的旧内核，极少见）时的保底：
@@ -91,11 +102,11 @@
 </style>
 </head>
 <body>
-  <div id="pill" class="pill tier-amber off" title="点击查看待处理提醒">
+  <button type="button" id="pill" class="pill tier-amber off" title="点击查看待处理提醒">
     <span id="bell" class="bell"></span>
     <span id="count" class="count">0</span>
     <span id="title" class="title"></span>
-  </div>
+  </button>
   <script>
     // 多语悬停提示（第 3 波多语言界面）：后台换语言经 window.agentbellLang
     // 推送，就地换胶囊的悬停说明；胶囊计数与闪现标题是数据（数字与外部原文），
@@ -143,6 +154,9 @@
       if (themeRoot.classList.contains("no-lightdark")) return;
       themeRoot.style.colorScheme =
         mode === "dark" ? "dark" : mode === "light" ? "light" : "";
+    };
+    window.agentbellReduceMotion = function (on) {
+      themeRoot.classList.toggle("reduce-motion", Boolean(on));
     };
 
     // 点击胶囊：打开现有待处理列表视图（与托盘「待处理列表」同一入口，4.5）。

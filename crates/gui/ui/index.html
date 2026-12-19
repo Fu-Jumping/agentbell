@@ -15,8 +15,8 @@
     --accent-ink: light-dark(#ffffff, #062018);
     --text: light-dark(#26262c, #f5f5f7);
     --text-title: light-dark(#16161b, #f8f8fa);
-    --text-dim: light-dark(rgba(0, 0, 0, 0.64), rgba(255, 255, 255, 0.55));
-    --text-faint: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.42));
+    --text-dim: light-dark(rgba(0, 0, 0, 0.68), rgba(255, 255, 255, 0.66));
+    --text-faint: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
     --border: light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.09));
     --border-soft: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.07));
     --bg-top: light-dark(rgba(250, 250, 252, 0.98), rgba(34, 36, 40, 0.97));
@@ -52,8 +52,8 @@
     --accent-ink: #062018;
     --text: #f5f5f7;
     --text-title: #f8f8fa;
-    --text-dim: rgba(255, 255, 255, 0.55);
-    --text-faint: rgba(255, 255, 255, 0.42);
+    --text-dim: rgba(255, 255, 255, 0.66);
+    --text-faint: rgba(255, 255, 255, 0.56);
     --border: rgba(255, 255, 255, 0.09);
     --border-soft: rgba(255, 255, 255, 0.07);
     --bg-top: rgba(34, 36, 40, 0.97);
@@ -195,6 +195,10 @@
     transition: background 120ms ease, transform 120ms ease, filter 120ms ease;
   }
   button:active { transform: scale(0.97); }
+  button:focus-visible, .row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
   .primary { color: var(--accent-ink); background: var(--accent); border-color: rgba(0, 0, 0, 0.16); }
   .primary:hover { filter: brightness(1.09); }
   .ghost { color: var(--ghost-text); background: var(--ghost-bg); border-color: var(--border); }
@@ -208,12 +212,13 @@
   .card.auto .progress { display: block; }
   .progress i {
     display: block; height: 100%; width: 100%;
+    transform-origin: left center;
     border-radius: 0 2px 2px 0;
     background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 30%, transparent));
     opacity: 0.8;
     animation: drain 8s linear forwards;
   }
-  @keyframes drain { to { width: 0; } }
+  @keyframes drain { to { transform: scaleX(0); } }
 
   /* ---------------- 轻量提示条（4.4）：普通通报的「路过瞥一眼」形态 ---------------- */
   .bar {
@@ -277,8 +282,9 @@
   }
   .ldot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
   .minibtn {
-    padding: 2px 9px; font-size: 14px; line-height: 1.2; border-radius: 7px;
-    color: var(--ghost-text); background: transparent; border: none;
+    min-width: 28px; min-height: 28px;
+    padding: 2px 8px; font-size: 14px; line-height: 1.2; border-radius: 7px;
+    color: var(--ghost-text); background: var(--ghost-bg); border: 1px solid var(--border-soft);
   }
   .minibtn:hover { background: var(--ghost-bg-hover); }
 
@@ -328,8 +334,9 @@
   }
   .rmsg:empty { display: none; }
   .rx {
+    min-width: 28px; min-height: 28px;
     padding: 3px 8px; font-size: 13px; border-radius: 7px; flex: none;
-    color: var(--ghost-text); background: transparent; border: none;
+    color: var(--ghost-text); background: var(--ghost-bg); border: 1px solid var(--border-soft);
   }
   .rx:hover { background: var(--ghost-bg-hover); color: var(--text); }
 
@@ -423,6 +430,12 @@
   html.reduce-motion .card.pulse.enter { animation: none; }
   html.reduce-motion .bar.enter { animation: none; opacity: 1; }
   html.reduce-motion .bar.leave { animation: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .card { opacity: 1; transform: none; }
+    .card.enter, .card.pulse.enter, .bar.enter, .bar.leave { animation: none; }
+    .bar.enter { opacity: 1; }
+    button { transition: none; }
+  }
 </style>
 </head>
 <body>
@@ -499,14 +512,14 @@
       zh_cn: {
         badge_default: "提醒", time_just_now: "刚刚",
         time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前", time_day_ago: "{} 天前",
-        title_waiting: "等待提醒", project_local: "本机",
+        project_local: "本机",
         btn_open_project: "打开项目", btn_ack: "知道了", btn_ack_again: "再点一次确认",
         list_title: "待处理提醒", list_close_title: "收起", list_ack_all: "全部确认",
         hist_title: "历史提醒", bar_close_title: "点击收起",
         handoff_session: "打开对话", handoff_workspace: "打开项目",
         handoff_app: "打开窗口", handoff_directory: "打开目录",
         handoff_trae: "回到 Trae", handoff_dsh: "打开 DSH",
-        fallback_agent: "智能体", fallback_event: "提醒", fallback_title: "未命名对话",
+        fallback_agent: "智能体", fallback_title: "未命名对话",
         row_ack_title: "确认这一条",
         list_count: "{} 条待处理 · 点击行查看 · × 确认单条",
         hist_empty: "还没有历史记录，之后弹出的提醒都会留在这里",
@@ -516,14 +529,14 @@
       zh_tw: {
         badge_default: "提醒", time_just_now: "剛剛",
         time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前", time_day_ago: "{} 天前",
-        title_waiting: "等待提醒", project_local: "本機",
+        project_local: "本機",
         btn_open_project: "開啟專案", btn_ack: "知道了", btn_ack_again: "再點一次確認",
         list_title: "待處理提醒", list_close_title: "收起", list_ack_all: "全部確認",
         hist_title: "歷史提醒", bar_close_title: "點擊收起",
         handoff_session: "開啟對話", handoff_workspace: "開啟專案",
         handoff_app: "開啟視窗", handoff_directory: "開啟資料夾",
         handoff_trae: "回到 Trae", handoff_dsh: "開啟 DSH",
-        fallback_agent: "智慧型助理", fallback_event: "提醒", fallback_title: "未命名對話",
+        fallback_agent: "智慧型助理", fallback_title: "未命名對話",
         row_ack_title: "確認這一筆",
         list_count: "{} 筆待處理 · 點行查看 · × 確認單筆",
         hist_empty: "還沒有歷史紀錄，之後彈出的提醒都會留在這裡",
@@ -533,14 +546,14 @@
       en: {
         badge_default: "Notice", time_just_now: "just now",
         time_min_ago: "{} min ago", time_hour_ago: "{} hr ago", time_day_ago: "{} d ago",
-        title_waiting: "Waiting for reminders", project_local: "This device",
-        btn_open_project: "Open project", btn_ack: "Got it", btn_ack_again: "Click again to confirm",
+        project_local: "This device",
+        btn_open_project: "Open project", btn_ack: "Got it", btn_ack_again: "Confirm",
         list_title: "Pending reminders", list_close_title: "Collapse", list_ack_all: "Acknowledge all",
         hist_title: "Reminder history", bar_close_title: "Click to collapse",
         handoff_session: "Open chat", handoff_workspace: "Open project",
         handoff_app: "Open window", handoff_directory: "Open folder",
         handoff_trae: "Back to Trae", handoff_dsh: "Open DSH",
-        fallback_agent: "Assistant", fallback_event: "Notice", fallback_title: "Unnamed conversation",
+        fallback_agent: "Assistant", fallback_title: "Unnamed conversation",
         row_ack_title: "Acknowledge this one",
         list_count: "{} pending · click a row to view · × acknowledges one",
         hist_empty: "No history yet; reminders from now on will be kept here",
@@ -550,14 +563,14 @@
       ja: {
         badge_default: "通知", time_just_now: "たった今",
         time_min_ago: "{} 分前", time_hour_ago: "{} 時間前", time_day_ago: "{} 日前",
-        title_waiting: "通知を待機中", project_local: "この PC",
-        btn_open_project: "プロジェクトを開く", btn_ack: "確認", btn_ack_again: "もう一度クリックして確認",
+        project_local: "この PC",
+        btn_open_project: "プロジェクトを開く", btn_ack: "確認", btn_ack_again: "再クリック",
         list_title: "未対応の通知", list_close_title: "閉じる", list_ack_all: "すべて確認",
         hist_title: "通知履歴", bar_close_title: "クリックして閉じる",
         handoff_session: "チャットを開く", handoff_workspace: "プロジェクトを開く",
         handoff_app: "ウィンドウを開く", handoff_directory: "フォルダーを開く",
         handoff_trae: "Trae に戻る", handoff_dsh: "DSH を開く",
-        fallback_agent: "アシスタント", fallback_event: "通知", fallback_title: "無題の会話",
+        fallback_agent: "アシスタント", fallback_title: "無題の会話",
         row_ack_title: "これを確認済みにする",
         list_count: "未対応 {} 件 · 行をクリックして表示 · × で 1 件確認",
         hist_empty: "まだ履歴がありません。今後の通知はここに残ります",
@@ -567,14 +580,14 @@
       es: {
         badge_default: "Aviso", time_just_now: "ahora mismo",
         time_min_ago: "hace {} min", time_hour_ago: "hace {} h", time_day_ago: "hace {} d",
-        title_waiting: "Esperando recordatorios", project_local: "Este equipo",
-        btn_open_project: "Abrir proyecto", btn_ack: "Entendido", btn_ack_again: "Haz clic de nuevo para confirmar",
+        project_local: "Este equipo",
+        btn_open_project: "Abrir proyecto", btn_ack: "Entendido", btn_ack_again: "Confirmar",
         list_title: "Recordatorios pendientes", list_close_title: "Contraer", list_ack_all: "Confirmar todo",
         hist_title: "Historial de recordatorios", bar_close_title: "Clic para contraer",
         handoff_session: "Abrir chat", handoff_workspace: "Abrir proyecto",
         handoff_app: "Abrir ventana", handoff_directory: "Abrir carpeta",
         handoff_trae: "Volver a Trae", handoff_dsh: "Abrir DSH",
-        fallback_agent: "Asistente", fallback_event: "Aviso", fallback_title: "Conversación sin título",
+        fallback_agent: "Asistente", fallback_title: "Conversación sin título",
         row_ack_title: "Confirmar este recordatorio",
         list_count: "{} pendientes · clic en una fila para ver · × confirma uno",
         hist_empty: "Aún no hay historial; los próximos recordatorios se guardarán aquí",
@@ -608,20 +621,49 @@
     let lastShowOpts = null;
     let lastListData = null;
     let lastHistData = null;
-    window.agentbellLang = function (code) {
-      const next = I18N[code] ? code : "zh_cn";
-      if (next === uiLang) return;
-      uiLang = next;
-      applyI18nDom();
+    let barCollapseTimer = null;
+    let listFitRaf = null;
+    function cancelPendingTimers() {
+      if (barCollapseTimer !== null) {
+        clearTimeout(barCollapseTimer);
+        barCollapseTimer = null;
+      }
+      if (listFitRaf !== null) {
+        cancelAnimationFrame(listFitRaf);
+        listFitRaf = null;
+      }
+    }
+    function relocalizeVisibleView() {
       if (mode === "card" && lastShowData) {
-        window.agentbellShow(lastShowData, lastShowOpts);
+        const ackBtn = document.getElementById("ack");
+        ackBtn.textContent = ackBtn.classList.contains("confirming")
+          ? tr("btn_ack_again")
+          : tr("btn_ack");
+        const label = agentHandoffLabel(lastShowData.agent) || handoffLabel(lastShowData.handoff) || "";
+        const openBtn = document.getElementById("open");
+        openBtn.textContent = label || tr("btn_open_project");
+        openBtn.title = label || "";
+        document.getElementById("agent").textContent = lastShowData.agent_name || tr("fallback_agent");
+        document.getElementById("badge").textContent = lastShowData.event_label || tr("badge_default");
+        document.getElementById("title").textContent = lastShowData.title || tr("fallback_title");
+        document.getElementById("project").textContent = lastShowData.project || tr("project_local");
+        document.getElementById("time").textContent = relativeTime(lastShowData.occurred_at);
+        cardEl.title = lastShowData.privacy_masked ? "" : trf("card_session_title", lastShowData.session_id || "-");
       } else if (mode === "bar" && lastShowData) {
-        window.agentbellShowBar(lastShowData);
+        document.getElementById("bar-agent").textContent = lastShowData.agent_name || tr("fallback_agent");
+        document.getElementById("bar-event").textContent = lastShowData.event_label || tr("badge_default");
       } else if (mode === "list" && lastListData) {
         window.agentbellShowList(lastListData);
       } else if (mode === "history" && lastHistData) {
         window.agentbellShowHistory(lastHistData);
       }
+    }
+    window.agentbellLang = function (code) {
+      const next = I18N[code] ? code : "zh_cn";
+      if (next === uiLang) return;
+      uiLang = next;
+      applyI18nDom();
+      relocalizeVisibleView();
     };
 
     const ICONS = {
@@ -728,10 +770,13 @@
 
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
-        // 列表与轻量条模式只收起视图；单卡模式确认提醒。
-        invoke(mode === "card" ? "ack" : "dismiss_view");
+        // 列表与轻量条模式只收起视图；单卡模式走 ack_click（尊重双击防误触）。
+        invoke(mode === "card" ? "ack_click" : "dismiss_view");
       } else if (event.key === "Enter" && mode === "card") {
-        invoke("ack");
+        if (event.target && event.target.closest && event.target.closest("button, a, input, [tabindex]")) {
+          return;
+        }
+        invoke("ack_click");
       }
     });
 
@@ -748,15 +793,17 @@
 
     let lastShownAt = null;
     setInterval(() => {
-      if (lastShownAt) {
+      if (document.hidden) return;
+      if (lastShownAt && mode === "card") {
         document.getElementById("time").textContent = relativeTime(lastShownAt);
-        document.querySelectorAll(".rtime[data-at]").forEach((el) => {
-          el.textContent = relativeTime(el.dataset.at);
-        });
       }
+      document.querySelectorAll(".rtime[data-at]").forEach((el) => {
+        el.textContent = relativeTime(el.dataset.at);
+      });
     }, 30000);
 
     function showCardMode() {
+      cancelPendingTimers();
       mode = "card";
       listEl.classList.add("hidden");
       listEl.style.display = "none";
@@ -764,7 +811,6 @@
       barEl.classList.remove("enter", "leave");
       histEl.style.display = "none";
       cardEl.style.display = "";
-      invoke("resize_card", { height: densitySpec().start });
     }
 
     // 量出卡片内容真正需要的高度（临时解除撑满，与设置页 fitWindow 同一路数），
@@ -809,7 +855,7 @@
       openBtn.style.display = label || reminder.cwd ? "" : "none";
       openBtn.title = label || "";
 
-      cardEl.title = trf("card_session_title", reminder.session_id || "-");
+      cardEl.title = reminder.privacy_masked ? "" : trf("card_session_title", reminder.session_id || "-");
 
       // 内容就位后按实际需要调窗口高度（说明区多行时卡片要多占几行）。
       fitCard();
@@ -833,6 +879,7 @@
 
     window.agentbellShowBar = function (reminder) {
       if (!reminder) return;
+      cancelPendingTimers();
       mode = "bar";
       lastShowData = reminder;
       cardEl.style.display = "none";
@@ -862,7 +909,9 @@
       } else if (mode === "bar" && shownId === id) {
         barEl.classList.remove("enter");
         barEl.classList.add("leave");
-        setTimeout(() => {
+        if (barCollapseTimer !== null) clearTimeout(barCollapseTimer);
+        barCollapseTimer = setTimeout(() => {
+          barCollapseTimer = null;
           // 滑出动画期间若来了新的展示（shownId 已变），不能把新内容一并收走。
           if (mode === "bar" && shownId === id) invoke("dismiss_view");
         }, 240);
@@ -874,6 +923,7 @@
         invoke("dismiss_view");
         return;
       }
+      cancelPendingTimers();
       mode = "list";
       lastListData = items;
       cardEl.style.display = "none";
@@ -891,6 +941,8 @@
         const level = Math.min(3, Math.max(1, item.level || 1));
         const row = document.createElement("div");
         row.className = "row level-" + level;
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
         row.innerHTML =
           '<span class="ricon">' + (ICONS[level] || ICONS[1]) + "</span>" +
           '<div class="rbody">' +
@@ -903,7 +955,8 @@
             '<div class="rtitle"></div>' +
             '<div class="rmsg"></div>' +
           "</div>" +
-          '<button class="rx" type="button" title="' + tr("row_ack_title") + '">×</button>';
+          '<button class="rx" type="button">×</button>';
+        row.querySelector(".rx").title = tr("row_ack_title");
         row.querySelector(".ragent").textContent = item.agent_name || tr("fallback_agent");
         row.querySelector(".rbadge").textContent = item.event_label || tr("badge_default");
         row.querySelector(".rdup").textContent = item.duplicates > 1 ? "×" + item.duplicates : "";
@@ -916,6 +969,13 @@
           if (e.target.closest(".rx")) return;
           window.agentbellShow(item);
         });
+        row.addEventListener("keydown", (e) => {
+          if (e.target.closest(".rx")) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            window.agentbellShow(item);
+          }
+        });
         row.querySelector(".rx").addEventListener("click", () => invoke("ack_one", { id: item.id }));
         box.appendChild(row);
       }
@@ -924,7 +984,10 @@
 
       // 量好内容高度后让宿主调整窗口（上限由宿主按密度档钳制）。
       listCount = items.length;
-      requestAnimationFrame(() => fitList(items.length));
+      listFitRaf = requestAnimationFrame(() => {
+        listFitRaf = null;
+        fitList(items.length);
+      });
     };
 
     // ---------------- 历史提醒回看（4.6 第一步） ----------------
@@ -933,6 +996,7 @@
     // 历史条目不在待处理清单里，没有「确认」按钮。
     window.agentbellShowHistory = function (items) {
       if (!Array.isArray(items)) items = [];
+      cancelPendingTimers();
       mode = "history";
       lastHistData = items;
       cardEl.style.display = "none";
@@ -975,9 +1039,17 @@
         // 与卡片按钮的显隐规则一致，点了没反应比不能点更难排查。
         const openable = Boolean(item.handoff || (item.cwd || "").trim());
         if (openable) {
+          row.setAttribute("role", "button");
+          row.setAttribute("tabindex", "0");
           row.addEventListener("click", () =>
             invoke("open_history_entry", { id: item.id })
           );
+          row.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              invoke("open_history_entry", { id: item.id });
+            }
+          });
         } else {
           row.style.cursor = "default";
         }
@@ -990,7 +1062,10 @@
 
       // 量好内容高度后让宿主调整窗口（钳制同待处理列表）。
       listCount = items.length || 1;
-      requestAnimationFrame(() => fitList(listCount));
+      listFitRaf = requestAnimationFrame(() => {
+        listFitRaf = null;
+        fitList(listCount);
+      });
     };
   </script>
 </body>

@@ -20,7 +20,7 @@ Please do **not** open a public GitHub issue for anything you believe is exploit
 When reporting, please include:
 
 1. The affected component: the tray app (`agentbell.exe`), the command-line tool (`agentbell-cli`), the MCP service (`agentbell-mcp`), or the `agentbell-notify` skill package.
-2. Your Windows version (and build method: from source, or a released archive).
+2. Your operating system and version (Windows / macOS / Linux, and build method: from source or a released archive).
 3. The exact steps to reproduce, and what you expected to happen instead.
 
 The project is maintained by volunteers; there is no guaranteed response time, but reports through private vulnerability reporting are treated with the highest priority and will be acknowledged on the reporting thread.
@@ -45,12 +45,13 @@ The project is maintained by volunteers; there is no guaranteed response time, b
   | macOS | `~/Library/Application Support/AgentBell` |
   | Linux | `~/.local/share/agentbell` (or `$XDG_DATA_HOME/agentbell`) |
 
-  Inside: `sessions/` (a conversation-title cache used to label cards), `spool/` (events that arrived while the background app was not running, delivered at its next start), `logs/` (runtime logs for troubleshooting), and `backups/` (pre-install copies of assistant configuration files, used by one-click restore).
+  Inside: `settings.json` (app preferences), `history/reminders.jsonl` (reminder history), `sounds/` (copied custom WAV / MP3 audio files), `sessions/` (a conversation-title cache used to label cards), `spool/` (events that arrived while the background app was not running, delivered at its next start), `logs/` (runtime logs for troubleshooting, rotated at 5 MiB), `backups/` (first pre-install snapshots of assistant configuration files, used by one-click restore), `quota-state.json` (Codex quota notification state), `marketplaces/codex/` (generated local Codex plugin marketplace), `plugins/dsh/` (generated local DSH plugin package), and `bin/` on macOS / Linux (installed executables). On Unix systems, created data subdirectories use `0o700` permissions.
 - **Retention is configurable**: reminder history is pruned after a configurable number of days (3 / 7 / 30; default 7) in Settings.
-- **You stay in control**: you can delete the data folder — or any file in it — at any time; the app recreates what it needs on its next run.
+- **You stay in control**: you can delete the data folder — or any file in it — at any time, though deleting everything permanently removes settings, history, custom sounds, generated Codex / DSH plugins, and pre-install backups (run `agentbell-cli uninstall --agent <name>` first if you want automatic configuration restoration; on macOS / Linux, `bin/` is also inside the data folder).
 
-## Known limitations
+## Security hardening and known limitations
 
-- **The internal command channel uses the operating system's default access rules.** The named pipe (Windows) / Unix socket (macOS / Linux) is created without a custom security descriptor, so Windows's default named-pipe rules apply — under those defaults, other user accounts on the same computer can read but cannot send commands. Tightening this is a possible future improvement.
+- **Local IPC access is restricted to the current user.** On Windows, the named pipe uses an explicit owner-only security descriptor (`D:P(A;;GA;;;{sid})`), rejects remote clients, and applies client QoS restrictions. On macOS / Linux, the Unix domain socket sets `0o600` file permissions and data subdirectories use `0o700`. Incoming IPC and MCP payloads are size-bounded.
+- **Desktop webview and command execution boundaries.** The Tauri UI enforces a strict Content Security Policy (CSP), trims unused plugin capabilities, restricts privileged frontend commands to the main settings window, validates custom sound paths stay inside `sounds/`, and hardens external process launches against argument injection and control characters (passing arguments directly as lists with quoting/validation guards where shells are required).
 - **All local data is plaintext.** Anyone who can read your user account's files — another administrator, malware running as you, someone at your unlocked keyboard — can read conversation titles, reminder text and settings. Do not route content you would not keep in plain files.
-- **Agent-supplied payloads are displayed as they arrive.** Titles, summaries and error text from the assistants are shown without rewriting. The tray app never executes anything from payload content; click-to-return actions only build deep links from session identifiers that pass a strict character whitelist (synthetic identifiers are excluded and fall back to opening the project folder).
+- **Agent-supplied payloads are displayed as they arrive.** Titles, summaries and error text from the assistants are shown without rewriting (markup is neutralized via text rendering). The tray app never executes anything from payload content; click-to-return actions only build deep links from session identifiers that pass a strict character whitelist (synthetic identifiers are excluded and fall back to opening the project folder) and validate directory paths before launching.

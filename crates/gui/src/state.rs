@@ -5,8 +5,21 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
+
+/// 加锁并在前次持锁线程意外崩溃时自动恢复数据，避免单次异常拖垮整个后台。
+pub fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            crate::pipe::log("warning: recovered from poisoned mutex");
+            poisoned.into_inner()
+        }
+    }
+}
+
+const MAX_MUTE_MINUTES: u64 = 7 * 24 * 60;
 use tauri::image::Image;
 use tauri::{AppHandle, Manager};
 
@@ -238,6 +251,10 @@ pub struct AppState {
     /// 轻量条滑走定时的代数：每次展示（含连发更新计数）都重挂一次，
     /// 旧定时到点发现代数已变就自动作废，避免把刚重新展示过的细条提前收走。
     pub bar_epoch: Mutex<u64>,
+    /// 完整卡片自动收起定时的代数：连发更新或用户主动「显示最后一条」时作废旧定时。
+    pub card_autohide_epoch: Mutex<u64>,
+    /// 唤醒配额监控线程立即重扫（改开关或调整间隔时触发）。
+    pub quota_notify: tokio::sync::Notify,
     /// 会话动态序号：`agent|session` → (序号, 最近一次动态时间)。
     /// 无人回应重呼用它判断「该会话有新动态」：序号一变就停。
     pub session_seq: Mutex<HashMap<String, (u64, Instant)>>,
@@ -310,11 +327,13 @@ impl AppState {
             card_kind: Mutex::new(CardKind::Card),
             card_view: Mutex::new(CardView::Hidden),
             bar_epoch: Mutex::new(0),
+            card_autohide_epoch: Mutex::new(0),
+            quota_notify: tokio::sync::Notify::new(),
             session_seq: Mutex::new(HashMap::new()),
             prompt_seen: Mutex::new(HashMap::new()),
-            quota_alerts: Mutex::new(
-                agentbell_core::usage::load_quota_states(&agentbell_core::usage::quota_state_path()),
-            ),
+            quota_alerts: Mutex::new(agentbell_core::usage::load_quota_states(
+                &agentbell_core::usage::quota_state_path(),
+            )),
             history_file: Mutex::new(crate::history::history_file()),
             history_pruned_day: Mutex::new(None),
             glow_epoch: Mutex::new(0),
@@ -368,24 +387,48 @@ impl AppState {
             .unwrap_or(false)
     }
 
-    /// 静音指定分钟；0 表示取消静音与一键暂停。返回限时静音剩余秒数。
+    /// 静音指定分钟（上限 7 天，防溢出与线程崩溃）；0 表示取消静音与一键暂停。返回限时静音剩余秒数。
     pub fn mute_for_minutes(&self, minutes: u64) -> u64 {
-        let remaining = {
-            let mut mute = self.mute_until.lock().unwrap();
-            *mute = if minutes == 0 {
+        let clamped = minutes.min(MAX_MUTE_MINUTES);
+        let until_opt = {
+            let mut mute = lock_or_recover(&self.mute_until);
+            let now = Instant::now();
+            *mute = if clamped == 0 {
                 None
             } else {
-                Some(Instant::now() + Duration::from_secs(minutes * 60))
+                clamped
+                    .checked_mul(60)
+                    .and_then(|secs| now.checked_add(Duration::from_secs(secs)))
             };
-            mute.map(|until| until.duration_since(Instant::now()).as_secs())
-                .unwrap_or(0)
+            *mute
         };
-        if minutes == 0 {
-            *self.paused.lock().unwrap() = false;
+        let remaining = until_opt
+            .map(|until| until.saturating_duration_since(Instant::now()).as_secs())
+            .unwrap_or(0);
+        if clamped == 0 {
+            *lock_or_recover(&self.paused) = false;
         }
         self.refresh_indicators();
         // 主界面的运行状态块与概览控制条同步（静音/暂停变化，产品决定 5/6）。
         crate::win::main_refresh(self, "mute");
+        if let (Some(until), Some(state)) = (until_opt, self.self_arc()) {
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(until.saturating_duration_since(Instant::now())).await;
+                let cleared = {
+                    let mut mute = lock_or_recover(&state.mute_until);
+                    if matches!(*mute, Some(t) if t == until) {
+                        *mute = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if cleared {
+                    state.refresh_indicators();
+                    crate::win::main_refresh(&state, "mute");
+                }
+            });
+        }
         remaining
     }
 
@@ -478,15 +521,19 @@ impl AppState {
         };
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(until.saturating_duration_since(Instant::now())).await;
-            // 到点了。期间又被开关过（截止时刻对不上）就不动作，以最新状态为准。
-            let unchanged = {
-                let meeting = state.meeting_until.lock().unwrap();
-                matches!(*meeting, Some(t) if t == until)
+            // 在同一把锁内比较并清除，防止覆盖刚延长的新会议模式。
+            let cleared = {
+                let mut meeting = lock_or_recover(&state.meeting_until);
+                if matches!(*meeting, Some(t) if t == until) {
+                    *meeting = None;
+                    true
+                } else {
+                    false
+                }
             };
-            if !unchanged {
+            if !cleared {
                 return;
             }
-            *state.meeting_until.lock().unwrap() = None;
             state.refresh_indicators();
             // 会议模式到点自动结束：主界面的运行状态块与概览控制条同步恢复
             //（主界面一直开着时它自己是「被动方」，不推就停在「会议模式中」）。
@@ -518,11 +565,13 @@ impl AppState {
             return;
         };
         let shortcuts = app.global_shortcut();
-        let settings = self.settings.lock().unwrap().clone();
+        let settings = lock_or_recover(&self.settings).clone();
 
+        // 计算所有动作的目标键位，两遍执行：
+        // 第一遍先解绑变更或关闭的旧键，第二遍再注册新键，确保两个动作互换组合键时不会冲突。
+        let mut to_register: Vec<(HotkeyAction, Shortcut)> = Vec::new();
         for action in HotkeyAction::ALL {
             let binding = HotkeyAction::binding_of(&settings, action);
-            // 目标键位：开关开着且选了键位才算要占键；其余一律解绑干净。
             let target = if binding.enabled {
                 binding.combo.accelerator().and_then(|text| {
                     Shortcut::from_str(text)
@@ -537,31 +586,38 @@ impl AppState {
             } else {
                 None
             };
-            // 现状与目标一致就不动：已挂上同键位的、或从未占键也没失败记录的。
-            // 失败记录单独补一次清理：失败后把开关关掉，标注要跟着撤。
-            let current = self.hotkey_bound.lock().unwrap().get(&action).copied();
-            let was_failed = self.hotkey_failed.lock().unwrap().contains(&action);
+            let current = lock_or_recover(&self.hotkey_bound).get(&action).copied();
+            let was_failed = lock_or_recover(&self.hotkey_failed).contains(&action);
             if current == target && !was_failed {
                 continue;
             }
-
-            // 先解绑旧键再绑新键。登记表与失败表只在改表那一瞬拿锁：
-            // 注册/解绑要等主线程回话，而快捷键按下沿的主线程分发也读同一张
-            // 表——锁着表等主线程，两边会互相等死。
-            if let Some(old) = self.hotkey_bound.lock().unwrap().remove(&action) {
+            if let Some(old) = lock_or_recover(&self.hotkey_bound).remove(&action) {
                 let _ = shortcuts.unregister(old);
             }
-            self.hotkey_failed.lock().unwrap().remove(&action);
+            lock_or_recover(&self.hotkey_failed).remove(&action);
+            if let Some(sc) = target {
+                to_register.push((action, sc));
+            }
+        }
 
-            let Some(sc) = target else {
-                continue; // 关开关或清键位：解绑即完成
-            };
+        for (action, sc) in to_register {
+            let already_taken = lock_or_recover(&self.hotkey_bound)
+                .values()
+                .any(|existing| *existing == sc);
+            if already_taken {
+                lock_or_recover(&self.hotkey_failed).insert(action);
+                crate::pipe::log(&format!(
+                    "hotkey {} duplicates another bound action",
+                    action.key()
+                ));
+                continue;
+            }
             match shortcuts.register(sc) {
                 Ok(()) => {
-                    self.hotkey_bound.lock().unwrap().insert(action, sc);
+                    lock_or_recover(&self.hotkey_bound).insert(action, sc);
                 }
                 Err(err) => {
-                    self.hotkey_failed.lock().unwrap().insert(action);
+                    lock_or_recover(&self.hotkey_failed).insert(action);
                     crate::pipe::log(&format!(
                         "hotkey {} register failed (key occupied?): {err}",
                         action.key()
@@ -593,12 +649,7 @@ impl AppState {
         Value::Object(
             HotkeyAction::ALL
                 .iter()
-                .map(|action| {
-                    (
-                        action.key().to_string(),
-                        json!(bound.contains_key(action)),
-                    )
-                })
+                .map(|action| (action.key().to_string(), json!(bound.contains_key(action))))
                 .collect(),
         )
     }
@@ -658,6 +709,7 @@ impl AppState {
     /// - 全屏感知在「最前面的窗口铺满整块显示器」（会议共享屏幕、全屏视频、
     ///   游戏）时把声音一并跳过——卡片照常弹出，本就不抢焦点，语音绝不在
     ///   会议里念出来；「全屏时重要提醒照常响」开着时同样只压轻级别。
+    ///
     /// 只在提醒到达时查一次，不做后台常盯；探不准一律按非全屏处理，
     /// 宁可不静音也不误静音。
     fn sound_fully_suppressed(&self, level: u8) -> bool {
@@ -718,10 +770,7 @@ impl AppState {
         // 夜间轻声的重要例外（本次任务 1）：例外开着且级别 ≥2 时恢复原声原量，
         // 不换轻音、不减音量；轻级别仍按轻声处理。
         let quiet = self.in_quiet_window()
-            && !important_bypass_passes(
-                self.settings.lock().unwrap().dnd_important_bypass,
-                level,
-            );
+            && !important_bypass_passes(self.settings.lock().unwrap().dnd_important_bypass, level);
         // 会议模式与夜间轻声都把提示音换成最轻一档；会议模式额外不出语音。
         let light = meeting || quiet;
         let (sound, voice, scope) = {
@@ -821,7 +870,11 @@ impl AppState {
             let level = tone_adjusted_level(level, s.beep_tone);
             (file, volume, level)
         };
-        AudioJob::Sound { level, file, volume }
+        AudioJob::Sound {
+            level,
+            file,
+            volume,
+        }
     }
 
     /// 连响报警：同一提醒短时间重复太多时额外放一声急促的双响。
@@ -835,11 +888,11 @@ impl AppState {
         if !sound_on {
             return;
         }
-        let bypass = self.settings.lock().unwrap().dnd_important_bypass;
-        let light = (self.meeting_active() || self.in_quiet_window())
-            && !important_bypass_passes(bypass, level);
+        let bypass = lock_or_recover(&self.settings).dnd_important_bypass;
+        let light = self.meeting_active()
+            || (self.in_quiet_window() && !important_bypass_passes(bypass, level));
         // 音色档（第 5 波 system-beep-tone）：轻声/会议的强制轻音仍优先于音色档。
-        let tone = self.settings.lock().unwrap().beep_tone;
+        let tone = lock_or_recover(&self.settings).beep_tone;
         let level = if light {
             1
         } else {
@@ -849,19 +902,21 @@ impl AppState {
     }
 
     /// 无人回应重呼的提示音：`heavy=false` 重放原提示音（与首次提醒同一取音规则，
-    /// 含助手专属音），`heavy=true` 换成最重的错误档系统警告音。会议模式与夜间
-    /// 轻声时段一并降到最轻档（重要例外开着时放行，重呼本就只挂重要提醒）；
-    /// 静音、免打扰时段与全屏感知下不出声。升级的强制重警报音同样按音色档
-    /// （第 5 波 system-beep-tone）换算——全部柔和/全部清脆时不再用最重的
-    /// 错误档音；轻声/会议的强制轻音仍优先于音色档。
+    /// 含助手专属音），`heavy=true` 换成最重的错误档系统警告音。
+    /// 提示音总开关关闭时不出声；会议模式强制轻音（不可被重要例外绕过）。
     fn play_realert_sound(&self, agent: &str, level: u8, heavy: bool) {
         if self.sound_fully_suppressed(level) {
             return;
         }
-        let bypass = self.settings.lock().unwrap().dnd_important_bypass;
-        let light = (self.meeting_active() || self.in_quiet_window())
-            && !important_bypass_passes(bypass, level);
-        let tone = self.settings.lock().unwrap().beep_tone;
+        let (sound_on, bypass, tone) = {
+            let s = lock_or_recover(&self.settings);
+            (s.sound, s.dnd_important_bypass, s.beep_tone)
+        };
+        if !sound_on {
+            return;
+        }
+        let light = self.meeting_active()
+            || (self.in_quiet_window() && !important_bypass_passes(bypass, level));
         if heavy {
             let _ = self.audio.send(AudioJob::Sound {
                 level: if light {
@@ -896,10 +951,7 @@ impl AppState {
         }
         let speech = self.build_speech(reminder);
         let quiet = self.in_quiet_window()
-            && !important_bypass_passes(
-                self.settings.lock().unwrap().dnd_important_bypass,
-                level,
-            );
+            && !important_bypass_passes(self.settings.lock().unwrap().dnd_important_bypass, level);
         let (voice_on, volume, voice_id, rate, interrupt, lang) = {
             let s = self.settings.lock().unwrap();
             let volume = if quiet {
@@ -909,7 +961,14 @@ impl AppState {
             };
             let interrupt = s.voice_queue_mode == VoiceQueueMode::InterruptLatest;
             let lang = s.ui_language.resolve(crate::lang::system_lang());
-            (s.voice, volume, s.voice_id.clone(), s.voice_rate, interrupt, lang)
+            (
+                s.voice,
+                volume,
+                s.voice_id.clone(),
+                s.voice_rate,
+                interrupt,
+                lang,
+            )
         };
         if !voice_on {
             return;
@@ -931,10 +990,10 @@ impl AppState {
     ///    当前卡片与待处理清单里都不再有它。
     /// 绝不监听全局键盘。
     fn realert_finished(&self, reminder_id: &str, session_key: &str, seq_at_spawn: u64) -> bool {
-        if self
-            .session_seq
-            .lock()
-            .unwrap()
+        if !lock_or_recover(&self.settings).realert {
+            return true;
+        }
+        if lock_or_recover(&self.session_seq)
             .get(session_key)
             .map(|(seq, _)| *seq)
             .unwrap_or(0)
@@ -942,17 +1001,11 @@ impl AppState {
         {
             return true;
         }
-        let in_current = self
-            .current
-            .lock()
-            .unwrap()
+        let in_current = lock_or_recover(&self.current)
             .as_ref()
             .map(|r| r.id == reminder_id)
             .unwrap_or(false);
-        let in_pending = self
-            .pending
-            .lock()
-            .unwrap()
+        let in_pending = lock_or_recover(&self.pending)
             .iter()
             .any(|r| r.id == reminder_id);
         !(in_current || in_pending)
@@ -1014,11 +1067,13 @@ impl AppState {
     /// 音量跟随当前设置（2.4）；放不出自定义音时退回的系统提示音不带音量。
     pub fn preview_sound(&self, path: Option<String>) {
         let (chosen, volume, tone) = {
-            let s = self.settings.lock().unwrap();
+            let s = lock_or_recover(&self.settings);
             (s.sound_file.clone(), s.sound_volume_value(), s.beep_tone)
         };
-        let file = custom_path(path.or(chosen));
-        let volume = file.as_ref().map(|_| volume).flatten();
+        // 传入的自定义路径必须位于数据目录 sounds/ 内，防任意路径/UNC 探测。
+        let safe_override = path.filter(|p| crate::sound::is_managed_sound_path(p));
+        let file = custom_path(safe_override.or(chosen));
+        let volume = file.as_ref().and(volume);
         // 试听按当前音色档放系统默认音（第 5 波 system-beep-tone）：听到什么
         // 就是提醒时会响的什么；自定义音频自带音色，级别不影响它。
         let _ = self.audio.send(AudioJob::Sound {
@@ -1056,7 +1111,7 @@ impl AppState {
     /// 决定不了要不要起身。整句按当前生效语言出（三语）：事件话术与占位助手名
     /// （通用／智能体）现场翻译，对话标题与详情是外部原文原样念出。
     fn build_speech(&self, reminder: &Reminder) -> String {
-        use agentbell_core::i18n::{event_speech_for, t, translate_agent_name, Lang, Key};
+        use agentbell_core::i18n::{event_speech_for, t, translate_agent_name, Key, Lang};
         let (format, lang) = {
             let s = self.settings.lock().unwrap();
             (
@@ -1074,18 +1129,40 @@ impl AppState {
             _ => util::truncate(&reminder.title, 20),
         };
         // 模板词条：{0}=助手名、{1}=事件话术、{2}=对话标题、{3}=项目名。
-        let fill = |key: Key| {
-            t(key, lang)
-                .replace("{0}", &agent)
-                .replace("{1}", status)
-                .replace("{2}", &title)
+        // 单遍扫描替换，避免标题本身包含 "{3}" 时被后续替换误改。
+        let fill = |key: Key, project: Option<&str>| {
+            let tpl = t(key, lang);
+            let mut out = String::with_capacity(tpl.len() + 64);
+            let mut rest = tpl;
+            while let Some(pos) = rest.find('{') {
+                out.push_str(&rest[..pos]);
+                let after = &rest[pos..];
+                if let Some(tail) = after.strip_prefix("{0}") {
+                    out.push_str(&agent);
+                    rest = tail;
+                } else if let Some(tail) = after.strip_prefix("{1}") {
+                    out.push_str(status);
+                    rest = tail;
+                } else if let Some(tail) = after.strip_prefix("{2}") {
+                    out.push_str(&title);
+                    rest = tail;
+                } else if let Some(tail) = after.strip_prefix("{3}") {
+                    out.push_str(project.unwrap_or(""));
+                    rest = tail;
+                } else {
+                    out.push('{');
+                    rest = &after[1..];
+                }
+            }
+            out.push_str(rest);
+            out
         };
         let mut speech = match format {
             VoiceSpeechFormat::Minimal => format!("{} {}", agent, status),
-            VoiceSpeechFormat::Standard => fill(Key::SpeechFmtStandard),
+            VoiceSpeechFormat::Standard => fill(Key::SpeechFmtStandard, None),
             VoiceSpeechFormat::WithProject => match speech_project_name(&reminder.project) {
-                Some(project) => fill(Key::SpeechFmtWithProject).replace("{3}", project),
-                None => fill(Key::SpeechFmtStandard),
+                Some(project) => fill(Key::SpeechFmtWithProject, Some(project)),
+                None => fill(Key::SpeechFmtStandard, None),
             },
         };
         if reminder.event == "needs_input" || reminder.event == "error" {
@@ -1143,6 +1220,7 @@ impl AppState {
     /// - 待确认卡片开了自动收起时用它收起卡片——提醒仍留在清单里，
     ///   托盘角标照常计数，托盘列表随时找得回；
     /// - 轻量提示条到点滑走也用它（通报类本就不进清单）。
+    ///
     /// 收不收由界面侧判断：当前正以单卡/细条形式展示这一条才收，
     /// 用户正开着待处理列表时不打扰。
     pub fn collapse(&self, id: &str, reason: &str) {
@@ -1161,7 +1239,7 @@ impl AppState {
         if let Some(app) = self.app.get() {
             if let Some(window) = app.get_webview_window("card") {
                 let quoted = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
-                let _ = window.eval(&format!(
+                let _ = window.eval(format!(
                     "window.agentbellCollapse && window.agentbellCollapse({quoted});"
                 ));
             }
@@ -1225,20 +1303,23 @@ impl AppState {
         });
     }
 
-    /// 遮罩到点判定（状态版）：把设置开关、待处理清单与退回记录喂给纯逻辑判定。
+    /// 遮罩到点判定（状态版）：把设置开关、免打扰藏卡、待处理清单与退回记录喂给纯逻辑判定。
     fn mask_upgrade_due_for(&self, id: &str, armed_at: Instant, timeout: Duration) -> bool {
-        let enabled = self.settings.lock().unwrap().mask_enabled;
-        let found = self
-            .pending
-            .lock()
-            .unwrap()
+        let (enabled, hide_cards) = {
+            let s = lock_or_recover(&self.settings);
+            (s.mask_enabled, s.dnd_hide_cards)
+        };
+        if hide_cards && self.in_dnd_window() {
+            return false;
+        }
+        let found = lock_or_recover(&self.pending)
             .iter()
             .find(|r| r.id == id)
             .map(|r| r.level);
         let Some(level) = found else {
             return false;
         };
-        let backed_out = self.mask_backed_out.lock().unwrap().contains(id);
+        let backed_out = lock_or_recover(&self.mask_backed_out).contains(id);
         mask_upgrade_due(enabled, level, true, backed_out, armed_at, timeout)
     }
 
@@ -1268,7 +1349,8 @@ impl AppState {
 
     /// 全部确认时收起遮罩：遮着哪条都收（待处理清单已清空，遮罩没有理由留着）。
     pub fn mask_close_any(&self) {
-        if self.mask_shown.lock().unwrap().take().is_some() {
+        lock_or_recover(&self.mask_backed_out).clear();
+        if lock_or_recover(&self.mask_shown).take().is_some() {
             crate::win::hide_mask(self);
         }
     }
@@ -1337,25 +1419,60 @@ impl AppState {
         let _ = tray.set_icon(Some(image));
     }
 
-    /// 托盘悬停文字：待处理数量常驻可见；静音/一键暂停/会议模式显示各自的剩余时间
-    /// （静音与暂停优先于会议模式——它们是完全无声的更强一档）。
+    /// 托盘悬停文字（五语本地化，简中保持与既有文案逐字一致）：
+    /// 待处理数量常驻可见；静音/一键暂停/会议模式显示各自的剩余时间。
     fn tray_status_text(&self) -> String {
+        use agentbell_core::i18n::{t, t1, Key, Lang};
+        let lang = self.effective_language();
         let pending = self.pending();
-        let count = if pending > 0 {
-            format!("，{pending} 条待处理")
-        } else {
-            String::new()
-        };
+        if lang == Lang::ZhCn {
+            let count = if pending > 0 {
+                format!("，{pending} 条待处理")
+            } else {
+                String::new()
+            };
+            return if self.paused_active() {
+                format!("AgentBell（已暂停提醒，不限时{count}）")
+            } else if let Some(secs) = self.mute_remaining_secs() {
+                format!(
+                    "AgentBell（静音中，剩余约 {} 分钟{count}）",
+                    secs.div_ceil(60)
+                )
+            } else if let Some(secs) = self.meeting_remaining_secs() {
+                format!(
+                    "AgentBell（会议模式，剩余约 {} 分钟{count}）",
+                    secs.div_ceil(60)
+                )
+            } else if pending > 0 {
+                format!("AgentBell（{pending} 条待处理）")
+            } else {
+                "AgentBell".to_string()
+            };
+        }
+        let sep = t(Key::TrayTipSep, lang);
+        let mut parts: Vec<String> = Vec::new();
         if self.paused_active() {
-            format!("AgentBell（已暂停提醒，不限时{count}）")
+            parts.push(t(Key::TrayTipPaused, lang).to_string());
         } else if let Some(secs) = self.mute_remaining_secs() {
-            format!("AgentBell（静音中，剩余约 {} 分钟{count}）", (secs + 59) / 60)
+            parts.push(t1(Key::TrayTipMuted, lang, &secs.div_ceil(60).to_string()));
         } else if let Some(secs) = self.meeting_remaining_secs() {
-            format!("AgentBell（会议模式，剩余约 {} 分钟{count}）", (secs + 59) / 60)
-        } else if pending > 0 {
-            format!("AgentBell（{pending} 条待处理）")
-        } else {
+            parts.push(t1(
+                Key::TrayTipMeeting,
+                lang,
+                &secs.div_ceil(60).to_string(),
+            ));
+        }
+        if pending > 0 {
+            parts.push(t1(Key::TrayTipPending, lang, &pending.to_string()));
+        }
+        if parts.is_empty() {
             "AgentBell".to_string()
+        } else {
+            let (open, close) = match lang {
+                Lang::En | Lang::Es => (" (", ")"),
+                _ => ("（", "）"),
+            };
+            format!("AgentBell{open}{}{close}", parts.join(sep))
         }
     }
 
@@ -1364,12 +1481,7 @@ impl AppState {
     /// 判定委托给常驻指示器的唯一判定源（indicators::resident_tier），
     /// 三件套的颜色口径天然一致；设置里关掉角标则还原默认图标。
     fn tray_badge_kind(&self) -> Option<TrayBadge> {
-        if !self
-            .settings
-            .lock()
-            .unwrap()
-            .indicator_tray_badge
-        {
+        if !self.settings.lock().unwrap().indicator_tray_badge {
             return None;
         }
         crate::indicators::resident_tier(self.pending(), self.pending_has_error(), self.muted_now())
@@ -1406,14 +1518,15 @@ impl AppState {
     /// 不动（已有留底文件保持原样，不主动清空）。返回清理掉的条数。
     fn history_prune_expired(&self, trigger: &str) -> usize {
         let (keep, days) = {
-            let s = self.settings.lock().unwrap();
+            let s = lock_or_recover(&self.settings);
             (s.history_keep, s.history_keep_days)
         };
         if !keep {
             return 0;
         }
-        let path = self.history_file.lock().unwrap().clone();
+        let path = lock_or_recover(&self.history_file).clone();
         let removed = crate::history::prune_expired(&path, days);
+        *lock_or_recover(&self.history_pruned_day) = Some(chrono::Local::now().date_naive());
         crate::pipe::log(&format!(
             "history prune trigger={trigger} days={days} removed={removed}"
         ));
@@ -1432,7 +1545,10 @@ impl AppState {
         if !keep {
             // 关掉开关：不再新增留底，已有留底文件保持原样（不主动清空，
             // 保留天数清理也一并停）；想清空就点设置页的「清空历史记录」。
-            crate::pipe::log(&format!("suppress history id={} reason=keep_off", reminder.id));
+            crate::pipe::log(&format!(
+                "suppress history id={} reason=keep_off",
+                reminder.id
+            ));
             return;
         }
         // 每日一次的过期清理（本次任务 1）：今天还没清过就先清，再落这一条。
@@ -1519,7 +1635,9 @@ impl AppState {
     }
 
     pub fn handle_event(&self, payload: Value, origin: EventOrigin) -> Value {
-        let agent = str_field(&payload, "agent").unwrap_or("generic").to_string();
+        let agent = str_field(&payload, "agent")
+            .unwrap_or("generic")
+            .to_string();
         let mut event = str_field(&payload, "event").unwrap_or("notify").to_string();
         if !matches!(
             event.as_str(),
@@ -1546,7 +1664,9 @@ impl AppState {
             .iter()
             .any(|muted| muted == agent.as_str())
         {
-            crate::pipe::log(&format!("suppress event agent={agent} id={id} reason=agent_muted"));
+            crate::pipe::log(&format!(
+                "suppress event agent={agent} id={id} reason=agent_muted"
+            ));
             return json!({
                 "v": 1,
                 "id": id,
@@ -1560,7 +1680,9 @@ impl AppState {
         // 错误型提醒默认静默：写代码时命令失败、工具重试属于常态，逐条弹卡只是噪音。
         // 卡片、提示音、语音、待处理计数一律不动，只在设置里打开「运行出错时弹卡片」后才照常提醒。
         if event == "error" && !self.settings.lock().unwrap().notify_errors {
-            crate::pipe::log(&format!("suppress error agent={agent} id={id} reason=errors_off"));
+            crate::pipe::log(&format!(
+                "suppress error agent={agent} id={id} reason=errors_off"
+            ));
             return json!({
                 "v": 1,
                 "id": id,
@@ -1576,7 +1698,9 @@ impl AppState {
         // 错误开关同一语义。待确认是核心提醒保持常开；配额用量告警（usage）由
         // 自身开关控制、不受这两个开关影响；设置页的测试提醒不走入账，同样不受影响。
         if event == "completed" && !self.settings.lock().unwrap().notify_completed {
-            crate::pipe::log(&format!("suppress event id={id} reason=completed_alerts_disabled"));
+            crate::pipe::log(&format!(
+                "suppress event id={id} reason=completed_alerts_disabled"
+            ));
             return json!({
                 "v": 1,
                 "id": id,
@@ -1587,7 +1711,9 @@ impl AppState {
             });
         }
         if event == "notify" && !self.settings.lock().unwrap().notify_notify {
-            crate::pipe::log(&format!("suppress event id={id} reason=notify_alerts_disabled"));
+            crate::pipe::log(&format!(
+                "suppress event id={id} reason=notify_alerts_disabled"
+            ));
             return json!({
                 "v": 1,
                 "id": id,
@@ -1617,7 +1743,7 @@ impl AppState {
         // 照常累计，报警在累计到阈值时照常触发，两者各自独立生效。
         let (merge_window, entry_ttl) =
             cooldown_windows(self.settings.lock().unwrap().repeat_cooldown);
-        let mut dedup = self.dedup.lock().unwrap();
+        let mut dedup = lock_or_recover(&self.dedup);
         dedup.retain(|_, (at, _, _)| now.duration_since(*at) < entry_ttl);
         if let Some((at, reminder_id, count)) = dedup.get_mut(&key) {
             if now.duration_since(*at) < merge_window {
@@ -1625,36 +1751,39 @@ impl AppState {
                 let reminder_id = reminder_id.clone();
                 let count = *count;
                 drop(dedup);
-                // 连响报警：同一提醒重复累计到阈值档（本次任务 4：3/5/10 次，
-                // 默认 5）时，额外放一声急促的双响，给「助手陷在循环里反复
-                // 触发」一个听得出来的信号。冷却窗口开着时也照常按累计次数
-                // 触发，不受冷却压制。卡片上的 ×N 计数照常更新并已加大加醒目
-                // （界面样式见 index.html）。
-                if rapid_repeat_hits(count, self.settings.lock().unwrap().rapid_repeat_threshold)
-                {
+                // 连响报警：同一提醒重复累计到阈值档（3/5/10 次，默认 5）时额外放一声急促双响。
+                if rapid_repeat_hits(
+                    count,
+                    lock_or_recover(&self.settings).rapid_repeat_threshold,
+                ) {
                     self.play_repeat_alarm(level_for(&event));
                 }
-                let mut current = self.current.lock().unwrap();
-                if let Some(reminder) = current.as_mut() {
-                    if reminder.id == reminder_id {
-                        reminder.duplicates = count;
-                        // 提醒形式选了系统通知（4.3）时连发不重复发通知——
-                        // 通知中心里那一条已在，重复发只会刷屏；计数照常累计，
-                        // 待处理列表与托盘角标里看得到。
-                        if !self.uses_system_notification() {
-                            crate::win::show_reminder(self, reminder);
+                // 先在锁内更新计数并克隆副本，释放 self.current 锁后再调用窗口展示，防止跨线程死锁！
+                let updated_current = {
+                    let mut current = lock_or_recover(&self.current);
+                    if let Some(reminder) = current.as_mut() {
+                        if reminder.id == reminder_id {
+                            reminder.duplicates = count;
+                            Some(reminder.clone())
+                        } else {
+                            None
                         }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(reminder) = updated_current {
+                    if !self.uses_system_notification() {
+                        crate::win::show_reminder(self, &reminder);
                     }
                 }
-                // 待处理清单里的同一条也同步 ×N：冷却窗口拉长后，卡片可能已被
-                // 别的提醒顶下屏或被用户收起，托盘列表与角标里的重复次数仍是最新的。
                 if count > 1 {
-                    let mut pending = self.pending.lock().unwrap();
-                    if let Some(pending_reminder) = pending.iter_mut().find(|r| r.id == reminder_id) {
+                    let mut pending = lock_or_recover(&self.pending);
+                    if let Some(pending_reminder) = pending.iter_mut().find(|r| r.id == reminder_id)
+                    {
                         pending_reminder.duplicates = count;
                     }
                 }
-                // 主界面列表里的 ×N 计数同步刷新（连发合并也算新动态）。
                 crate::win::main_refresh(self, "reminder");
                 return json!({
                     "v": 1,
@@ -1666,35 +1795,6 @@ impl AppState {
                 });
             }
         }
-        // 内容指纹兜底：上面的 5 秒窗口只挡连发；宿主 idle 通知、重复 hook、
-        // MCP 二次 notify 等可能更晚到达，但携带的是同一份最终回复。
-        if event == "completed" {
-            let fp = completion_fingerprint(
-                str_field(&payload, "message").unwrap_or(""),
-                str_field(&payload, "title_hint"),
-            );
-            if let Some(fp) = fp {
-                let fp_key = format!("{agent}|{session_id}");
-                let mut ledger = self.completion_fingerprints.lock().unwrap();
-                ledger.retain(|_, (_, at)| now.duration_since(*at) < COMPLETION_DEDUP_TTL);
-                if ledger.get(&fp_key).map(|(prev, _)| prev == &fp).unwrap_or(false) {
-                    crate::pipe::log(&format!(
-                        "dedup completion by fingerprint agent={agent} session={session_id} id={id}"
-                    ));
-                    return json!({
-                        "v": 1,
-                        "id": id,
-                        "ok": true,
-                        "accepted": true,
-                        "deduped": true,
-                        "reason": "duplicate_completion"
-                    });
-                }
-                ledger.insert(fp_key, (fp, now));
-            }
-        }
-
-        dedup.insert(key, (now, id.clone(), 1));
         drop(dedup);
 
         let hint = payload
@@ -1819,9 +1919,11 @@ impl AppState {
         // 关键词过滤放在项目屏蔽之后：二者同为入账前的清单过滤，先目录后词面。
         {
             let muted_keywords = self.settings.lock().unwrap().muted_keywords.clone();
-            if let Some(hit) =
-                crate::settings::muted_keyword_hit(&muted_keywords, &reminder.title, &reminder.message)
-            {
+            if let Some(hit) = crate::settings::muted_keyword_hit(
+                &muted_keywords,
+                &reminder.title,
+                &reminder.message,
+            ) {
                 crate::pipe::log(&format!(
                     "suppress event id={} reason=keyword_muted keyword={hit}",
                     reminder.id
@@ -1869,6 +1971,49 @@ impl AppState {
             }
         }
 
+        // 过滤全部通过后才登记内容指纹与去重窗口，避免被屏蔽/小任务跳过的事件留下幽灵 ID 吞掉后续合法提醒。
+        if event == "completed" {
+            let fp = completion_fingerprint(
+                str_field(&payload, "message").unwrap_or(""),
+                str_field(&payload, "title_hint"),
+            );
+            if let Some(fp) = fp {
+                let fp_key = format!("{agent}|{session_id}");
+                let duplicate = {
+                    let mut ledger = lock_or_recover(&self.completion_fingerprints);
+                    ledger.retain(|_, (_, at)| now.duration_since(*at) < COMPLETION_DEDUP_TTL);
+                    if ledger
+                        .get(&fp_key)
+                        .map(|(prev, _)| prev == &fp)
+                        .unwrap_or(false)
+                    {
+                        true
+                    } else {
+                        ledger.insert(fp_key, (fp, now));
+                        false
+                    }
+                };
+                if duplicate {
+                    crate::pipe::log(&format!(
+                        "dedup completion by fingerprint agent={agent} session={session_id} id={id}"
+                    ));
+                    return json!({
+                        "v": 1,
+                        "id": id,
+                        "ok": true,
+                        "accepted": true,
+                        "deduped": true,
+                        "reason": "duplicate_completion"
+                    });
+                }
+            }
+        }
+        {
+            let mut dedup = lock_or_recover(&self.dedup);
+            dedup.retain(|_, (at, _, _)| now.duration_since(*at) < entry_ttl);
+            dedup.insert(key, (now, id.clone(), 1));
+        }
+
         // 会话动态序号 +1：任何被接受的新事件都算该会话的新动态，
         // 停掉这个会话上仍在等待的「无人回应重呼」。冷却窗口内被合并的
         // 重复连发与重复的同一份完成回复不算（那是提醒自己又来了一遍，不是新动态）；
@@ -1907,9 +2052,19 @@ impl AppState {
                     "suppress level={level} id={} behind pending={pending_id} sound={play_sound}",
                     reminder.id
                 ));
-                // 被压住的重要提醒同样计入未确认清单，只是暂不展示。
+                // 被压住的重要提醒同样计入未确认清单，并照常挂上无人回应重呼与超时遮罩定时。
                 if reminder.level >= 2 {
                     self.push_pending(reminder.clone());
+                    let hide_card =
+                        self.in_dnd_window() && lock_or_recover(&self.settings).dnd_hide_cards;
+                    if !hide_card {
+                        if origin == EventOrigin::Live && lock_or_recover(&self.settings).realert {
+                            self.spawn_realert(&reminder);
+                        }
+                        if lock_or_recover(&self.settings).mask_enabled {
+                            self.spawn_mask_timer(&reminder);
+                        }
+                    }
                 } else {
                     // 被压住的轻级别提醒不进清单（push_pending 不会跑），但
                     // 历史留底已经写了——主界面的「历史记录」「按助手与项目」
@@ -1981,6 +2136,12 @@ impl AppState {
         // （4.3）没有卡片可收，也不挂；免打扰「连卡片也不弹」时没展示就无所谓
         // 收起，同样不挂。
         let auto_secs = self.auto_hide_secs_for(&reminder);
+        // 每次展示新卡片都递增自动收起代数，作废上一张或同 ID 旧定时。
+        let autohide_epoch = {
+            let mut ep = lock_or_recover(&self.card_autohide_epoch);
+            *ep += 1;
+            *ep
+        };
         if auto_secs > 0
             && !hide_card
             && !self.uses_light_bar(&reminder)
@@ -1991,6 +2152,9 @@ impl AppState {
                 let reminder_id = reminder.id.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(auto_secs as u64)).await;
+                    if *lock_or_recover(&this.card_autohide_epoch) != autohide_epoch {
+                        return;
+                    }
                     if collapse_only {
                         this.collapse(&reminder_id, "auto-hide:needs_input");
                     } else {
@@ -2024,9 +2188,7 @@ impl AppState {
         );
         let same = |r: &Reminder| r.agent == agent && r.session_id == session && r.event == event;
         if let Some(existing) = pending.iter().find(|r| same(r)) {
-            if existing.duplicates > 1 {
-                reminder.duplicates += existing.duplicates - 1;
-            }
+            reminder.duplicates += existing.duplicates;
         }
         pending.retain(|r| !same(r));
         // 提醒入账即刷新常驻指示三件套（4.1/4.2/4.5）；悬浮胶囊顺带短暂
@@ -2034,10 +2196,16 @@ impl AppState {
         let flash_title = reminder.title.clone();
         pending.push(reminder);
         let overflow = pending.len().saturating_sub(50);
-        if overflow > 0 {
-            pending.drain(..overflow);
-        }
+        let evicted_ids: Vec<String> = if overflow > 0 {
+            pending.drain(..overflow).map(|r| r.id).collect()
+        } else {
+            Vec::new()
+        };
         drop(pending);
+        for evicted in evicted_ids {
+            self.mask_close_if_showing(&evicted);
+            lock_or_recover(&self.mask_backed_out).remove(&evicted);
+        }
         self.refresh_indicators_flashing(&flash_title);
         // 主界面的待处理列表与概览同步（新提醒入清单，三区工作台）。
         crate::win::main_refresh(self, "reminder");
@@ -2092,12 +2260,7 @@ impl AppState {
         match scope {
             AckScope::All => self.ack_all(reason),
             AckScope::Current => {
-                let current_id = self
-                    .current
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|r| r.id.clone());
+                let current_id = self.current.lock().unwrap().as_ref().map(|r| r.id.clone());
                 match current_id {
                     Some(id) => self.dismiss(&id, reason),
                     None => self.ack_all(reason),
@@ -2137,8 +2300,17 @@ impl AppState {
         };
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(ACK_CONFIRM_WINDOW).await;
-            if *this.ack_arm_epoch.lock().unwrap() == epoch {
-                *this.ack_armed_at.lock().unwrap() = None;
+            let cleared = {
+                let mut cur_epoch = lock_or_recover(&this.ack_arm_epoch);
+                if *cur_epoch == epoch {
+                    *lock_or_recover(&this.ack_armed_at) = None;
+                    let _ = &mut *cur_epoch;
+                    true
+                } else {
+                    false
+                }
+            };
+            if cleared {
                 crate::win::push_ack_arm(&this, false);
             }
         });
@@ -2169,6 +2341,7 @@ impl AppState {
         drop(pending);
         // 撤掉一条就顺带收起遮罩（4.7）：遮的正是在撤的这条才动，否则无感。
         self.mask_close_if_showing(id);
+        lock_or_recover(&self.mask_backed_out).remove(id);
         if removed {
             crate::pipe::log(&format!(
                 "dismiss reason={reason} id={id} source={source:?}"
@@ -2177,20 +2350,19 @@ impl AppState {
             self.refresh_indicators();
             crate::win::main_refresh(self, "ack");
         }
-        let is_current = self
-            .current
-            .lock()
-            .unwrap()
+        let is_current = lock_or_recover(&self.current)
             .as_ref()
             .map(|r| r.id == id)
             .unwrap_or(false);
-        // 只有角落侧的确认才收右下角卡片；主界面侧确认时角落卡片不动（产品
-        // 决定 3：角落小卡片只负责弹单条新提醒，收起仍走它自己的到点或点击）。
+        // 只有角落侧的确认才收右下角卡片；自动收起不主动弹出旧列表抢焦点。
         if is_current && source == UiSource::Card {
+            *lock_or_recover(&self.card_autohide_epoch) += 1;
             crate::win::hide_card(self);
-            *self.current.lock().unwrap() = None;
-            // 列表可能还开着：刷新为剩余项。
-            crate::win::show_pending_list(self);
+            *lock_or_recover(&self.current) = None;
+            let list_open = *lock_or_recover(&self.card_view) == CardView::List;
+            if reason != "auto-hide" || list_open {
+                crate::win::show_pending_list(self);
+            }
         }
     }
 
@@ -2245,16 +2417,15 @@ impl AppState {
                 .map(|r| r.session_id == session_id)
                 .unwrap_or(false);
             if current_in_session {
-                let current_id = self
-                    .current
-                    .lock()
-                    .unwrap()
+                let current_id = lock_or_recover(&self.current)
                     .as_ref()
                     .map(|r| r.id.clone());
                 if let Some(id) = current_id {
                     self.collapse(&id, "back_to_chat");
                 }
-                crate::win::show_pending_list(self);
+                if *lock_or_recover(&self.card_view) == CardView::List {
+                    crate::win::show_pending_list(self);
+                }
             }
         }
         // 清单变少即刷新常驻指示三件套（托盘角标/光晕/胶囊）与主界面列表。
@@ -2270,22 +2441,32 @@ impl AppState {
     pub fn spawn_back_to_chat_watcher(state: &Arc<AppState>) {
         let state = state.clone();
         tauri::async_runtime::spawn(async move {
+            let mut ticks: u64 = 0;
             loop {
                 tokio::time::sleep(BACK_TO_CHAT_POLL).await;
-                state.poll_back_to_chat();
+                ticks = ticks.wrapping_add(1);
+                let s_clone = state.clone();
+                let do_prune = ticks == 1 || ticks.is_multiple_of(1800);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if do_prune {
+                        let _ = session::prune_stale_hints(Duration::from_secs(14 * 24 * 3600));
+                    }
+                    s_clone.poll_back_to_chat();
+                })
+                .await;
             }
         });
     }
 
     /// 轮询的一轮：读会话线索目录，对比各会话的指令时刻；触发的会话在锁外
-    /// 逐个清卡。开关关着时整轮不动作（也不建基线，首次打开后的第一轮扫描
-    /// 只记基线、不触发清卡）。目录作参数传入，测试里指到临时目录。
+    /// 逐个清卡。开关关着时清空基线（下次打开重新建立基线，避免误清旧提醒）。
     fn poll_back_to_chat(&self) {
         self.poll_back_to_chat_from(&agentbell_core::paths::sessions_dir());
     }
 
     fn poll_back_to_chat_from(&self, dir: &std::path::Path) {
-        if !self.settings.lock().unwrap().back_to_chat_clear {
+        if !lock_or_recover(&self.settings).back_to_chat_clear {
+            lock_or_recover(&self.prompt_seen).clear();
             return;
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -2363,8 +2544,9 @@ impl AppState {
     }
 
     pub fn show_last(&self) {
-        if let Some(reminder) = self.last.lock().unwrap().clone() {
-            *self.current.lock().unwrap() = Some(reminder.clone());
+        *lock_or_recover(&self.card_autohide_epoch) += 1;
+        if let Some(reminder) = lock_or_recover(&self.last).clone() {
+            *lock_or_recover(&self.current) = Some(reminder.clone());
             // 显式查看用完整卡片：用户点了就是要看全，不按「轻量条」形态展示。
             crate::win::show_reminder_full(self, &reminder);
         }
@@ -2494,7 +2676,13 @@ fn badge_digits(count: usize) -> Vec<usize> {
 /// 在默认托盘图标副本上叠加角标：右下角一枚实色圆点加白色描边，圆心画待处理数量
 /// （单位数放得下就放大一倍，保证能看清）。返回新的像素数据
 /// （每像素 4 字节 RGBA，逐行自上而下排列）。
-fn draw_tray_badge(base_rgba: &[u8], width: u32, height: u32, badge: TrayBadge, count: usize) -> Vec<u8> {
+fn draw_tray_badge(
+    base_rgba: &[u8],
+    width: u32,
+    height: u32,
+    badge: TrayBadge,
+    count: usize,
+) -> Vec<u8> {
     let mut px = base_rgba.to_vec();
     let digits = badge_digits(count);
     // 圆点半径约取图标边长的四分之一（最小 6），贴右下角、留 2 像素边距。
@@ -2697,10 +2885,9 @@ fn cooldown_windows(cooldown: RepeatCooldown) -> (Duration, Duration) {
     match cooldown {
         RepeatCooldown::Off => (Duration::from_secs(5), Duration::from_secs(10)),
         RepeatCooldown::OneMinute => (Duration::from_secs(60), Duration::from_secs(65)),
-        RepeatCooldown::FiveMinutes => (
-            Duration::from_secs(5 * 60),
-            Duration::from_secs(5 * 60 + 5),
-        ),
+        RepeatCooldown::FiveMinutes => {
+            (Duration::from_secs(5 * 60), Duration::from_secs(5 * 60 + 5))
+        }
     }
 }
 
@@ -2782,15 +2969,15 @@ fn realert_round_speaks(mode: RealertVoice, heavy: bool) -> bool {
     }
 }
 
-    /// 会议模式时长档（本次任务 5 + 三区工作台）的纯逻辑校验：只认
-    /// 30/60/120 分钟（第三档统一为 2 小时），旁路送来的界外值回到默认
-    /// 1 小时（现状行为）。
-    fn clamp_meeting_mins(mins: u64) -> u64 {
-        match mins {
-            30 | 60 | 120 => mins,
-            _ => MEETING_MODE_DEFAULT_MINS,
-        }
+/// 会议模式时长档（本次任务 5 + 三区工作台）的纯逻辑校验：只认
+/// 30/60/120 分钟（第三档统一为 2 小时），旁路送来的界外值回到默认
+/// 1 小时（现状行为）。
+fn clamp_meeting_mins(mins: u64) -> u64 {
+    match mins {
+        30 | 60 | 120 => mins,
+        _ => MEETING_MODE_DEFAULT_MINS,
     }
+}
 
 /// 细横条停留秒数 → 滑走等待时长（形态细节 1 的纯逻辑换算）。秒数来自设置，
 /// 保存时已钳制在 3/5/8 档，这里只做机械换算，测试覆盖三档与默认值。
@@ -2820,9 +3007,7 @@ fn small_task_skipped(
     level: u8,
     elapsed_secs: Option<i64>,
 ) -> bool {
-    enabled
-        && level == 1
-        && matches!(elapsed_secs, Some(secs) if secs < i64::from(threshold_secs))
+    enabled && level == 1 && matches!(elapsed_secs, Some(secs) if secs < i64::from(threshold_secs))
 }
 
 /// 「用户回到对话」判定（1.3 第 3 条）纯逻辑：上次见过的会话线索时间存在、
@@ -2844,6 +3029,7 @@ fn prompt_arrived(prev: Option<&str>, current: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::settings::{CardClickAction, SoundVoiceGap};
@@ -2860,10 +3046,8 @@ mod tests {
 
     /// 把历史留底指到测试专用的临时文件：测试里的提醒不混进真实历史。
     fn redirect_history_to_temp(state: &AppState) {
-        let dir = std::env::temp_dir().join(format!(
-            "agentbell-state-history-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-state-history-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         *state.history_file.lock().unwrap() = dir.join("reminders.jsonl");
     }
@@ -2991,20 +3175,25 @@ mod tests {
         // 第一条是提示音，第二条才是语音。
         assert!(matches!(
             audio_rx.try_recv().unwrap(),
-            AudioJob::Sound { level: 1, file: None, volume: None }
+            AudioJob::Sound {
+                level: 1,
+                file: None,
+                volume: None
+            }
         ));
         let AudioJob::Speak { text, .. } = audio_rx.try_recv().unwrap() else {
             panic!("第二条应是语音");
         };
         assert_eq!(text, "AgentBell test reminder, pipeline working");
         // 卡片说明也是英文（current_summary 不带 message，直接看 last）。
-        assert!(
-            st.last.lock().unwrap()
-                .as_ref()
-                .unwrap()
-                .message
-                .contains("reminder pipeline is working"),
-        );
+        assert!(st
+            .last
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("reminder pipeline is working"),);
     }
 
     #[test]
@@ -3085,7 +3274,10 @@ mod tests {
         let AudioJob::Speak { text, .. } = audio_rx.try_recv().unwrap() else {
             panic!("第二条应是语音任务");
         };
-        assert!(text.starts_with("WorkBuddy 需要你确认，对话《详情验收》"), "{text}");
+        assert!(
+            text.starts_with("WorkBuddy 需要你确认，对话《详情验收》"),
+            "{text}"
+        );
         assert!(text.contains("，要确认的是"), "{text}");
         // 详情只取前 30 个字。
         assert!(text.ends_with(&speech_excerpt(message, 30)), "{text}");
@@ -3230,7 +3422,11 @@ mod tests {
         let AudioJob::Sound { file, .. } = audio_rx.try_recv().unwrap() else {
             panic!("待确认档应有提示音任务");
         };
-        assert_eq!(file.as_deref(), Some(global.as_path()), "没配的档退回全局音");
+        assert_eq!(
+            file.as_deref(),
+            Some(global.as_path()),
+            "没配的档退回全局音"
+        );
 
         // 清理临时文件。
         let _ = std::fs::remove_dir_all(tier.parent().unwrap());
@@ -3281,8 +3477,7 @@ mod tests {
         let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
 
         // 没有自定义音（系统默认）时固定档也不带音量：系统默认音没有音量旋钮。
-        st.settings.lock().unwrap().sound_volume_mode =
-            crate::settings::SoundVolumeMode::Fixed;
+        st.settings.lock().unwrap().sound_volume_mode = crate::settings::SoundVolumeMode::Fixed;
         st.settings.lock().unwrap().sound_file = None;
         st.handle_event(
             json!({
@@ -3329,7 +3524,11 @@ mod tests {
         let AudioJob::Sound { file, .. } = audio_rx.try_recv().unwrap() else {
             panic!("应有提示音任务");
         };
-        assert_eq!(file.as_deref(), Some(tier.as_path()), "没配专属音的助手用事件档位音");
+        assert_eq!(
+            file.as_deref(),
+            Some(tier.as_path()),
+            "没配专属音的助手用事件档位音"
+        );
         let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
         st.ack_all("test:clear-agent-z");
 
@@ -3344,7 +3543,11 @@ mod tests {
         let AudioJob::Sound { file, volume, .. } = audio_rx.try_recv().unwrap() else {
             panic!("应有提示音任务");
         };
-        assert_eq!(file.as_deref(), Some(zcode_wav.as_path()), "专属音优先于事件档位音");
+        assert_eq!(
+            file.as_deref(),
+            Some(zcode_wav.as_path()),
+            "专属音优先于事件档位音"
+        );
         assert_eq!(volume, Some(45), "助手专属音属自定义音频，同样带音量");
         let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
         st.ack_all("test:clear-agent-w");
@@ -3375,7 +3578,11 @@ mod tests {
         let AudioJob::Sound { file, .. } = audio_rx.try_recv().unwrap() else {
             panic!("应有提示音任务");
         };
-        assert_eq!(file.as_deref(), Some(global.as_path()), "层层没配的退回全局音");
+        assert_eq!(
+            file.as_deref(),
+            Some(global.as_path()),
+            "层层没配的退回全局音"
+        );
 
         for dir in [zcode_wav, tier, global] {
             let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -3408,7 +3615,11 @@ mod tests {
     #[test]
     fn muted_agent_suppresses_everything_at_intake() {
         let (st, audio_rx) = state();
-        st.settings.lock().unwrap().muted_agents.push("workbuddy".into());
+        st.settings
+            .lock()
+            .unwrap()
+            .muted_agents
+            .push("workbuddy".into());
 
         let response = st.handle_event(
             json!({
@@ -3421,10 +3632,10 @@ mod tests {
         assert_eq!(response["reason"], json!("agent_muted"));
         assert!(st.current_summary().is_null(), "关掉的助手不弹卡");
         assert_eq!(st.pending(), 0, "关掉的助手不计数");
-        assert!(matches!(
-            audio_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ), "关掉的助手不出声不念话");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "关掉的助手不出声不念话"
+        );
         assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
 
         // 没关掉的助手照常提醒。
@@ -3615,14 +3826,20 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        assert!(matches!(
-            audio_rx.try_recv().unwrap(),
-            AudioJob::Sound { level: 2, .. }
-        ), "例外放行的重要提醒不换轻音");
-        assert!(matches!(
-            audio_rx.try_recv().unwrap(),
-            AudioJob::Speak { volume: 80, .. }
-        ), "例外放行的重要提醒语音不减半");
+        assert!(
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 2, .. }
+            ),
+            "例外放行的重要提醒不换轻音"
+        );
+        assert!(
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Speak { volume: 80, .. }
+            ),
+            "例外放行的重要提醒语音不减半"
+        );
         assert_eq!(st.pending(), 1, "卡片弹出行为不变：照常计数");
         st.ack_all("test:clear-bypass-imp");
 
@@ -3788,7 +4005,7 @@ mod tests {
         st.handle_event(event.clone(), EventOrigin::Live);
         let _ = audio_rx.try_recv().unwrap(); // 提示音
         let _ = audio_rx.try_recv().unwrap(); // 语音
-        // 第 2 条重复：只累计，不出声。
+                                              // 第 2 条重复：只累计，不出声。
         st.handle_event(event.clone(), EventOrigin::Live);
         assert!(matches!(
             audio_rx.try_recv(),
@@ -3851,12 +4068,16 @@ mod tests {
         // 已有那条——不弹新卡、不出声，重复计数 ×2 同步到当前卡片与待处理清单。
         age_dedup(&st, "workbuddy", "s-cool", "needs_input", 30);
         let second = st.handle_event(event.clone(), EventOrigin::Live);
-        assert_eq!(second["deduped"], json!(true), "冷却期内同类事件并入已有那条");
+        assert_eq!(
+            second["deduped"],
+            json!(true),
+            "冷却期内同类事件并入已有那条"
+        );
         assert_eq!(second["reminder_id"], json!(rid), "合并进的是已有那条提醒");
-        assert!(matches!(
-            audio_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ), "冷却期内不重复出声");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "冷却期内不重复出声"
+        );
         let summary = st.current_summary();
         assert_eq!(summary["id"], json!(rid));
         assert_eq!(summary["duplicates"], json!(2), "当前卡片照常显示 ×N");
@@ -3887,13 +4108,18 @@ mod tests {
         age_dedup(&st, "workbuddy", "s-cool-off", "needs_input", 8);
         let second = st.handle_event(event, EventOrigin::Live);
         assert_eq!(
-            second["deduped"], json!(false),
+            second["deduped"],
+            json!(false),
             "冷却关时超 5 秒的同类事件照现状弹新的一条"
         );
         // 同会话同事件的旧待处理条目由 push_pending 换成最新一条（现状语义），
         // 清单仍是 1 条，但已不是先前那条。
         assert_eq!(st.pending(), 1);
-        assert_ne!(st.pending_items()[0].id, first_rid, "待处理清单里是新的一条");
+        assert_ne!(
+            st.pending_items()[0].id,
+            first_rid,
+            "待处理清单里是新的一条"
+        );
     }
 
     #[test]
@@ -3926,10 +4152,13 @@ mod tests {
             rid,
             "冷却过期后是新的一条，不是并入旧的"
         );
-        assert!(matches!(
-            audio_rx.try_recv().unwrap(),
-            AudioJob::Sound { level: 2, .. }
-        ), "冷却过期后新提醒照常出声");
+        assert!(
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 2, .. }
+            ),
+            "冷却过期后新提醒照常出声"
+        );
     }
 
     #[test]
@@ -4118,8 +4347,14 @@ mod tests {
         assert_eq!(window_remaining_mins(599, 600, 660), None);
         assert_eq!(window_remaining_mins(100, 100, 100), None);
         // 跨零点窗口（22:00–07:00）：绕回计算。
-        assert_eq!(window_remaining_mins(22 * 60, 22 * 60, 7 * 60), Some(9 * 60));
-        assert_eq!(window_remaining_mins(23 * 60 + 30, 22 * 60, 7 * 60), Some(7 * 60 + 30));
+        assert_eq!(
+            window_remaining_mins(22 * 60, 22 * 60, 7 * 60),
+            Some(9 * 60)
+        );
+        assert_eq!(
+            window_remaining_mins(23 * 60 + 30, 22 * 60, 7 * 60),
+            Some(7 * 60 + 30)
+        );
         assert_eq!(window_remaining_mins(6 * 60, 22 * 60, 7 * 60), Some(60));
         // 跨零点窗口外（07:00–22:00 之间）：None。
         assert_eq!(window_remaining_mins(12 * 60, 22 * 60, 7 * 60), None);
@@ -4147,7 +4382,10 @@ mod tests {
         }
         assert!(st.dnd_active());
         let secs = st.dnd_remaining_secs().expect("窗口内应有剩余秒数");
-        assert!(secs > 0 && secs <= 2 * 60, "盖住现在的 2 分钟窗口剩余应在 0–120 秒，实际 {secs}");
+        assert!(
+            secs > 0 && secs <= 2 * 60,
+            "盖住现在的 2 分钟窗口剩余应在 0–120 秒，实际 {secs}"
+        );
 
         // 窗口挪走（结束时刻等于开始时刻＝空窗口）：不生效。
         {
@@ -4167,7 +4405,10 @@ mod tests {
         }
         assert!(st.quiet_active());
         let secs = st.quiet_remaining_secs().expect("窗口内应有剩余秒数");
-        assert!(secs > 0 && secs <= 2 * 60, "盖住现在的 2 分钟窗口剩余应在 0–120 秒，实际 {secs}");
+        assert!(
+            secs > 0 && secs <= 2 * 60,
+            "盖住现在的 2 分钟窗口剩余应在 0–120 秒，实际 {secs}"
+        );
         // 开关关掉：立即恢复「不生效」。
         st.settings.lock().unwrap().quiet_enabled = false;
         assert!(!st.quiet_active());
@@ -4235,7 +4476,11 @@ mod tests {
         assert_eq!(speech_project_name("無題プロジェクト"), None);
         assert_eq!(speech_project_name("Este equipo"), None);
         assert_eq!(speech_project_name("Proyecto sin nombre"), None);
-        assert_eq!(speech_project_name("proyecto sin nombre"), None, "ASCII 占位大小写不敏感");
+        assert_eq!(
+            speech_project_name("proyecto sin nombre"),
+            None,
+            "ASCII 占位大小写不敏感"
+        );
         // 任务书点名的英文变体：大小写不敏感。
         assert_eq!(speech_project_name("Local"), None);
         assert_eq!(speech_project_name("local"), None);
@@ -4360,7 +4605,16 @@ mod tests {
             st.build_speech(&reminder_for_speech("completed", "proj-a", "标题")),
             "WorkBuddy 在 proj-a 已完成，对话《标题》"
         );
-        for project in ["", "本机", "未命名项目", "本機", "未命名專案", "This device", "Unnamed project", "Local"] {
+        for project in [
+            "",
+            "本机",
+            "未命名项目",
+            "本機",
+            "未命名專案",
+            "This device",
+            "Unnamed project",
+            "Local",
+        ] {
             assert_eq!(
                 st.build_speech(&reminder_for_speech("completed", project, "标题")),
                 "WorkBuddy 已完成，对话《标题》",
@@ -4374,7 +4628,15 @@ mod tests {
             st.build_speech(&reminder_for_speech("completed", "proj-a", "標題")),
             "WorkBuddy 在 proj-a 已完成，對話《標題》"
         );
-        for project in ["", "本机", "未命名项目", "本機", "未命名專案", "This device", "Local"] {
+        for project in [
+            "",
+            "本机",
+            "未命名项目",
+            "本機",
+            "未命名專案",
+            "This device",
+            "Local",
+        ] {
             assert_eq!(
                 st.build_speech(&reminder_for_speech("completed", project, "標題")),
                 "WorkBuddy 已完成，對話《標題》",
@@ -4389,7 +4651,17 @@ mod tests {
             st.build_speech(&reminder_for_speech("completed", "proj-a", "Title")),
             "WorkBuddy has finished in proj-a, conversation \"Title\""
         );
-        for project in ["", "本机", "未命名项目", "本機", "未命名專案", "This device", "Unnamed project", "Local", "Untitled Project"] {
+        for project in [
+            "",
+            "本机",
+            "未命名项目",
+            "本機",
+            "未命名專案",
+            "This device",
+            "Unnamed project",
+            "Local",
+            "Untitled Project",
+        ] {
             assert_eq!(
                 st.build_speech(&reminder_for_speech("completed", project, "Title")),
                 "WorkBuddy has finished in conversation \"Title\"",
@@ -4403,7 +4675,14 @@ mod tests {
             st.build_speech(&reminder_for_speech("completed", "proj-a", "タイトル")),
             "proj-a で WorkBuddyが完了しました。会話「タイトル」"
         );
-        for project in ["", "本机", "この PC", "無題プロジェクト", "This device", "Este equipo"] {
+        for project in [
+            "",
+            "本机",
+            "この PC",
+            "無題プロジェクト",
+            "This device",
+            "Este equipo",
+        ] {
             assert_eq!(
                 st.build_speech(&reminder_for_speech("completed", project, "タイトル")),
                 "WorkBuddyが完了しました。会話「タイトル」",
@@ -4417,7 +4696,14 @@ mod tests {
             st.build_speech(&reminder_for_speech("completed", "proj-a", "Título")),
             "WorkBuddy ha terminado en proj-a, conversación \"Título\""
         );
-        for project in ["", "本机", "Este equipo", "Proyecto sin nombre", "This device", "この PC"] {
+        for project in [
+            "",
+            "本机",
+            "Este equipo",
+            "Proyecto sin nombre",
+            "This device",
+            "この PC",
+        ] {
             assert_eq!(
                 st.build_speech(&reminder_for_speech("completed", project, "Título")),
                 "WorkBuddy ha terminado en la conversación \"Título\"",
@@ -4431,14 +4717,23 @@ mod tests {
     #[test]
     fn speech_word_excerpt_breaks_at_word_boundary() {
         // 15 字符恰好切在单词中间：回退到完整词「three」结尾。
-        assert_eq!(speech_word_excerpt("one two three four five", 15), "one two three");
+        assert_eq!(
+            speech_word_excerpt("one two three four five", 15),
+            "one two three"
+        );
         // 多余的空格不留在结尾。
         assert_eq!(speech_word_excerpt("alpha beta gamma", 11), "alpha beta");
         // 没超过上限：原样返回。
         assert_eq!(speech_word_excerpt("short words", 30), "short words");
-        assert_eq!(speech_word_excerpt("exactly twenty-one chars", 24), "exactly twenty-one chars");
+        assert_eq!(
+            speech_word_excerpt("exactly twenty-one chars", 24),
+            "exactly twenty-one chars"
+        );
         // 超长单个长词（没有空格可退）：按字符硬截。
-        assert_eq!(speech_word_excerpt("abcdefghijklmnopqrstuvwxyz", 10), "abcdefghij");
+        assert_eq!(
+            speech_word_excerpt("abcdefghijklmnopqrstuvwxyz", 10),
+            "abcdefghij"
+        );
         // 空串原样。
         assert_eq!(speech_word_excerpt("", 20), "");
     }
@@ -4473,7 +4768,10 @@ mod tests {
         // 单独核对截断函数与上限：截出的内容都短于上限且不以半个词收尾。
         let cut_title = speech_word_excerpt(&reminder.title, 50);
         assert_eq!(cut_title, "Fix the deployment pipeline configuration for");
-        assert_eq!(speech_word_excerpt(&reminder.message, 90), "The deployment pipeline failed while uploading build artifacts to the storage bucket,");
+        assert_eq!(
+            speech_word_excerpt(&reminder.message, 90),
+            "The deployment pipeline failed while uploading build artifacts to the storage bucket,"
+        );
         // 同一提醒切回简中：仍是现状的 20 字 / 30 字硬截（标题带省略号）。
         st.settings.lock().unwrap().ui_language = UiLanguage::ZhCn;
         let zh_speech = st.build_speech(&reminder);
@@ -4500,7 +4798,10 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { .. }));
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { .. }
+        ));
         let AudioJob::Speak { interrupt, .. } = audio_rx.try_recv().unwrap() else {
             panic!("应有语音任务");
         };
@@ -4514,7 +4815,10 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { .. }));
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Sound { .. }
+        ));
         let AudioJob::Speak { interrupt, .. } = audio_rx.try_recv().unwrap() else {
             panic!("应有语音任务");
         };
@@ -4541,7 +4845,10 @@ mod tests {
         );
         // 完全无声不念话，但卡片照常入账计数。
         assert_eq!(st.pending(), 1);
-        assert!(matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
 
         assert!(!st.toggle_pause(), "再点一次应恢复");
         assert!(!st.is_muted());
@@ -4587,7 +4894,10 @@ mod tests {
                 volume: None
             }
         ));
-        assert!(matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
 
         // 关闭会议模式：提前恢复，行为回到原设置（当档自定义音 + 语音照念）。
         st.cancel_meeting_mode();
@@ -4599,12 +4909,24 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        let AudioJob::Sound { level, file, volume: _ } = audio_rx.try_recv().unwrap() else {
+        let AudioJob::Sound {
+            level,
+            file,
+            volume: _,
+        } = audio_rx.try_recv().unwrap()
+        else {
             panic!("恢复后应有提示音");
         };
         assert_eq!(level, 2);
-        assert_eq!(file.as_deref(), Some(tier.as_path()), "恢复后用回当档自定义音");
-        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }));
+        assert_eq!(
+            file.as_deref(),
+            Some(tier.as_path()),
+            "恢复后用回当档自定义音"
+        );
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { .. }
+        ));
         let _ = std::fs::remove_dir_all(tier.parent().unwrap());
     }
 
@@ -5055,7 +5377,10 @@ mod tests {
         let rid2 = st.pending_items()[0].id.clone();
         *st.mask_backed_out.lock().unwrap() = HashSet::new();
         st.settings.lock().unwrap().mask_enabled = false;
-        assert!(!st.mask_upgrade_due_for(&rid2, armed, timeout), "开关关着不遮");
+        assert!(
+            !st.mask_upgrade_due_for(&rid2, armed, timeout),
+            "开关关着不遮"
+        );
     }
 
     #[test]
@@ -5087,7 +5412,10 @@ mod tests {
         );
         *st.mask_shown.lock().unwrap() = Some("another-id".into());
         st.ack_all("test:mask-ack-all");
-        assert!(st.mask_shown.lock().unwrap().is_none(), "全部确认应收起遮罩");
+        assert!(
+            st.mask_shown.lock().unwrap().is_none(),
+            "全部确认应收起遮罩"
+        );
 
         // 点遮罩空白退回：收起并记录，这一条不再自动重试；提醒仍在清单里。
         let response2 = st.handle_event(
@@ -5130,10 +5458,16 @@ mod tests {
         assert_eq!(st.pending(), 1, "系统通知形式照常入清单计数");
         assert_eq!(st.history_entries().len(), 1, "系统通知形式照常留底");
         assert!(
-            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 2, .. }),
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 2, .. }
+            ),
             "提示音不受形式选择影响"
         );
-        assert!(matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }));
+        assert!(matches!(
+            audio_rx.try_recv().unwrap(),
+            AudioJob::Speak { .. }
+        ));
 
         // 换回弹卡片：回到现状行为。
         st.settings.lock().unwrap().alert_style = AlertStyle::Card;
@@ -5167,7 +5501,10 @@ mod tests {
             None
         );
         // 任一时间解析不了：返回 None。
-        assert_eq!(turn_elapsed_secs("不是时间", "2026-11-28T10:00:30+08:00"), None);
+        assert_eq!(
+            turn_elapsed_secs("不是时间", "2026-11-28T10:00:30+08:00"),
+            None
+        );
         assert_eq!(turn_elapsed_secs("2026-11-28T10:00:00+08:00", ""), None);
     }
 
@@ -5282,7 +5619,10 @@ mod tests {
     /// 变小、相等、解析不了都不动作。
     #[test]
     fn prompt_arrived_only_on_strictly_newer_timestamp() {
-        assert!(!prompt_arrived(None, "2026-11-28T10:00:00+08:00"), "首次见到只记基线");
+        assert!(
+            !prompt_arrived(None, "2026-11-28T10:00:00+08:00"),
+            "首次见到只记基线"
+        );
         assert!(prompt_arrived(
             Some("2026-11-28T10:00:00+08:00"),
             "2026-11-28T10:00:01+08:00"
@@ -5305,13 +5645,19 @@ mod tests {
     fn clear_for_session_targets_only_that_session() {
         let (st, _audio_rx) = state();
         // 开关默认关：清卡调用是空操作。
-        st.handle_event(needs_input_event("workbuddy", "s-keep-1", "清卡验收关"), EventOrigin::Live);
+        st.handle_event(
+            needs_input_event("workbuddy", "s-keep-1", "清卡验收关"),
+            EventOrigin::Live,
+        );
         st.clear_for_session("s-keep-1");
         assert_eq!(st.pending(), 1, "开关关着不清卡");
 
         st.settings.lock().unwrap().back_to_chat_clear = true;
         // 再挂两条：另一会话的待确认 + 目标会话的待确认（后者同时在屏上且被遮罩遮着）。
-        st.handle_event(needs_input_event("zcode", "s-keep-2", "清卡验收别动"), EventOrigin::Live);
+        st.handle_event(
+            needs_input_event("zcode", "s-keep-2", "清卡验收别动"),
+            EventOrigin::Live,
+        );
         let response = st.handle_event(
             needs_input_event("workbuddy", "s-clear", "清卡验收目标"),
             EventOrigin::Live,
@@ -5327,7 +5673,10 @@ mod tests {
             st.pending_items().iter().all(|r| r.session_id != "s-clear"),
             "目标会话的待处理清空"
         );
-        assert!(st.mask_shown.lock().unwrap().is_none(), "遮着的对应条收起遮罩");
+        assert!(
+            st.mask_shown.lock().unwrap().is_none(),
+            "遮着的对应条收起遮罩"
+        );
         assert!(st.current_summary().is_null(), "正在展示的对应卡片收起");
         // 历史留底一条不删（三条入账记录都还在）。
         assert_eq!(st.history_entries().len(), 3, "清卡不动历史留底");
@@ -5339,10 +5688,8 @@ mod tests {
     fn back_to_chat_poll_baselines_first_then_clears_on_new_prompt() {
         let (st, _audio_rx) = state();
         st.settings.lock().unwrap().back_to_chat_clear = true;
-        let dir = std::env::temp_dir().join(format!(
-            "agentbell-backtochat-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-backtochat-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let t1 = iso_secs_ago(0);
@@ -5370,7 +5717,11 @@ mod tests {
         );
         write_session_hint_in(&dir, "poll-s1", &iso_secs_ago(-2));
         st.poll_back_to_chat_from(&dir);
-        assert_eq!(st.pending(), 1, "同一会话连续新指令不重复清、别会话不受影响");
+        assert_eq!(
+            st.pending(),
+            1,
+            "同一会话连续新指令不重复清、别会话不受影响"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5533,13 +5884,17 @@ mod tests {
             !ack_click_confirms(true, Some(now - Duration::from_secs(2)), now),
             "整 2 秒边界已超窗"
         );
-        assert!(!ack_click_confirms(true, Some(now - Duration::from_secs(3)), now));
+        assert!(!ack_click_confirms(
+            true,
+            Some(now - Duration::from_secs(3)),
+            now
+        ));
     }
 
     #[test]
     fn ack_click_off_clears_immediately_like_before() {
         let (st, _audio_rx) = state();
-        assert_eq!(st.settings.lock().unwrap().ack_double_click, false);
+        assert!(!st.settings.lock().unwrap().ack_double_click);
         push_needs_input(&st, "s-ack-off");
         assert_eq!(st.pending(), 1);
         // 默认关：一次点击直接清卡，与原有「知道了」完全一致。
@@ -5557,10 +5912,7 @@ mod tests {
         // 第一次点击：进入确认态，不清卡。
         st.ack_click();
         assert_eq!(st.pending(), 1, "第一次点击只进确认态");
-        assert!(
-            st.ack_armed_at.lock().unwrap().is_some(),
-            "确认态应已武装"
-        );
+        assert!(st.ack_armed_at.lock().unwrap().is_some(), "确认态应已武装");
         // 2 秒窗口内第二次点击：确认清卡，确认态随之清掉。
         st.ack_click();
         assert_eq!(st.pending(), 0, "窗口内第二次点击应确认");
@@ -5684,11 +6036,7 @@ mod tests {
             EventOrigin::Live,
         );
         assert_eq!(st.pending(), 1, "提醒本身照常入账");
-        assert_eq!(
-            st.history_entries().len(),
-            0,
-            "开关关掉后不再新增留底"
-        );
+        assert_eq!(st.history_entries().len(), 0, "开关关掉后不再新增留底");
     }
 
     /// 默认（开关开、说明完整）：留底行为与现状一致，说明原样入库。
@@ -5890,10 +6238,10 @@ mod tests {
         assert_eq!(response["reason"], json!("completed_alerts_disabled"));
         assert!(st.current_summary().is_null(), "关掉的类型不弹卡");
         assert_eq!(st.pending(), 0, "关掉的类型不计数");
-        assert!(matches!(
-            audio_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ), "关掉的类型不出声不念话");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "关掉的类型不出声不念话"
+        );
         assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
 
         // 普通通报开关同样独立生效。
@@ -5988,10 +6336,10 @@ mod tests {
         assert_eq!(response["reason"], json!("project_muted"));
         assert!(st.current_summary().is_null(), "屏蔽的项目不弹卡");
         assert_eq!(st.pending(), 0, "屏蔽的项目不计数");
-        assert!(matches!(
-            audio_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ), "屏蔽的项目不出声不念话");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "屏蔽的项目不出声不念话"
+        );
         assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
 
         // 其他项目照常提醒。
@@ -6064,10 +6412,10 @@ mod tests {
         assert_eq!(response["reason"], json!("keyword_muted"));
         assert!(st.current_summary().is_null(), "命中的提醒不弹卡");
         assert_eq!(st.pending(), 0, "命中的提醒不计数");
-        assert!(matches!(
-            audio_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ), "命中的提醒不出声不念话");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "命中的提醒不出声不念话"
+        );
         assert_eq!(st.history_entries().len(), 0, "未入账也就不留底");
 
         // 说明命中（标题不带词）同样跳过；英文屏蔽词不区分大小写。
@@ -6127,7 +6475,11 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        assert_eq!(response["accepted"], json!(true), "空词条目不该屏蔽一切提醒");
+        assert_eq!(
+            response["accepted"],
+            json!(true),
+            "空词条目不该屏蔽一切提醒"
+        );
     }
 
     /// 「知道了范围 = 仅当前条」时，点卡片「知道了」只撤下正在展示的这一条，
@@ -6160,8 +6512,7 @@ mod tests {
             .to_string();
 
         // 仅当前条：点「知道了」只撤正在展示的这一条，另一条留在清单。
-        st.settings.lock().unwrap().ack_scope =
-            crate::settings::AckScope::Current;
+        st.settings.lock().unwrap().ack_scope = crate::settings::AckScope::Current;
         st.ack_click();
         assert_eq!(st.pending(), 1, "其余待处理留在清单里");
         let remaining = st
@@ -6180,8 +6531,7 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        st.settings.lock().unwrap().ack_scope =
-            crate::settings::AckScope::All;
+        st.settings.lock().unwrap().ack_scope = crate::settings::AckScope::All;
         st.ack_click();
         assert_eq!(st.pending(), 0, "默认档一次清空全部（现状行为）");
     }
@@ -6191,8 +6541,7 @@ mod tests {
     #[test]
     fn ack_scope_current_without_shown_card_clears_all() {
         let (st, _audio_rx) = state();
-        st.settings.lock().unwrap().ack_scope =
-            crate::settings::AckScope::Current;
+        st.settings.lock().unwrap().ack_scope = crate::settings::AckScope::Current;
         st.handle_event(
             json!({
                 "kind": "event", "agent": "workbuddy", "event": "needs_input",
@@ -6202,7 +6551,12 @@ mod tests {
         );
         assert_eq!(st.pending(), 1);
         // 先撤掉正在展示的卡片（current 变 None），再点「知道了」。
-        let shown = st.current_summary().get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        let shown = st
+            .current_summary()
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
         st.dismiss(&shown, "test:hide-first");
         st.ack_click();
         assert_eq!(st.pending(), 0, "无当前条时退回清空全部");
@@ -6266,10 +6620,10 @@ mod tests {
             "屏上仍是占卡那条待确认"
         );
         assert_eq!(st.pending(), 1, "被压住的轻级别提醒不进待处理");
-        assert!(matches!(
-            audio_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ), "默认档完全静音");
+        assert!(
+            matches!(audio_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "默认档完全静音"
+        );
     }
 
     /// 「保留原卡但照常出声」档：挂待确认时来了任务完成——原卡不动、
@@ -6300,14 +6654,17 @@ mod tests {
         assert_eq!(response["suppressed"], json!(true));
         assert_eq!(response["sound_played"], json!(true));
         assert_eq!(st.pending(), 1, "轻级别提醒不进待处理");
-        assert!(matches!(
-            audio_rx.try_recv().unwrap(),
-            AudioJob::Sound { level: 1, .. }
-        ), "完成提醒的提示音照常放");
-        assert!(matches!(
-            audio_rx.try_recv().unwrap(),
-            AudioJob::Speak { .. }
-        ), "完成提醒的语音照常念");
+        assert!(
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 1, .. }
+            ),
+            "完成提醒的提示音照常放"
+        );
+        assert!(
+            matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { .. }),
+            "完成提醒的语音照常念"
+        );
     }
 
     /// 「新提醒直接顶上屏」档：挂出错卡时来了待确认——待确认直接弹卡，
@@ -6327,7 +6684,12 @@ mod tests {
             }),
             EventOrigin::Live,
         );
-        let error_id = st.current_summary().get("id").and_then(|v| v.as_str()).unwrap().to_string();
+        let error_id = st
+            .current_summary()
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
         assert_eq!(st.pending(), 1);
         let _ = audio_rx.try_recv().unwrap();
         let _ = audio_rx.try_recv().unwrap();
@@ -6351,10 +6713,13 @@ mod tests {
             st.pending_items().iter().any(|r| r.id == error_id),
             "原重要提醒随时找回"
         );
-        assert!(matches!(
-            audio_rx.try_recv().unwrap(),
-            AudioJob::Sound { level: 2, .. }
-        ), "顶上屏的待确认照常出声");
+        assert!(
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 2, .. }
+            ),
+            "顶上屏的待确认照常出声"
+        );
     }
 
     // ---------------- 第 5 波四项：停顿间隔 / 重呼补念 / 音色档 / 快捷静音时长 ----------------
@@ -6437,7 +6802,11 @@ mod tests {
     fn tone_adjusted_level_follows_setting() {
         assert_eq!(tone_adjusted_level(1, BeepTone::ByLevel), 1);
         assert_eq!(tone_adjusted_level(2, BeepTone::ByLevel), 2);
-        assert_eq!(tone_adjusted_level(3, BeepTone::ByLevel), 3, "按轻重区分＝现状");
+        assert_eq!(
+            tone_adjusted_level(3, BeepTone::ByLevel),
+            3,
+            "按轻重区分＝现状"
+        );
         for level in [1u8, 2, 3] {
             assert_eq!(
                 tone_adjusted_level(level, BeepTone::AllSoft),
@@ -6466,7 +6835,10 @@ mod tests {
             EventOrigin::Live,
         );
         assert!(
-            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 1, .. }),
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 1, .. }
+            ),
             "全部柔和：待确认也用星号轻音"
         );
         let _ = audio_rx.try_recv().unwrap(); // 随后的语音任务，与本条无关
@@ -6482,7 +6854,10 @@ mod tests {
             EventOrigin::Live,
         );
         assert!(
-            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 2, .. }),
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 2, .. }
+            ),
             "全部清脆：出错也用感叹号音，不再是最重的错误档音"
         );
     }
@@ -6495,7 +6870,10 @@ mod tests {
         st.settings.lock().unwrap().beep_tone = BeepTone::AllSoft;
         st.play_realert_sound("workbuddy", 2, true);
         assert!(
-            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 1, .. }),
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 1, .. }
+            ),
             "全部柔和：重呼升级也不用重警报音"
         );
 
@@ -6510,7 +6888,10 @@ mod tests {
         }
         st.play_realert_sound("workbuddy", 2, true);
         assert!(
-            matches!(audio_rx.try_recv().unwrap(), AudioJob::Sound { level: 1, .. }),
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Sound { level: 1, .. }
+            ),
             "轻声时段强制轻音优先于全部清脆"
         );
     }
@@ -6619,7 +7000,10 @@ mod tests {
         }
         st.play_realert_voice(&reminder);
         assert!(
-            matches!(audio_rx.try_recv().unwrap(), AudioJob::Speak { volume: 40, .. }),
+            matches!(
+                audio_rx.try_recv().unwrap(),
+                AudioJob::Speak { volume: 40, .. }
+            ),
             "轻声时段补念音量减半"
         );
     }
@@ -6633,7 +7017,10 @@ mod tests {
         // 默认 30 分钟（现状）。
         assert!(st.toggle_mute());
         let secs = st.mute_remaining_secs().expect("切换后应处于限时静音中");
-        assert!((1799..=1800).contains(&secs), "默认档应约 30 分钟，实际 {secs}");
+        assert!(
+            (1799..=1800).contains(&secs),
+            "默认档应约 30 分钟，实际 {secs}"
+        );
         // 再按一次取消。
         assert!(!st.toggle_mute());
         assert_eq!(st.mute_remaining_secs(), None);
@@ -6642,13 +7029,19 @@ mod tests {
         st.settings.lock().unwrap().quick_mute_mins = 15;
         assert!(st.toggle_mute());
         let secs = st.mute_remaining_secs().expect("15 分钟档应静音中");
-        assert!((899..=900).contains(&secs), "15 分钟档应约 15 分钟，实际 {secs}");
+        assert!(
+            (899..=900).contains(&secs),
+            "15 分钟档应约 15 分钟，实际 {secs}"
+        );
         assert!(!st.toggle_mute());
 
         // 换 2 小时档。
         st.settings.lock().unwrap().quick_mute_mins = 120;
         assert!(st.toggle_mute());
         let secs = st.mute_remaining_secs().expect("2 小时档应静音中");
-        assert!((7199..=7200).contains(&secs), "2 小时档应约 120 分钟，实际 {secs}");
+        assert!(
+            (7199..=7200).contains(&secs),
+            "2 小时档应约 120 分钟，实际 {secs}"
+        );
     }
 }

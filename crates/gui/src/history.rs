@@ -39,14 +39,16 @@ pub fn append_to(path: &Path, reminder: &Reminder) {
     let Ok(line) = serde_json::to_string(reminder) else {
         return;
     };
-    let _guard = write_lock().lock().unwrap();
+    let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{line}");
+        if let Err(err) = writeln!(file, "{line}") {
+            crate::pipe::log(&format!("history append failed: {err}"));
+        }
     }
 }
 
@@ -55,13 +57,16 @@ pub fn append_to(path: &Path, reminder: &Reminder) {
 /// 新提醒不会被写花；文件不存在或没有条目时返回 0，不做无谓的改写。
 /// 只清内容不删文件：后续追加照常落回同一份文件，回看视图立即变空。
 pub fn clear_file(path: &Path) -> usize {
-    let _guard = write_lock().lock().unwrap();
+    let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
     let Ok(raw) = std::fs::read_to_string(path) else {
         return 0;
     };
     let count = raw.lines().filter(|line| !line.trim().is_empty()).count();
     if count > 0 {
-        let _ = std::fs::write(path, "");
+        if let Err(err) = agentbell_core::util::atomic_write(path, b"") {
+            crate::pipe::log(&format!("history clear failed: {err}"));
+            return 0;
+        }
     }
     count
 }
@@ -111,6 +116,8 @@ pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
 /// （探不准时间的条目不误删）。返回清理掉的条数，文件不存在或没东西可清
 /// 都返回 0。与追加写共用同一把进程内写锁，清理重写期间不会有半行写入。
 pub fn prune_expired(path: &Path, keep_days: u32) -> usize {
+    // 先加写锁再读取，防止清理窗口期间并发追加的新记录被旧快照覆盖丢失。
+    let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
     let Ok(raw) = std::fs::read_to_string(path) else {
         return 0;
     };
@@ -119,10 +126,15 @@ pub fn prune_expired(path: &Path, keep_days: u32) -> usize {
     if removed == 0 {
         return 0;
     }
-    let _guard = write_lock().lock().unwrap();
-    // 整份重写留底文件：顺序保持原文件的写入序（旧→新），坏行与缺时间的行
-    // 原样保留。写失败就放弃这一次清理，下次到点再试，不影响提醒主链路。
-    let _ = std::fs::write(path, format!("{}\n", kept.join("\n")));
+    let body = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    if let Err(err) = agentbell_core::util::atomic_write(path, body.as_bytes()) {
+        crate::pipe::log(&format!("history prune failed: {err}"));
+        return 0;
+    }
     removed
 }
 
@@ -357,8 +369,14 @@ mod tests {
     fn append_entries_and_find_roundtrip() {
         let path = temp_file("roundtrip");
 
-        append_to(&path, &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
-        append_to(&path, &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+        );
+        append_to(
+            &path,
+            &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"),
+        );
 
         // 每条占一行，行内带时间戳与助手标识，方便按时间、按助手筛选。
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -387,14 +405,23 @@ mod tests {
     fn corrupted_lines_are_skipped_and_view_is_capped() {
         let path = temp_file("corrupt");
 
-        append_to(&path, &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+        );
         // 混进半行脏数据（模拟异常中断），不弄坏整个视图。
         {
             use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
             let _ = writeln!(file, "{{broken half line");
         }
-        append_to(&path, &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"),
+        );
 
         let entries = entries_from(&path);
         assert_eq!(entries.len(), 2, "脏行应被跳过");
@@ -402,7 +429,14 @@ mod tests {
 
         // 回看只取最新 200 条：多出来的旧条目留在文件里，不进视图。
         for i in 0..HISTORY_VIEW_MAX {
-            append_to(&path, &reminder(&format!("h-old-{i}"), "workbuddy", "2026-11-28T09:00:00+08:00"));
+            append_to(
+                &path,
+                &reminder(
+                    &format!("h-old-{i}"),
+                    "workbuddy",
+                    "2026-11-28T09:00:00+08:00",
+                ),
+            );
         }
         let entries = entries_from(&path);
         assert_eq!(entries.len(), HISTORY_VIEW_MAX);
@@ -423,7 +457,10 @@ mod tests {
         assert!(entries_from(&path).is_empty());
         assert!(find_in(&path, "h-1").is_none());
         // 文件不存在时追加要能自己建目录建文件。
-        append_to(&path, &reminder("h-new", "workbuddy", "2026-11-28T12:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-new", "workbuddy", "2026-11-28T12:00:00+08:00"),
+        );
         assert_eq!(entries_from(&path).len(), 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -434,12 +471,24 @@ mod tests {
     fn agents_seen_collects_known_ids_in_canonical_order() {
         let path = temp_file("seen");
 
-        append_to(&path, &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
-        append_to(&path, &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+        );
+        append_to(
+            &path,
+            &reminder("h-2", "zcode", "2026-11-28T11:00:00+08:00"),
+        );
         // MCP 自报的杂散标识：显示名是兜底的「智能体」，不进清单。
-        append_to(&path, &reminder("h-3", "mybot", "2026-11-28T11:30:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-3", "mybot", "2026-11-28T11:30:00+08:00"),
+        );
         // 重复出现只算一次。
-        append_to(&path, &reminder("h-4", "workbuddy", "2026-11-28T12:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-4", "workbuddy", "2026-11-28T12:00:00+08:00"),
+        );
 
         let seen = agents_seen(&path);
         assert_eq!(
@@ -451,15 +500,25 @@ mod tests {
         // 混进脏行与缺 agent 字段的行也不中断扫描。
         {
             use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
             let _ = writeln!(file, "{{broken half line");
             let _ = writeln!(file, r#"{{"id":"h-5"}}"#);
         }
-        append_to(&path, &reminder("h-6", "codex", "2026-11-28T13:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("h-6", "codex", "2026-11-28T13:00:00+08:00"),
+        );
         let seen = agents_seen(&path);
         assert_eq!(
             seen,
-            vec!["zcode".to_string(), "codex".to_string(), "workbuddy".to_string()]
+            vec![
+                "zcode".to_string(),
+                "codex".to_string(),
+                "workbuddy".to_string()
+            ]
         );
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -518,7 +577,8 @@ mod tests {
         let now = chrono::Local::now();
         let at = |secs: i64| (now + chrono::Duration::seconds(secs)).to_rfc3339();
         let fresh = serde_json::to_string(&reminder("fresh", "workbuddy", &at(0))).unwrap();
-        let old = serde_json::to_string(&reminder("old", "workbuddy", &at(-10 * 24 * 3600))).unwrap();
+        let old =
+            serde_json::to_string(&reminder("old", "workbuddy", &at(-10 * 24 * 3600))).unwrap();
 
         let cutoff = now - chrono::Duration::days(7);
         let (kept, removed) = split_expired(
@@ -526,7 +586,11 @@ mod tests {
             cutoff,
         );
         assert_eq!(removed, 1, "只清理超过保留期的那一条");
-        assert_eq!(kept, vec![fresh.as_str(), "{broken"], "保留期内与坏行都留下，行序不变");
+        assert_eq!(
+            kept,
+            vec![fresh.as_str(), "{broken"],
+            "保留期内与坏行都留下，行序不变"
+        );
 
         // 缺 occurred_at 字段的行按「探不准」处理，不误删。
         let (kept, removed) = split_expired([r#"{\"id\":\"no-time\"}"#].into_iter(), cutoff);
@@ -542,11 +606,17 @@ mod tests {
         let now = chrono::Local::now();
         let at = |secs: i64| (now + chrono::Duration::seconds(secs)).to_rfc3339();
         append_to(&path, &reminder("keep-a", "workbuddy", &at(0)));
-        append_to(&path, &reminder("drop-old", "workbuddy", &at(-10 * 24 * 3600)));
+        append_to(
+            &path,
+            &reminder("drop-old", "workbuddy", &at(-10 * 24 * 3600)),
+        );
         append_to(&path, &reminder("keep-b", "zcode", &at(-60)));
         {
             use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
             let _ = writeln!(file, "{{broken half line");
         }
 
@@ -578,11 +648,20 @@ mod tests {
     fn clear_file_empties_history_and_stays_appendable() {
         let path = temp_file("clear");
 
-        append_to(&path, &reminder("c-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
-        append_to(&path, &reminder("c-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("c-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+        );
+        append_to(
+            &path,
+            &reminder("c-2", "zcode", "2026-11-28T11:00:00+08:00"),
+        );
         {
             use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
             let _ = writeln!(file, "{{broken half line");
         }
 
@@ -591,7 +670,10 @@ mod tests {
         assert!(entries_from(&path).is_empty(), "清空后回看应为空");
         assert!(find_in(&path, "c-1").is_none(), "清空后按 id 找不回旧条目");
         // 只清内容不删文件：后续追加照常落回同一份文件。
-        append_to(&path, &reminder("c-3", "codex", "2026-11-28T12:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("c-3", "codex", "2026-11-28T12:00:00+08:00"),
+        );
         let entries = entries_from(&path);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "c-3");
@@ -619,14 +701,30 @@ mod tests {
         let path = temp_file("all");
         // 追加 2 条「新」记录，再补 HISTORY_VIEW_MAX 条更早写入的旧记录：
         // 总量超过回看上限，全量读取必须一条不少。
-        append_to(&path, &reminder("new-1", "workbuddy", "2026-11-28T10:00:00+08:00"));
-        append_to(&path, &reminder("new-2", "zcode", "2026-11-28T11:00:00+08:00"));
+        append_to(
+            &path,
+            &reminder("new-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
+        );
+        append_to(
+            &path,
+            &reminder("new-2", "zcode", "2026-11-28T11:00:00+08:00"),
+        );
         for i in 0..HISTORY_VIEW_MAX {
-            append_to(&path, &reminder(&format!("old-{i}"), "workbuddy", "2026-11-28T09:00:00+08:00"));
+            append_to(
+                &path,
+                &reminder(
+                    &format!("old-{i}"),
+                    "workbuddy",
+                    "2026-11-28T09:00:00+08:00",
+                ),
+            );
         }
         {
             use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
             let _ = writeln!(file, "{{broken half line");
         }
 
@@ -638,7 +736,10 @@ mod tests {
         );
         assert_eq!(entries[0].id, "new-1", "按文件写入序（旧→新）返回");
         assert_eq!(entries[1].id, "new-2");
-        assert_eq!(entries.last().unwrap().id, format!("old-{}", HISTORY_VIEW_MAX - 1));
+        assert_eq!(
+            entries.last().unwrap().id,
+            format!("old-{}", HISTORY_VIEW_MAX - 1)
+        );
 
         // 回看窗口照旧只取最新 200 条：两条导出口径互不干扰。
         assert_eq!(entries_from(&path).len(), HISTORY_VIEW_MAX);
@@ -685,15 +786,12 @@ mod tests {
     /// 表头齐全、每条留底一行、发生时间转本地时分秒、坏时间原样保留。
     #[test]
     fn history_csv_starts_with_bom_and_lists_entries() {
-        let entries = vec![
-            reminder("e-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
-            {
-                let mut r = reminder("e-2", "zcode", "不是时间");
-                r.message = "=危险公式, 带逗号".into();
-                r.duplicates = 3;
-                r
-            },
-        ];
+        let entries = vec![reminder("e-1", "workbuddy", "2026-11-28T10:00:00+08:00"), {
+            let mut r = reminder("e-2", "zcode", "不是时间");
+            r.message = "=危险公式, 带逗号".into();
+            r.duplicates = 3;
+            r
+        }];
         let csv = history_csv(&entries, agentbell_core::i18n::Lang::ZhCn);
 
         // BOM 标记在文件最前，紧跟表头。
@@ -768,7 +866,10 @@ mod tests {
                     assert!(row.contains(",Este equipo,"), "{row}");
                 }
             }
-            assert!(row.contains(r"E:\real\project-dir"), "真实目录名三语都原样保留：{row}");
+            assert!(
+                row.contains(r"E:\real\project-dir"),
+                "真实目录名三语都原样保留：{row}"
+            );
             assert!(row.contains(",留底验收,"), "真实标题三语都原样保留：{row}");
         }
     }
@@ -791,15 +892,12 @@ mod tests {
     /// history_json：原始记录原样进数组，解析回来字段逐项一致。
     #[test]
     fn history_json_roundtrips_reminders() {
-        let entries = vec![
-            reminder("j-1", "workbuddy", "2026-11-28T10:00:00+08:00"),
-            {
-                let mut r = reminder("j-2", "zcode", "2026-11-28T11:00:00+08:00");
-                r.message = "说明文本".into();
-                r.duplicates = 2;
-                r
-            },
-        ];
+        let entries = vec![reminder("j-1", "workbuddy", "2026-11-28T10:00:00+08:00"), {
+            let mut r = reminder("j-2", "zcode", "2026-11-28T11:00:00+08:00");
+            r.message = "说明文本".into();
+            r.duplicates = 2;
+            r
+        }];
         let raw = history_json(&entries);
         let parsed: Vec<Reminder> = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.len(), 2);

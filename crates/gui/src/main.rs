@@ -12,9 +12,9 @@ mod sound;
 mod state;
 mod win;
 
+use crate::settings::Settings;
 use state::{occurred_age_secs, AppState, EventOrigin};
 use tauri::Manager;
-use crate::settings::Settings;
 
 fn main() {
     if !win::acquire_single_instance() {
@@ -127,9 +127,16 @@ fn main() {
             // 历史留底按保留天数清理（本次任务 1）：程序启动先清一遍过期条目，
             // 之后每天首次入账再清。
             state.history_prune_at_startup();
-            // 先补发后台未运行期间积压的提醒，再开始接收新事件。
-            replay_spool(&state);
+            // 先启动通信管道（避免启动补发期间到达的新事件误落盘错过），
+            // 再在后台补发积压提醒，不阻塞界面初始化。
             pipe::spawn(state.clone());
+            {
+                let replay_state = state.clone();
+                std::thread::Builder::new()
+                    .name("agentbell-replay".into())
+                    .spawn(move || replay_spool(&replay_state))
+                    .ok();
+            }
             // 全局快捷键（本批）：按启动时的设置把启用的键位挂上；键位被系统
             // 或其他程序占用时只记流水账，不阻断启动，设置页标注「键位被占用」。
             state.sync_hotkeys();
@@ -150,6 +157,8 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
                 let _ = _app.global_shortcut().unregister_all();
+                settings::flush_pending_saves();
+                win::release_single_instance();
             }
         });
 }
@@ -213,7 +222,7 @@ fn replay_spool(state: &AppState) {
 
 fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
     // 补发策略取启动那一刻的设置快照，整个补发过程按同一份标准执行。
-    let settings = state.settings.lock().unwrap().clone();
+    let settings = crate::state::lock_or_recover(&state.settings).clone();
     let mut files: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
         Ok(entries) => entries
             .filter_map(|e| e.ok())
@@ -232,6 +241,16 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
     let mut replayed = 0usize;
     let mut dropped = 0usize;
     for path in files {
+        const MAX_SPOOL_BYTES: u64 = 256 * 1024;
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_SPOOL_BYTES {
+            let bad = path.with_file_name(format!(
+                "{}.{}.bad",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            let _ = std::fs::rename(&path, bad);
+            continue;
+        }
         let raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(_) => continue,
@@ -248,8 +267,13 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
                 }
             }
             Err(_) => {
-                // 损坏文件改名留档，不反复尝试。
-                let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+                // 损坏文件改名留档（附唯一后缀防 Windows 目标重名失败），不反复尝试。
+                let bad = path.with_file_name(format!(
+                    "{}.{}.bad",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    uuid::Uuid::new_v4().simple()
+                ));
+                let _ = std::fs::rename(&path, bad);
                 continue;
             }
         }
@@ -277,10 +301,7 @@ mod tests {
         event: &str,
         title: &str,
     ) -> std::path::PathBuf {
-        let name = format!(
-            "{}-{id}.json",
-            at.format("%Y%m%d%H%M%S%.3f")
-        );
+        let name = format!("{}-{id}.json", at.format("%Y%m%d%H%M%S%.3f"));
         let path = dir.join(name);
         std::fs::write(
             &path,
@@ -373,7 +394,10 @@ mod tests {
 
         assert_eq!(state.pending(), 2);
         assert_eq!(state.current_summary()["id"], json!("replay-old-second"));
-        assert_eq!(state.current_summary()["title"], json!("第二条积压的等输入"));
+        assert_eq!(
+            state.current_summary()["title"],
+            json!("第二条积压的等输入")
+        );
         assert_eq!(
             state.last.lock().unwrap().as_ref().unwrap().id,
             "replay-old-second"
@@ -427,9 +451,21 @@ mod tests {
         // 普通通报保留档：12/24 小时放宽、不补收紧；只影响普通通报，
         // 重要提醒不受保留档限制。
         let steps: [(crate::settings::NotifyReplayWindow, i64, bool); 4] = [
-            (crate::settings::NotifyReplayWindow::TwelveHours, 2 * 3600, true),
-            (crate::settings::NotifyReplayWindow::TwentyFourHours, 23 * 3600, true),
-            (crate::settings::NotifyReplayWindow::TwentyFourHours, 25 * 3600, false),
+            (
+                crate::settings::NotifyReplayWindow::TwelveHours,
+                2 * 3600,
+                true,
+            ),
+            (
+                crate::settings::NotifyReplayWindow::TwentyFourHours,
+                23 * 3600,
+                true,
+            ),
+            (
+                crate::settings::NotifyReplayWindow::TwentyFourHours,
+                25 * 3600,
+                false,
+            ),
             (crate::settings::NotifyReplayWindow::Off, 30, false),
         ];
         for (window, age_secs, want) in steps {
@@ -454,7 +490,10 @@ mod tests {
     #[test]
     fn unparsable_timestamp_replays_like_fresh() {
         let s = Settings::default();
-        assert!(should_replay(&json!({ "event": "completed", "occurred_at": "not-a-time" }), &s));
+        assert!(should_replay(
+            &json!({ "event": "completed", "occurred_at": "not-a-time" }),
+            &s
+        ));
         assert!(should_replay(&json!({ "event": "completed" }), &s));
         // 但「全不补」策略下仍不补。
         let s = Settings {

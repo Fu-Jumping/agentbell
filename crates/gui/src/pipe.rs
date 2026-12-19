@@ -303,6 +303,8 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                         "dnd_remaining_secs": state.dnd_remaining_secs(),
                         "quiet_active": state.quiet_active(),
                         "quiet_remaining_secs": state.quiet_remaining_secs(),
+                        "snoozed": state.snoozed_count(),
+                        "snoozed_items": state.snoozed_summaries(),
                         "current": state.current_summary(),
                     })
                     .to_string(),
@@ -404,6 +406,67 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
                         .to_string(),
                         false,
                     )
+                }
+                "snooze" => {
+                    let target = payload.get("target_id").and_then(|v| v.as_str());
+                    let minutes = payload.get("minutes").and_then(|v| v.as_u64()).unwrap_or(5);
+                    match state.snooze_reminder_for(target, minutes, crate::state::UiSource::Card) {
+                        Some((snoozed_id, mins, wake_at)) => (
+                            json!({
+                                "v": 1,
+                                "id": id,
+                                "ok": true,
+                                "snoozed_id": snoozed_id,
+                                "minutes": mins,
+                                "wake_at": wake_at,
+                                "snoozed": state.snoozed_count(),
+                            })
+                            .to_string(),
+                            false,
+                        ),
+                        None => (
+                            json!({
+                                "v": 1,
+                                "id": id,
+                                "ok": false,
+                                "error": "no matching reminder to snooze",
+                            })
+                            .to_string(),
+                            false,
+                        ),
+                    }
+                }
+                "wake" => {
+                    let target = payload.get("target_id").and_then(|v| v.as_str());
+                    let woken = state.wake_snoozed_by_id(target, crate::state::UiSource::Card);
+                    if woken.is_empty() {
+                        (
+                            json!({
+                                "v": 1,
+                                "id": id,
+                                "ok": false,
+                                "error": "no matching snoozed reminder",
+                                "snoozed": state.snoozed_count(),
+                                "pending": state.pending(),
+                            })
+                            .to_string(),
+                            false,
+                        )
+                    } else {
+                        (
+                            json!({
+                                "v": 1,
+                                "id": id,
+                                "ok": true,
+                                "woken": woken.len(),
+                                "woken_ids": woken,
+                                "snoozed": state.snoozed_count(),
+                                "pending": state.pending(),
+                            })
+                            .to_string(),
+                            false,
+                        )
+                    }
                 }
                 "test" => {
                     state.emit_test();
@@ -605,5 +668,120 @@ mod tests {
         let parsed: Value = serde_json::from_str(&off).unwrap();
         assert_eq!(parsed["meeting"], false);
         assert!(parsed["meeting_remaining_secs"].is_null());
+    }
+
+    #[test]
+    fn snooze_action_snoozes_and_reports_in_status() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(tx);
+        *state.settings.lock().unwrap() = crate::settings::Settings::default();
+        let temp_dir =
+            std::env::temp_dir().join(format!("agentbell-pipe-snooze-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        *state.history_file.lock().unwrap() = temp_dir.join("reminders.jsonl");
+
+        let empty = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"sn0","action":"snooze","minutes":5}"#,
+        );
+        let parsed: Value = serde_json::from_str(&empty).unwrap();
+        assert_eq!(parsed["ok"], false);
+
+        state.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-pipe-snz",
+                "title_hint": "待确认",
+            }),
+            EventOrigin::Live,
+        );
+        let ok = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"sn1","action":"snooze","minutes":10}"#,
+        );
+        let parsed: Value = serde_json::from_str(&ok).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["minutes"], 10);
+        assert_eq!(parsed["snoozed"], 1);
+
+        let status = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"s2","action":"status"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(parsed["snoozed"], 1);
+
+        state.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-pipe-snz-2",
+                "title_hint": "指定暂缓",
+            }),
+            EventOrigin::Live,
+        );
+        let target_id = state.pending_items()[0].id.clone();
+        let targeted = handle_line(
+            &state,
+            &json!({
+                "v": 1,
+                "kind": "command",
+                "id": "sn2",
+                "action": "snooze",
+                "target_id": target_id,
+                "minutes": 7,
+            })
+            .to_string(),
+        );
+        let parsed: Value = serde_json::from_str(&targeted).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["snoozed_id"], target_id);
+        assert_eq!(parsed["minutes"], 7);
+        assert_eq!(parsed["snoozed"], 2);
+        assert!(parsed["wake_at"].as_str().is_some());
+
+        let status2 = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"s3","action":"status"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&status2).unwrap();
+        assert_eq!(parsed["snoozed_items"].as_array().unwrap().len(), 2);
+
+        let wake_one = handle_line(
+            &state,
+            &json!({
+                "v": 1,
+                "kind": "command",
+                "id": "w1",
+                "action": "wake",
+                "target_id": target_id,
+            })
+            .to_string(),
+        );
+        let parsed: Value = serde_json::from_str(&wake_one).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["woken"], 1);
+        assert_eq!(parsed["snoozed"], 1);
+
+        let wake_all = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"w2","action":"wake"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&wake_all).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["woken"], 1);
+        assert_eq!(parsed["snoozed"], 0);
+
+        let wake_empty = handle_line(
+            &state,
+            r#"{"v":1,"kind":"command","id":"w3","action":"wake"}"#,
+        );
+        let parsed: Value = serde_json::from_str(&wake_empty).unwrap();
+        assert_eq!(parsed["ok"], false);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

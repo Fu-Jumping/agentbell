@@ -16,6 +16,7 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MUTE_MINUTES: u64 = 7 * 24 * 60;
 const MAX_MEETING_MINUTES: u64 = 24 * 60;
+const MAX_SNOOZE_MINUTES: u64 = 24 * 60;
 const MAX_ID_FIELD_LEN: usize = 128;
 
 enum ReadLineStatus {
@@ -353,6 +354,38 @@ fn tools(lang: Lang) -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": "snooze",
+            "description": t(Key::McpToolSnoozeDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": t(Key::McpToolSnoozeId, lang)
+                    },
+                    "minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_SNOOZE_MINUTES,
+                        "description": t(Key::McpToolSnoozeMinutes, lang)
+                    }
+                }
+            }
+        },
+        {
+            "name": "wake_snoozed",
+            "description": t(Key::McpToolWakeSnoozedDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": t(Key::McpToolWakeSnoozedId, lang)
+                    }
+                }
+            }
         }
     ])
 }
@@ -441,6 +474,21 @@ fn parse_mute_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
 
 fn parse_meeting_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
     parse_bounded_minutes(lang, args, 60, MAX_MEETING_MINUTES)
+}
+
+fn parse_snooze_minutes(lang: Lang, args: &Value) -> Result<u64, (i64, String)> {
+    let val = parse_bounded_minutes(lang, args, 5, MAX_SNOOZE_MINUTES)?;
+    if val == 0 {
+        return Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                &format!("minutes must be an integer between 1 and {MAX_SNOOZE_MINUTES}"),
+            ),
+        ));
+    }
+    Ok(val)
 }
 
 fn parse_ack_one_id(lang: Lang, args: &Value) -> Result<String, (i64, String)> {
@@ -588,6 +636,29 @@ fn call_tool(
                 lang,
                 ipc::send_command("meeting", json!({ "minutes": minutes })),
             )
+        }
+        "snooze" => {
+            let minutes = parse_snooze_minutes(lang, args)?;
+            let target_id = optional_string_arg(lang, args, "id")?
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| util::truncate(s, MAX_ID_FIELD_LEN));
+            let mut body = json!({ "minutes": minutes });
+            if let Some(id) = target_id {
+                body["target_id"] = json!(id);
+            }
+            ipc_call(runtime, lang, ipc::send_command("snooze", body))
+        }
+        "wake_snoozed" => {
+            let target_id = optional_string_arg(lang, args, "id")?
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| util::truncate(s, MAX_ID_FIELD_LEN));
+            let mut body = json!({});
+            if let Some(id) = target_id {
+                body["target_id"] = json!(id);
+            }
+            ipc_call(runtime, lang, ipc::send_command("wake", body))
         }
         other => return Err((-32602, t1(Key::McpErrUnknownTool, lang, other))),
     };
@@ -901,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_all_eight_tools() {
+    fn tools_list_exposes_all_ten_tools() {
         let list = tools(Lang::En);
         let arr = list.as_array().unwrap();
         let names: Vec<&str> = arr
@@ -918,7 +989,9 @@ mod tests {
                 "mute",
                 "ack_one",
                 "pause",
-                "meeting"
+                "meeting",
+                "snooze",
+                "wake_snoozed"
             ]
         );
     }
@@ -963,9 +1036,23 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pause","arguments":{"paused":"nope"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"meeting","arguments":{"minutes":-1}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"meeting","arguments":{"minutes":1441}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"snooze","arguments":{"minutes":0}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"snooze","arguments":{"minutes":1441}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"snooze","arguments":{"id":123}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"wake_snoozed","arguments":{"id":123}}}"#,
         ] {
             let resp = process_line(&rt, Lang::En, raw).expect(raw);
             assert_eq!(resp["error"]["code"], -32602, "input: {raw} -> {resp}");
         }
+        assert_eq!(parse_snooze_minutes(Lang::En, &json!({})).unwrap(), 5);
+        assert_eq!(
+            parse_snooze_minutes(Lang::En, &json!({"minutes": null})).unwrap(),
+            5
+        );
+        assert_eq!(
+            parse_snooze_minutes(Lang::En, &json!({"minutes": 15})).unwrap(),
+            15
+        );
+        assert!(parse_snooze_minutes(Lang::En, &json!({"minutes": 0})).is_err());
     }
 }

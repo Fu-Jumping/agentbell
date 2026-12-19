@@ -978,6 +978,31 @@
   @media (prefers-reduced-motion: reduce) {
     .ov-act-bar { transition: none; }
   }
+
+  /* ---- 概览 · 本机状态与接入健康卡 ---- */
+  .ov-health-body { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .ov-health-pills { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .ov-health-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 9px;
+  }
+  .ov-health-stat {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 9px 12px; border-radius: 9px;
+    background: var(--page); border: 1px solid var(--border-soft);
+  }
+  .ov-health-stat strong { font-size: 17px; color: var(--text-title); font-variant-numeric: tabular-nums; }
+  .ov-health-stat span { font-size: 12px; color: var(--text-dim); }
+  .ov-health-warn {
+    padding: 8px 12px; border-radius: 8px; font-size: 12.5px;
+    color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-border);
+  }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .preset-row button {
+    padding: 6px 12px; border-radius: 8px; font-size: 12.5px;
+    background: var(--page); border: 1px solid var(--border-soft); color: var(--text);
+  }
+  .preset-row button:hover { background: var(--ghost-bg); border-color: var(--accent-border); }
+  .preset-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .ov-ap-badges { display: inline-flex; align-items: center; gap: 5px; flex: none; }
   .ov-ap-row2 {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1052,6 +1077,10 @@
     body[data-view="settings"] .status { padding: 8px 10px 10px; }
     body[data-view="settings"] .status .actions { margin-top: 7px; }
   }
+  .snoozed-card { margin-top: 12px; }
+  .snoozed-head { display: flex; align-items: center; gap: 8px; padding: 11px 14px 9px; border-bottom: 1px solid var(--border); }
+  .snoozed-head .ov-card-title { margin-right: auto; }
+  .snoozed-wake-tag { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 </style>
 </head>
 <body data-view="overview">
@@ -1215,6 +1244,7 @@
             <div class="ov-card-head">
               <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-pending"/></svg><span data-i18n="card_pending_title">紧急待处理</span></h2>
               <span class="ov-pill warn" id="ovPendingCount" hidden></span>
+              <span class="ov-pill" id="ovSnoozedCount" hidden></span>
               <span class="ov-pill" id="ovPrivacyBadge" hidden><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg><span data-i18n="privacy_badge">防窥已隐藏</span></span>
             </div>
             <div class="rem-list" id="ovPendingList">
@@ -1277,6 +1307,26 @@
               <div class="ov-empty" data-i18n="activity_loading">正在汇总最近 7 天记录…</div>
             </div>
           </section>
+
+          <!-- F. 本机状态与接入健康 -->
+          <section class="group ov-card" id="ovHealthCard" aria-label="本机状态与接入健康" data-i18n-aria="card_health_aria">
+            <div class="ov-card-head">
+              <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg><span data-i18n="card_health_title">本机状态与接入健康</span></h2>
+              <div class="ov-card-actions">
+                <button type="button" class="ghost mini btn-ico" id="ovHealthRefreshBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>
+                  <span data-i18n="act_refresh">刷新</span>
+                </button>
+                <button type="button" class="ghost mini btn-ico" id="ovHealthDataBtn">
+                  <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
+                  <span data-i18n="act_open_data_folder_short">打开数据目录</span>
+                </button>
+              </div>
+            </div>
+            <div class="ov-health-body" id="ovHealthBody">
+              <div class="ov-empty" data-i18n="health_loading">正在检测本机状态…</div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -1314,6 +1364,17 @@
                 <div class="ov-empty" data-i18n="pending_loading">正在读取待处理清单…</div>
               </div>
             </section>
+            <section class="group list-card snoozed-card" id="listSnoozedCard" hidden>
+              <div class="snoozed-head">
+                <h2 class="ov-card-title"><svg class="icon" aria-hidden="true"><use href="#i-pending"/></svg><span data-i18n="snoozed_section_title">已延后的提醒</span></h2>
+                <span class="ov-pill" id="listSnoozedCount"></span>
+                <button type="button" class="ghost mini btn-ico" id="listWakeAllBtn" title="将全部已延后提醒放回待处理" data-i18n-title="act_wake_all_title">
+                  <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+                  <span data-i18n="act_wake_all">全部唤醒</span>
+                </button>
+              </div>
+              <div class="rem-list" id="listSnoozedList"></div>
+            </section>
           </div>
 
           <!-- 历史记录：按助手 / 项目 / 轻重 / 关键词筛选，倒序回看，可分页加载 -->
@@ -1346,6 +1407,10 @@
                   <button type="button" class="ghost mini btn-ico" id="histExportJsonBtn" title="把全部历史留底导出成原始格式的文件" data-i18n-title="list_export_json_title">
                     <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
                     <span data-i18n="act_export_json">导出原始文件</span>
+                  </button>
+                  <button type="button" class="ghost mini btn-ico" id="histExportMdBtn" title="把最近 30 天提醒导出成 Markdown 摘要文件" data-i18n-title="list_export_md_title">
+                    <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
+                    <span data-i18n="act_export_md">导出摘要</span>
                   </button>
                   <button type="button" class="ghost mini btn-ico" id="histClearBtn" title="清空全部历史留底（需二次确认）" data-i18n-title="list_clear_title">
                     <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
@@ -1439,6 +1504,17 @@
                   <button type="button" role="radio" data-v="history" data-i18n="tray_history">历史记录</button>
                   <button type="button" role="radio" data-v="settings" data-i18n="tray_main_ui">主界面</button>
                   <button type="button" role="radio" data-v="toggle_pause" data-i18n="tray_toggle_pause">暂停恢复</button>
+                </div>
+              </div>
+            </div>
+            <div class="item" data-search="preset scenario 场景 预设 均衡 专注 强提醒 演示 focus loud presentation balanced">
+              <div class="item-text"><span class="item-label" data-i18n="preset_label">场景预设</span><span class="hint" data-i18n="preset_hint">一键调整提醒节奏；保留语言、位置、自启、自定义音频与静音名单。</span></div>
+              <div class="item-control">
+                <div class="preset-row">
+                  <button type="button" id="presetBalanced" data-preset="balanced" data-i18n="preset_balanced">均衡</button>
+                  <button type="button" id="presetFocus" data-preset="focus" data-i18n="preset_focus">专注</button>
+                  <button type="button" id="presetLoud" data-preset="loud" data-i18n="preset_loud">强提醒</button>
+                  <button type="button" id="presetPresentation" data-preset="presentation" data-i18n="preset_presentation">演示防窥</button>
                 </div>
               </div>
             </div>
@@ -2308,6 +2384,19 @@
       "activity_today": "今日", "activity_total_7d": "近 7 天合计", "activity_needs_input": "待确认", "activity_errors": "出错",
       "activity_peak_hour": "高峰时段 {}:00 ({})", "activity_top_agents": "常用助手：", "activity_bar_aria": "{}：{} 条提醒",
       "act_reset_filters": "重置筛选", "hist_reset_filters_title": "清空所有筛选条件并回到全部历史",
+      "card_health_aria": "本机状态与接入健康", "card_health_title": "本机状态与接入健康", "act_refresh": "刷新", "act_open_data_folder_short": "打开数据目录",
+      "health_loading": "正在检测本机状态…", "health_integrations": "已接入助手：", "health_integrations_none": "暂未检测到已接入助手",
+      "health_overlap_warn": "同时检测到 Trae 与 Claude Code 接入，可能会重复弹出提醒",
+      "health_autostart_on": "开机自启：已开启", "health_autostart_off": "开机自启：未开启",
+      "health_history": "历史记录", "health_backups": "配置备份", "health_spool": "待补发事件", "health_sounds": "自定义音效", "health_snoozed": "暂缓中",
+      "act_export_md": "导出摘要", "list_export_md_title": "把最近 30 天提醒导出成 Markdown 摘要文件",
+      "preset_label": "场景预设", "preset_hint": "一键调整提醒节奏；保留语言、位置、自启、自定义音频与静音名单。",
+      "preset_balanced": "均衡", "preset_focus": "专注", "preset_loud": "强提醒", "preset_presentation": "演示防窥",
+      "preset_applied": "已应用预设：{}", "preset_fail": "应用预设失败：",
+      "act_snooze_5m": "5分", "rem_snooze_title": "延后 5 分钟再提醒", "snooze_done": "已延后 5 分钟", "snooze_fail": "延后失败：",
+      "snoozed_section_title": "已延后的提醒", "snoozed_count_n": "延后 {} 条", "snoozed_wake_at": "{} 再提醒",
+      "act_wake_now": "立即唤醒", "act_wake_now_title": "立即放回待处理列表", "act_wake_all": "全部唤醒", "act_wake_all_title": "将全部已延后提醒放回待处理",
+      "wake_done": "已唤醒提醒", "wake_done_all": "已唤醒 {} 条提醒", "wake_fail": "唤醒失败：",
     },
     zh_tw: {
       "nav_main": "主導覽", "nav_overview": "總覽", "nav_list": "列表", "nav_settings": "設定",
@@ -2460,6 +2549,19 @@
       "activity_today": "今日", "activity_total_7d": "近 7 天合計", "activity_needs_input": "待確認", "activity_errors": "出錯",
       "activity_peak_hour": "尖峰時段 {}:00 ({})", "activity_top_agents": "常用助理：", "activity_bar_aria": "{}：{} 則提醒",
       "act_reset_filters": "重設篩選", "hist_reset_filters_title": "清空所有篩選條件並回到全部歷史",
+      "card_health_aria": "本機狀態與接入健康", "card_health_title": "本機狀態與接入健康", "act_refresh": "重新整理", "act_open_data_folder_short": "開啟資料目錄",
+      "health_loading": "正在檢測本機狀態…", "health_integrations": "已接入助理：", "health_integrations_none": "暫未檢測到已接入助理",
+      "health_overlap_warn": "同時檢測到 Trae 與 Claude Code 接入，可能會重複彈出提醒",
+      "health_autostart_on": "開機自啟：已開啟", "health_autostart_off": "開機自啟：未開啟",
+      "health_history": "歷史紀錄", "health_backups": "設定備份", "health_spool": "待補發事件", "health_sounds": "自訂音效", "health_snoozed": "暫緩中",
+      "act_export_md": "匯出摘要", "list_export_md_title": "把最近 30 天提醒匯出成 Markdown 摘要檔案",
+      "preset_label": "場景預設", "preset_hint": "一鍵調整提醒節奏；保留語言、位置、自啟、自訂音訊與靜音名單。",
+      "preset_balanced": "均衡", "preset_focus": "專注", "preset_loud": "強提醒", "preset_presentation": "簡報防窺",
+      "preset_applied": "已套用預設：{}", "preset_fail": "套用預設失敗：",
+      "act_snooze_5m": "5分", "rem_snooze_title": "延後 5 分鐘再提醒", "snooze_done": "已延後 5 分鐘", "snooze_fail": "延後失敗：",
+      "snoozed_section_title": "已延後的提醒", "snoozed_count_n": "延後 {} 筆", "snoozed_wake_at": "{} 再提醒",
+      "act_wake_now": "立即喚醒", "act_wake_now_title": "立即放回待處理清單", "act_wake_all": "全部喚醒", "act_wake_all_title": "將全部已延後提醒放回待處理",
+      "wake_done": "已喚醒提醒", "wake_done_all": "已喚醒 {} 筆提醒", "wake_fail": "喚醒失敗：",
     },
     en: {
       "nav_main": "Main navigation", "nav_overview": "Overview", "nav_list": "List", "nav_settings": "Settings",
@@ -2612,6 +2714,19 @@
       "activity_today": "Today", "activity_total_7d": "7-day total", "activity_needs_input": "Needs input", "activity_errors": "Errors",
       "activity_peak_hour": "Peak hour {}:00 ({})", "activity_top_agents": "Top agents:", "activity_bar_aria": "{}: {} reminders",
       "act_reset_filters": "Reset filters", "hist_reset_filters_title": "Clear all filters and show all history",
+      "card_health_aria": "Local health and integrations", "card_health_title": "Local health & integrations", "act_refresh": "Refresh", "act_open_data_folder_short": "Open data folder",
+      "health_loading": "Checking local status…", "health_integrations": "Connected:", "health_integrations_none": "No connected assistants detected",
+      "health_overlap_warn": "Both Trae and Claude Code integrations were detected; reminders may fire twice",
+      "health_autostart_on": "Autostart: On", "health_autostart_off": "Autostart: Off",
+      "health_history": "History", "health_backups": "Backups", "health_spool": "Spooled", "health_sounds": "Custom sounds", "health_snoozed": "Snoozed",
+      "act_export_md": "Export digest", "list_export_md_title": "Export the last 30 days as a Markdown digest",
+      "preset_label": "Scenario presets", "preset_hint": "Quickly switch alert pacing while keeping language, position, autostart, custom audio, and mute lists.",
+      "preset_balanced": "Balanced", "preset_focus": "Focus", "preset_loud": "Loud", "preset_presentation": "Presentation",
+      "preset_applied": "Preset applied: {}", "preset_fail": "Failed to apply preset: ",
+      "act_snooze_5m": "5m", "rem_snooze_title": "Snooze for 5 minutes", "snooze_done": "Snoozed for 5 minutes", "snooze_fail": "Snooze failed: ",
+      "snoozed_section_title": "Snoozed reminders", "snoozed_count_n": "{} snoozed", "snoozed_wake_at": "Wakes at {}",
+      "act_wake_now": "Wake now", "act_wake_now_title": "Return to pending list now", "act_wake_all": "Wake all", "act_wake_all_title": "Return all snoozed reminders to pending",
+      "wake_done": "Reminder restored to pending", "wake_done_all": "Restored {} snoozed reminders", "wake_fail": "Wake failed: ",
     },
     ja: {
       "nav_main": "メインナビゲーション", "nav_overview": "概要", "nav_list": "リスト", "nav_settings": "設定", "search_ph": "設定を検索  Ctrl+F", "search_aria": "設定を検索", "settings_nav_aria": "設定カテゴリ", "results_aria": "検索結果",
@@ -2691,6 +2806,19 @@
       "activity_today": "今日", "activity_total_7d": "7 日間合計", "activity_needs_input": "要確認", "activity_errors": "エラー",
       "activity_peak_hour": "ピーク {}:00 ({})", "activity_top_agents": "上位エージェント:", "activity_bar_aria": "{}: {} 件の通知",
       "act_reset_filters": "絞り込みを解除", "hist_reset_filters_title": "すべての絞り込み条件をクリアして全履歴を表示",
+      "card_health_aria": "ローカル状態と連携状況", "card_health_title": "ローカル状態と連携状況", "act_refresh": "更新", "act_open_data_folder_short": "データフォルダー",
+      "health_loading": "状態を確認中…", "health_integrations": "連携済み：", "health_integrations_none": "連携済みのアシスタントは見つかりません",
+      "health_overlap_warn": "Trae と Claude Code の両方が連携されています。通知が重複する場合があります",
+      "health_autostart_on": "自動起動：オン", "health_autostart_off": "自動起動：オフ",
+      "health_history": "履歴", "health_backups": "バックアップ", "health_spool": "未送出", "health_sounds": "カスタム音", "health_snoozed": "スヌーズ中",
+      "act_export_md": "サマリー出力", "list_export_md_title": "直近 30 日間を Markdown サマリーとして書き出し",
+      "preset_label": "シナリオプリセット", "preset_hint": "言語・位置・自動起動・カスタム音・ミュート一覧を保ったまま通知リズムを切り替えます。",
+      "preset_balanced": "バランス", "preset_focus": "集中", "preset_loud": "強め", "preset_presentation": "プレゼン",
+      "preset_applied": "プリセットを適用：{}", "preset_fail": "プリセット適用に失敗：",
+      "act_snooze_5m": "5分", "rem_snooze_title": "5 分後に再通知", "snooze_done": "5 分間スヌーズしました", "snooze_fail": "スヌーズに失敗：",
+      "snoozed_section_title": "スヌーズ中の通知", "snoozed_count_n": "スヌーズ {} 件", "snoozed_wake_at": "{} に再通知",
+      "act_wake_now": "今すぐ再開", "act_wake_now_title": "今すぐ未対応リストに戻す", "act_wake_all": "すべて再開", "act_wake_all_title": "すべてのスヌーズ通知を未対応に戻す",
+      "wake_done": "通知を未対応に戻しました", "wake_done_all": "{} 件の通知を再開しました", "wake_fail": "再開に失敗：",
     },
     es: {
       "nav_main": "Navegación principal", "nav_overview": "Resumen", "nav_list": "Listas", "nav_settings": "Ajustes", "search_ph": "Buscar ajustes  Ctrl+F", "search_aria": "Buscar ajustes", "settings_nav_aria": "Categorías de ajustes", "results_aria": "Resultados de búsqueda",
@@ -2770,6 +2898,19 @@
       "activity_today": "Hoy", "activity_total_7d": "Total 7 días", "activity_needs_input": "Por confirmar", "activity_errors": "Errores",
       "activity_peak_hour": "Hora pico {}:00 ({})", "activity_top_agents": "Agentes principales:", "activity_bar_aria": "{}: {} recordatorios",
       "act_reset_filters": "Restablecer filtros", "hist_reset_filters_title": "Borrar todos los filtros y mostrar todo el historial",
+      "card_health_aria": "Estado local e integraciones", "card_health_title": "Estado local e integraciones", "act_refresh": "Actualizar", "act_open_data_folder_short": "Abrir carpeta",
+      "health_loading": "Comprobando el estado local…", "health_integrations": "Conectados:", "health_integrations_none": "No se detectaron asistentes conectados",
+      "health_overlap_warn": "Se detectaron Trae y Claude Code juntos; los recordatorios pueden duplicarse",
+      "health_autostart_on": "Inicio automático: Sí", "health_autostart_off": "Inicio automático: No",
+      "health_history": "Historial", "health_backups": "Copias", "health_spool": "Pendientes de envío", "health_sounds": "Sonidos propios", "health_snoozed": "Pospuestos",
+      "act_export_md": "Exportar resumen", "list_export_md_title": "Exportar los últimos 30 días como resumen Markdown",
+      "preset_label": "Ajustes rápidos", "preset_hint": "Cambia el ritmo de avisos conservando idioma, posición, inicio automático, audios y listas silenciadas.",
+      "preset_balanced": "Equilibrado", "preset_focus": "Enfoque", "preset_loud": "Alto", "preset_presentation": "Presentación",
+      "preset_applied": "Ajuste aplicado: {}", "preset_fail": "Error al aplicar ajuste: ",
+      "act_snooze_5m": "5m", "rem_snooze_title": "Posponer 5 minutos", "snooze_done": "Pospuesto 5 minutos", "snooze_fail": "Error al posponer: ",
+      "snoozed_section_title": "Recordatorios pospuestos", "snoozed_count_n": "{} pospuestos", "snoozed_wake_at": "Vuelve a las {}",
+      "act_wake_now": "Despertar", "act_wake_now_title": "Volver a pendientes ahora", "act_wake_all": "Despertar todo", "act_wake_all_title": "Volver todos los pospuestos a pendientes",
+      "wake_done": "Recordatorio restaurado a pendientes", "wake_done_all": "Se restauraron {} recordatorios", "wake_fail": "Error al despertar: ",
     },
   };
   // 各语言包对应的网页 lang 标签（屏幕阅读器与输入法据此切换）。
@@ -4853,7 +4994,7 @@
     clearSearch(false);
   });
   // Ctrl+F 只在「设置」视图生效：在概览或列表视图按 Ctrl+F 时先切到设置再聚焦搜索框；
-  // 焦点在搜索框时按 Esc 清空并把焦点交回当前分类按钮。
+  // 焦点在搜索框时按 Esc 清空并把焦点交回当前分类按钮；Alt+1/2/3 快速切换三大视图。
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
       if (document.getElementById("confirmDialog").open) return;
@@ -4865,6 +5006,15 @@
       if (e.isComposing) return;   // 输入法正在拼字时，Esc 是「取消这次拼音」
       e.preventDefault();
       clearSearch(true);
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+      if (document.getElementById("confirmDialog").open) return;
+      const active = document.activeElement;
+      if (active && (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))) return;
+      const targetView = e.key === "1" ? "overview" : e.key === "2" ? "list" : e.key === "3" ? "settings" : null;
+      if (targetView) {
+        e.preventDefault();
+        if (currentView !== targetView) showView(targetView);
+      }
     }
   });
 
@@ -4999,7 +5149,7 @@
     const openKind = options.openKind === "history" ? "history" : "session";
     const canOpen = Boolean(item.can_open);
     let actionsHtml = "";
-    if (options.showOpen !== false || options.showAck !== false) {
+    if (options.showOpen !== false || options.showAck !== false || options.showSnooze === true) {
       const btns = [];
       if (options.showOpen !== false) {
         btns.push(
@@ -5008,6 +5158,13 @@
           '" data-rem-id="' + esc(item.id || "") + '"' +
           (canOpen ? ' title="' + esc(tr("rem_jump_title_ok")) + '"' : ' disabled title="' + esc(tr("rem_jump_title_no")) + '"') +
           '><svg class="icon" aria-hidden="true"><use href="#i-handoff"/></svg><span>' + esc(tr("act_jump_back")) + '</span></button>'
+        );
+      }
+      if (options.showSnooze === true) {
+        btns.push(
+          '<button type="button" class="ghost mini btn-ico" data-rem-action="snooze" data-rem-id="' +
+          esc(item.id || "") +
+          '" title="' + esc(tr("rem_snooze_title")) + '"><svg class="icon" aria-hidden="true"><use href="#i-pending"/></svg><span>' + esc(tr("act_snooze_5m")) + '</span></button>'
         );
       }
       if (options.showAck !== false) {
@@ -5047,6 +5204,39 @@
       })
       .catch((err) => {
         flashStatus(tr("ack_fail") + err, true);
+        return { ok: false, error: String(err) };
+      });
+  }
+  function callMainSnooze(id, minutes) {
+    return invoke("main_snooze", { id, minutes: minutes || 5 })
+      .then((res) => {
+        if (res && res.ok) {
+          flashStatus(tr("snooze_done"));
+          refreshStatus();
+        } else {
+          flashStatus(tr("snooze_fail") + ((res && res.error) || ""), true);
+        }
+        return res || { ok: false };
+      })
+      .catch((err) => {
+        flashStatus(tr("snooze_fail") + err, true);
+        return { ok: false, error: String(err) };
+      });
+  }
+  function callMainWakeSnoozed(id) {
+    return invoke("main_wake_snoozed", { id: id || null })
+      .then((res) => {
+        if (res && res.ok) {
+          const msg = id ? tr("wake_done") : trf("wake_done_all", Number(res.woken) || 0);
+          flashStatus(msg);
+          refreshStatus();
+        } else {
+          flashStatus(tr("wake_fail") + ((res && res.error) || ""), true);
+        }
+        return res || { ok: false };
+      })
+      .catch((err) => {
+        flashStatus(tr("wake_fail") + err, true);
         return { ok: false, error: String(err) };
       });
   }
@@ -5097,6 +5287,10 @@
       if (action === "ack") {
         callMainAck(id)
           .then((res) => { if (cb.onAfterAck) cb.onAfterAck(id, res); })
+          .then(finish, finish);
+      } else if (action === "snooze") {
+        callMainSnooze(id, 5)
+          .then((res) => { if (cb.onAfterSnooze) cb.onAfterSnooze(id, res); })
           .then(finish, finish);
       } else if (action === "open") {
         callMainOpenSession(id)
@@ -5339,6 +5533,13 @@
       ? trf2("pending_count_more", urgent.length, OV_PENDING_LIMIT)
       : trf("pending_count_n", urgent.length);
 
+    const snoozed = Array.isArray(lastPendingData.snoozed) ? lastPendingData.snoozed : [];
+    const snzEl = document.getElementById("ovSnoozedCount");
+    if (snzEl) {
+      snzEl.hidden = snoozed.length === 0;
+      snzEl.textContent = trf("snoozed_count_n", snoozed.length);
+    }
+
     document.getElementById("ovPrivacyBadge").hidden = !masked;
 
     const listEl = document.getElementById("ovPendingList");
@@ -5347,7 +5548,7 @@
       return;
     }
     listEl.innerHTML = shown
-      .map((item) => renderReminderRowHtml(item, { showAck: true, showOpen: true, showMessage: true, masked }))
+      .map((item) => renderReminderRowHtml(item, { showAck: true, showSnooze: true, showOpen: true, showMessage: true, masked }))
       .join("");
   }
 
@@ -5368,6 +5569,11 @@
   bindReminderListActions(document.getElementById("ovPendingList"), {
     onAfterAck: () => {
       refreshOverviewPending();
+      refreshOverviewAgentsProjects();
+    },
+    onAfterSnooze: () => {
+      refreshOverviewPending();
+      refreshOverviewHealth();
       refreshOverviewAgentsProjects();
     },
     onAfterOpen: (_id, res) => {
@@ -5691,6 +5897,81 @@
     showView("list", "history");
   });
 
+  // G. 概览 · 本机状态与接入健康卡
+  let healthReqSeq = 0;
+
+  function paintOverviewHealth(data) {
+    const body = document.getElementById("ovHealthBody");
+    if (!body) return;
+    if (!data) {
+      body.innerHTML = '<div class="ov-empty">' + esc(tr("health_loading")) + '</div>';
+      return;
+    }
+    const list = Array.isArray(data.integrations) ? data.integrations : [];
+    const pills = [];
+    if (list.length === 0) {
+      pills.push('<span class="ov-pill">' + esc(tr("health_integrations_none")) + '</span>');
+    } else {
+      pills.push('<span class="ov-act-label">' + esc(tr("health_integrations")) + '</span>');
+      for (const name of list) {
+        pills.push('<span class="ov-pill">' + esc(String(name)) + '</span>');
+      }
+    }
+    pills.push('<span class="ov-pill">' + esc(data.autostart ? tr("health_autostart_on") : tr("health_autostart_off")) + '</span>');
+    const warnHtml = data.trae_cc_overlap
+      ? '<div class="ov-health-warn">' + esc(tr("health_overlap_warn")) + '</div>'
+      : "";
+    body.innerHTML =
+      '<div class="ov-health-pills">' + pills.join("") + '</div>' +
+      warnHtml +
+      '<div class="ov-health-grid">' +
+        '<div class="ov-health-stat"><strong>' + esc(String(Number(data.history_records) || 0)) + '</strong><span>' + esc(tr("health_history")) + '</span></div>' +
+        '<div class="ov-health-stat"><strong>' + esc(String(Number(data.backup_files) || 0)) + '</strong><span>' + esc(tr("health_backups")) + '</span></div>' +
+        '<div class="ov-health-stat"><strong>' + esc(String(Number(data.spool_files) || 0)) + '</strong><span>' + esc(tr("health_spool")) + '</span></div>' +
+        '<div class="ov-health-stat"><strong>' + esc(String(Number(data.custom_sounds) || 0)) + '</strong><span>' + esc(tr("health_sounds")) + '</span></div>' +
+        '<div class="ov-health-stat"><strong>' + esc(String(Number(data.snoozed) || 0)) + '</strong><span>' + esc(tr("health_snoozed")) + '</span></div>' +
+      '</div>';
+  }
+
+  function refreshOverviewHealth() {
+    if (!inTauri) {
+      paintOverviewHealth(null);
+      return;
+    }
+    const seq = ++healthReqSeq;
+    invoke("main_health_summary")
+      .then((data) => {
+        if (seq !== healthReqSeq) return;
+        paintOverviewHealth(data);
+      })
+      .catch(() => {});
+  }
+
+  document.getElementById("ovHealthRefreshBtn").addEventListener("click", () => refreshOverviewHealth());
+  document.getElementById("ovHealthDataBtn").addEventListener("click", () => {
+    if (inTauri) invoke("open_data_folder").catch(() => {});
+  });
+
+  // 场景预设一键应用
+  for (const pid of ["presetBalanced", "presetFocus", "presetLoud", "presetPresentation"]) {
+    const btn = document.getElementById(pid);
+    if (!btn) continue;
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.preset || "";
+      if (!inTauri || !preset) return;
+      invoke("apply_settings_preset", { preset })
+        .then((value) => {
+          settings = value;
+          privacyEnabled = Boolean(settings && settings.privacy_hide_details);
+          if (privacyEnabled) privacyTempReveal = false;
+          render();
+          setSaveHint(trf("preset_applied", btn.textContent || preset));
+          refreshOverviewHealth();
+        })
+        .catch((err) => setSaveHint(tr("preset_fail") + err, true));
+    });
+  }
+
   // F. 概览刷新钩子：按 reason 刷新对应卡片；窗口不可见时只记脏，恢复可见再补刷。
   function refreshOverviewForReason(reason) {
     const why = reason || "view";
@@ -5702,11 +5983,13 @@
       refreshOverviewPending();
       refreshOverviewAgentsProjects();
       refreshOverviewActivity();
+      refreshOverviewHealth();
       return;
     }
     if (why === "history") {
       refreshOverviewAgentsProjects();
       refreshOverviewActivity();
+      refreshOverviewHealth();
       return;
     }
     if (why === "privacy") {
@@ -5722,6 +6005,7 @@
     refreshOverviewQuota();
     refreshOverviewAgentsProjects();
     refreshOverviewActivity();
+    refreshOverviewHealth();
   }
 
   window.agentbellViewHooks.onOverview = function (reason) {
@@ -5800,8 +6084,40 @@
       box.innerHTML = '<div class="ov-empty">' + esc(tr("pending_empty_main")) + '</div>';
     } else {
       repaintKeepingScroll(box, items
-        .map((item) => renderReminderRowHtml(item, { showAck: true, showOpen: true, showMessage: true, masked }))
+        .map((item) => renderReminderRowHtml(item, { showAck: true, showSnooze: true, showOpen: true, showMessage: true, masked }))
         .join(""));
+    }
+    const snoozed = data && Array.isArray(data.snoozed) ? data.snoozed : [];
+    const snzCard = document.getElementById("listSnoozedCard");
+    const snzCount = document.getElementById("listSnoozedCount");
+    const snzList = document.getElementById("listSnoozedList");
+    if (snzCard && snzCount && snzList) {
+      snzCard.hidden = snoozed.length === 0;
+      snzCount.textContent = trf("snoozed_count_n", snoozed.length);
+      snzList.innerHTML = snoozed.map((item) => {
+        const disp = maskReminderForDisplay(item, masked);
+        const agentName = String(item.agent_name || item.agent || tr("fallback_agent"));
+        const titleText = String(item.title || tr("placeholder_unnamed"));
+        const wakeText = item.wake_at_display ? trf("snoozed_wake_at", item.wake_at_display) : "";
+        return (
+          '<div class="rem-row level-' + Math.min(3, Math.max(1, Number(item.level) || 1)) + '">' +
+            '<div class="rem-main">' +
+              '<div class="rem-meta">' +
+                '<span class="rem-agent">' + esc(agentName) + '</span>' +
+                '<span class="rem-project' + (disp.masked ? " masked" : "") + '">' + esc(disp.projectText) + '</span>' +
+                (wakeText ? '<span class="snoozed-wake-tag">' + esc(wakeText) + '</span>' : '') +
+              '</div>' +
+              '<div class="rem-title" title="' + esc(titleText) + '">' + esc(titleText) + '</div>' +
+            '</div>' +
+            '<div class="rem-actions">' +
+              '<button type="button" class="ghost mini btn-ico" data-wake-id="' + esc(item.id || "") + '" title="' + esc(tr("act_wake_now_title")) + '">' +
+                '<svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>' +
+                '<span>' + esc(tr("act_wake_now")) + '</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join("");
     }
     document.getElementById("listAckAllBtn").disabled = items.length === 0;
     document.getElementById("listAckAllBtn").title = items.length === 0
@@ -6018,6 +6334,9 @@
   });
   document.getElementById("histExportJsonBtn").addEventListener("click", () => {
     runListDialog(tr("exported_history"), () => invoke("export_history_json"));
+  });
+  document.getElementById("histExportMdBtn").addEventListener("click", () => {
+    runListDialog(tr("exported_history"), () => invoke("export_history_markdown"));
   });
   document.getElementById("histClearBtn").addEventListener("click", () => {
     confirmDialog({
@@ -6348,13 +6667,36 @@
   // 三个页签的动态提醒行：按钮（确认 / 跳回）由共用委托接管；点行展开全文另挂一路。
   bindReminderListActions(document.getElementById("listPendingList"), {
     onAfterAck: afterListAckOrOpen,
+    onAfterSnooze: afterListAckOrOpen,
     onAfterOpen: (_id, res) => { if (res && res.ok) afterListAckOrOpen(); }
   });
   bindReminderListActions(document.getElementById("listHistoryList"), {});
   bindReminderListActions(document.getElementById("listAgentsBody"), {
     onAfterAck: afterListAckOrOpen,
+    onAfterSnooze: afterListAckOrOpen,
     onAfterOpen: (_id, res) => { if (res && res.ok) afterListAckOrOpen(); }
   });
+  const listSnoozedListEl = document.getElementById("listSnoozedList");
+  if (listSnoozedListEl) {
+    listSnoozedListEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-wake-id]");
+      if (!btn || btn.disabled) return;
+      const id = btn.dataset.wakeId || "";
+      btn.disabled = true;
+      callMainWakeSnoozed(id)
+        .then(() => afterListAckOrOpen())
+        .then(() => { if (btn.isConnected) btn.disabled = false; }, () => { if (btn.isConnected) btn.disabled = false; });
+    });
+  }
+  const listWakeAllBtnEl = document.getElementById("listWakeAllBtn");
+  if (listWakeAllBtnEl) {
+    listWakeAllBtnEl.addEventListener("click", () => {
+      listWakeAllBtnEl.disabled = true;
+      callMainWakeSnoozed(null)
+        .then(() => afterListAckOrOpen())
+        .then(() => { listWakeAllBtnEl.disabled = false; }, () => { listWakeAllBtnEl.disabled = false; });
+    });
+  }
   for (const containerId of ["listPendingList", "listHistoryList", "listAgentsBody"]) {
     document.getElementById(containerId).addEventListener("click", (e) => {
       if (e.target.closest("button, a, input, select, textarea")) return;

@@ -22,13 +22,15 @@ Installing into WorkBuddy and ZCode registers an `agentbell` MCP service. In Wor
 | Tool | What it does | Parameters |
 | --- | --- | --- |
 | `notify` | Sends an alert; the daemon pops up a card and reads it aloud | `title` (required), `event`, `agent`, `message`, `session_id`, `cwd` |
-| `status` | Current alert, pending count, mute/pause/meeting/DND/quiet state | none |
+| `status` | Current alert, pending and snoozed counts/items, mute/pause/meeting/DND/quiet state | none |
 | `ack` | Acknowledges the current alert, closes the card and clears the pending count | none |
 | `ack_one` | Acknowledges a single pending reminder by its ID | `id` (required) |
 | `list_pending` | List of unacknowledged alerts | none |
 | `mute` | Mute for N minutes (0 cancels); cards still show, they just stay silent | `minutes` |
 | `pause` | Pause or resume sound and voice indefinitely; cards still show | `paused` (boolean, default `true`) |
 | `meeting` | Start or end meeting mode (0 turns off): silences voice and softens sounds | `minutes` (default 60) |
+| `snooze` | Temporarily hide and re-alert the current or specified reminder later | `id` (optional), `minutes` (default 5, 1..1440) |
+| `wake_snoozed` | Wake one snoozed reminder or all snoozed reminders immediately | `id` (optional; omits to wake all) |
 
 Example of `notify`:
 
@@ -56,7 +58,7 @@ Example of `notify`:
   --cwd "E:\Work\demo"
 ```
 
-Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux call `bin/agentbell-cli` inside the data directory (`~/Library/Application Support/AgentBell/bin/agentbell-cli` or `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`). For long-running shell commands, you can also wrap them with `agentbell-cli run --min-secs 10 -- <command...>` to notify on completion or failure while preserving the exit code.
+Alternatively, add `%LOCALAPPDATA%\Programs\AgentBell` to PATH and call `agentbell-cli` directly; on macOS / Linux call `bin/agentbell-cli` inside the data directory (`~/Library/Application Support/AgentBell/bin/agentbell-cli` or `${XDG_DATA_HOME:-$HOME/.local/share}/agentbell/bin/agentbell-cli`). For long-running shell commands, you can also wrap them with `agentbell-cli run --min-secs 10 -- <command...>` to notify on completion or failure while preserving the exit code. Additional handy subcommands include `agentbell-cli snooze [minutes] [--id <id>]` (defer a reminder), `agentbell-cli wake [--id <id>]` (wake snoozed reminders), `agentbell-cli digest [--days 7] [--out file]` (export an offline Markdown summary), `agentbell-cli wait [--timeout 300]` (block until pending count reaches 0), `agentbell-cli history --export-csv|--export-json file` (export filtered history), `agentbell-cli history --repair [--days N] [--yes]` (preview or clean empty/corrupted/expired history lines with backup), `agentbell-cli backups [--json]` (list saved host configuration backups), `agentbell-cli spool [--clear --yes]` (inspect or clear offline queued events), `agentbell-cli logs [--lines 40] [--path]` (tail `gui.log`), and `agentbell-cli config [--json] [--export file | --import file --yes]` (inspect, export, or safely import local settings).
 
 While the daemon isn't running, events are written to the spool and flushed automatically once it starts; the agent is never blocked.
 

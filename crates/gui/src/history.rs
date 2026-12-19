@@ -173,16 +173,7 @@ where
 /// 2. 含逗号、引号或换行的字段整体用引号包裹，字段内部的引号翻倍，
 ///    保证一列就是一列、不会被内容里的逗号拆散。
 pub(crate) fn csv_field(raw: &str) -> String {
-    let mut value = raw.to_string();
-    if let Some(first) = value.chars().next() {
-        if matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r') {
-            value.insert(0, '\'');
-        }
-    }
-    if value.contains([',', '"', '\n', '\r']) {
-        value = format!("\"{}\"", value.replace('"', "\"\""));
-    }
-    value
+    agentbell_core::history_stats::csv_field(raw)
 }
 
 /// 留底发生时间的表格显示形态：RFC3339 原始写法转成本地「年-月-日 时:分:秒」，

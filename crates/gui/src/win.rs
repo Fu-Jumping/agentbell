@@ -1,5 +1,5 @@
 use crate::settings::{CardClickAction, CardScreen, Position, UiTheme};
-use crate::state::{AppState, CardKind, CardView, Reminder};
+use crate::state::{AppState, CardKind, CardView, MutexRecoverExt, Reminder};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -142,6 +142,9 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "show" => tray_state.show_last(),
             "list" => tray_state.open_pending_list(),
             "history" => tray_state.open_history(),
+            "wake_snoozed" => {
+                tray_state.wake_snoozed_by_id(None, crate::state::UiSource::Card);
+            }
             "mute30" => {
                 tray_state.mute_for_minutes(30);
             }
@@ -185,7 +188,7 @@ pub fn create_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             // 左键动作可配置（第 4 波）：默认「智能切换」沿用改动前写死的规则
             // （多条待处理开列表、否则显示最后一条）；其余档固定走单一入口，
             // 与托盘菜单点了对应项完全一样。
-            let action = click_state.settings.lock().unwrap().tray_click_action;
+            let action = click_state.settings.lock_safe().tray_click_action;
             match tray_click_target(action, click_state.pending()) {
                 TrayClickTarget::ShowLast => click_state.show_last(),
                 TrayClickTarget::PendingList => click_state.open_pending_list(),
@@ -240,6 +243,13 @@ fn build_tray_menu(
         app,
         "history",
         t(Key::TrayHistory, lang),
+        true,
+        None::<&str>,
+    )?;
+    let wake_snoozed = MenuItem::with_id(
+        app,
+        "wake_snoozed",
+        t(Key::TrayWakeSnoozed, lang),
         true,
         None::<&str>,
     )?;
@@ -321,6 +331,7 @@ fn build_tray_menu(
             &show,
             &list,
             &history,
+            &wake_snoozed,
             &mute_menu,
             &meeting_menu,
             &settings_item,
@@ -402,10 +413,10 @@ pub fn apply_language(state: &AppState) {
         //    完整卡片与细横条重画最后一条（重走展示路径，防窥脱敏与形态
         //    判断照旧）；旧列表视图整表重推；历史回看整表重推；遮罩正挂着
         //    按新语言重画（数据按遮的 id 从待处理清单找回原始数据）。
-        let view = *state.card_view.lock().unwrap();
+        let view = *state.card_view.lock_safe();
         match view {
             CardView::Card | CardView::Bar => {
-                if let Some(reminder) = state.last.lock().unwrap().clone() {
+                if let Some(reminder) = state.last.lock_safe().clone() {
                     show_reminder_in(&state, &reminder, false);
                 }
             }
@@ -413,7 +424,7 @@ pub fn apply_language(state: &AppState) {
             CardView::History => show_history(&state),
             CardView::Hidden => {}
         }
-        if let Some(mask_id) = state.mask_shown.lock().unwrap().clone() {
+        if let Some(mask_id) = state.mask_shown.lock_safe().clone() {
             if let Some(reminder) = state
                 .pending_items()
                 .iter()
@@ -558,7 +569,7 @@ pub fn apply_card_density(state: &AppState) {
     let Some(window) = app.get_webview_window("card") else {
         return;
     };
-    let name = state.settings.lock().unwrap().card_density.page_name();
+    let name = state.settings.lock_safe().card_density.page_name();
     push_density_once(&window, name);
     // 挂着的卡片此刻真的显示在屏幕上时，让页面按新档重排量高并回调 resize_card，
     // 宿主据此按新宽度与高度上限重新安放；隐藏时不触发——量高回调的落窗路径
@@ -578,7 +589,7 @@ fn push_density_once(window: &WebviewWindow, name: &str) {
 /// 展示路径在弹出前补推一次密度档：堵住「启动推送早于页面脚本加载完成」的
 /// 丢档窗口，与主题推送（push_current_theme）同一做法。
 pub fn push_current_density(state: &AppState, window: &WebviewWindow) {
-    let name = state.settings.lock().unwrap().card_density.page_name();
+    let name = state.settings.lock_safe().card_density.page_name();
     push_density_once(window, name);
 }
 
@@ -640,9 +651,9 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
         let _ = window.eval(format!(
             "window.agentbellShowBar && window.agentbellShowBar({payload});"
         ));
-        let (bar_w, bar_h) = state.settings.lock().unwrap().card_density.bar_size();
+        let (bar_w, bar_h) = state.settings.lock_safe().card_density.bar_size();
         anchor_card(state, &window, bar_w, bar_h, CardKind::Bar);
-        *state.card_view.lock().unwrap() = CardView::Bar;
+        *state.card_view.lock_safe() = CardView::Bar;
         state.arm_bar_autohide(&reminder.id);
         return;
     }
@@ -661,9 +672,9 @@ fn show_reminder_in(state: &AppState, reminder: &Reminder, force_card: bool) {
 
     // 弹窗密度档（第 3 波）：卡片窗口的宽度与起步高按档联动；实际高度由页面
     // 量好后经 resize_card 修正。标准档与改动前写死的 380×178 完全一致。
-    let (card_w, card_h) = state.settings.lock().unwrap().card_density.card_size();
+    let (card_w, card_h) = state.settings.lock_safe().card_density.card_size();
     anchor_card(state, &window, card_w, card_h, CardKind::Card);
-    *state.card_view.lock().unwrap() = CardView::Card;
+    *state.card_view.lock_safe() = CardView::Card;
 }
 
 /// 按展示形态摆放卡片窗口，并记住这次用的尺寸与形态（换位置时按它重新安放）：
@@ -676,10 +687,10 @@ fn anchor_card(
     logical_h: f64,
     kind: CardKind,
 ) {
-    *state.card_size.lock().unwrap() = (logical_w, logical_h);
-    *state.card_kind.lock().unwrap() = kind;
+    *state.card_size.lock_safe() = (logical_w, logical_h);
+    *state.card_kind.lock_safe() = kind;
     let (pos, screen) = {
-        let s = state.settings.lock().unwrap();
+        let s = state.settings.lock_safe();
         let pos = match kind {
             CardKind::Card => s.position,
             CardKind::Bar => Position::BottomCenter,
@@ -701,8 +712,8 @@ pub fn reanchor_card(state: &AppState) {
     if !card_visible(&window) {
         return;
     }
-    let (w, h) = *state.card_size.lock().unwrap();
-    let kind = *state.card_kind.lock().unwrap();
+    let (w, h) = *state.card_size.lock_safe();
+    let kind = *state.card_kind.lock_safe();
     anchor_card(state, &window, w, h, kind);
 }
 
@@ -1106,7 +1117,7 @@ pub fn show_pending_list(state: &AppState) {
     // 列表高度由前端按内容量好后回调 resize_card 调整，这里只负责显示。
     let _ = window.show();
     let _ = window.set_always_on_top(true);
-    *state.card_view.lock().unwrap() = CardView::List;
+    *state.card_view.lock_safe() = CardView::List;
 }
 
 /// 打开历史提醒回看视图（4.6 第一步）：复用卡片窗口展示留底的历史条目
@@ -1140,7 +1151,7 @@ pub fn show_history(state: &AppState) {
     ));
     let _ = window.show();
     let _ = window.set_always_on_top(true);
-    *state.card_view.lock().unwrap() = CardView::History;
+    *state.card_view.lock_safe() = CardView::History;
 }
 
 pub fn hide_card(state: &AppState) {
@@ -1150,7 +1161,7 @@ pub fn hide_card(state: &AppState) {
     let Some(window) = app.get_webview_window("card") else {
         return;
     };
-    *state.card_view.lock().unwrap() = CardView::Hidden;
+    *state.card_view.lock_safe() = CardView::Hidden;
     #[cfg(windows)]
     {
         if let Some(hwnd) = hwnd_of(&window) {
@@ -1300,7 +1311,7 @@ pub fn apply_ui_theme(state: &AppState) {
     let Some(app) = state.app.get() else {
         return;
     };
-    let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
+    let mode = ui_theme_mode(state.settings.lock_safe().ui_theme);
     for name in ["card", "mask", "capsule", "settings"] {
         if let Some(window) = app.get_webview_window(name) {
             push_theme_once(&window, mode);
@@ -1319,7 +1330,7 @@ fn push_theme_once(window: &WebviewWindow, mode: &str) {
 /// 按当前设置把主题档推给一扇窗口：各展示路径在弹出前各补一次，堵住
 /// 「启动推送早于页面脚本加载完成」的丢档窗口。
 pub fn push_current_theme(state: &AppState, window: &WebviewWindow) {
-    let mode = ui_theme_mode(state.settings.lock().unwrap().ui_theme);
+    let mode = ui_theme_mode(state.settings.lock_safe().ui_theme);
     push_theme_once(window, mode);
 }
 
@@ -1334,7 +1345,7 @@ pub fn apply_reduce_motion(state: &AppState) {
     let Some(app) = state.app.get() else {
         return;
     };
-    let on = state.settings.lock().unwrap().reduce_motion;
+    let on = state.settings.lock_safe().reduce_motion;
     for name in ["card", "mask", "glow"] {
         if let Some(window) = app.get_webview_window(name) {
             push_reduce_motion_once(&window, on);
@@ -1352,7 +1363,7 @@ fn push_reduce_motion_once(window: &WebviewWindow, on: bool) {
 /// 按当前设置把减弱动态档推给一扇窗口：各展示路径与光晕点亮在推送前各补
 /// 一次，堵住「启动推送早于页面脚本加载完成」的丢档窗口。
 pub fn push_current_reduce_motion(state: &AppState, window: &WebviewWindow) {
-    let on = state.settings.lock().unwrap().reduce_motion;
+    let on = state.settings.lock_safe().reduce_motion;
     push_reduce_motion_once(window, on);
 }
 
@@ -1798,6 +1809,17 @@ pub fn ack_one(state: tauri::State<'_, Arc<AppState>>, id: String) {
     state.dismiss(&id, "ui:ack_one");
 }
 
+#[tauri::command]
+pub fn snooze_card(
+    state: tauri::State<'_, Arc<AppState>>,
+    id: Option<String>,
+    minutes: Option<u64>,
+) -> bool {
+    state
+        .snooze_reminder(id.as_deref(), minutes.unwrap_or(5))
+        .is_some()
+}
+
 /// 仅收起当前视图（不确认任何提醒）。
 #[tauri::command]
 pub fn dismiss_view(state: tauri::State<'_, Arc<AppState>>) {
@@ -1829,7 +1851,7 @@ pub fn card_blank_click(state: tauri::State<'_, Arc<AppState>>, id: Option<Strin
 
 /// card_blank_click 的实质逻辑：按当前设置分流到三个动作，测试直接调它。
 pub fn card_blank_click_inner(state: &AppState, id: Option<String>) {
-    let action = state.settings.lock().unwrap().card_click_action;
+    let action = state.settings.lock_safe().card_click_action;
     match action {
         // 跳转成败对卡片点击无感（成败都由被撤提醒与既有日志记录）。
         CardClickAction::Session => {
@@ -1867,8 +1889,8 @@ pub fn open_session_inner(
     id: Option<String>,
     source: crate::state::UiSource,
 ) -> bool {
-    let current = state.current.lock().unwrap().clone();
-    let pending = state.pending.lock().unwrap().clone();
+    let current = state.current.lock_safe().clone();
+    let pending = state.pending.lock_safe().clone();
     // 列表里点开的行必须按 id 定位：宿主侧的 current 只在实时事件时更新。
     // 指定了 id 却找不到就不动作，宁可没反应也不能跳错会话。
     let wanted = id.as_deref().filter(|s| !s.is_empty());
@@ -1892,8 +1914,8 @@ pub fn open_session_inner(
 /// 既有落点链（会话级深链剔除），DSH 这类没有项目概念的宿主直接开项目
 /// 目录，目录也没有就退回「打开对话」的默认落点，至少点了有反应。
 fn open_workspace_inner(state: &AppState, id: Option<String>) {
-    let current = state.current.lock().unwrap().clone();
-    let pending = state.pending.lock().unwrap().clone();
+    let current = state.current.lock_safe().clone();
+    let pending = state.pending.lock_safe().clone();
     // 与 open_session_inner 同一套按 id 定位：列表里点开的行宿主侧 current
     // 并不跟着变，指定了 id 却找不到就不动作。
     let wanted = id.as_deref().filter(|s| !s.is_empty());
@@ -1990,6 +2012,20 @@ pub fn mask_back(state: tauri::State<'_, Arc<AppState>>) {
         "mask back id={}",
         backed.as_deref().unwrap_or("-")
     ));
+}
+
+#[tauri::command]
+pub fn mask_snooze(
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+    minutes: Option<u64>,
+) -> bool {
+    crate::pipe::log(&format!("mask snooze id={id}"));
+    let inner = state.inner().as_ref();
+    inner.mask_close_any();
+    inner
+        .snooze_reminder(Some(&id), minutes.unwrap_or(5))
+        .is_some()
 }
 
 /// 历史条目的点击回跳（4.6 第一步）：按 id 从本机历史留底里找出那条记录，
@@ -2107,7 +2143,7 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
     // 与改动前的行为逐字一致。仍受「自动识别终端窗口」总开关与助手白名单
     // 约束：识别关着、或助手跑在自家图形窗口里时同样不切。
     let terminal_first = {
-        let s = state.settings.lock().unwrap();
+        let s = state.settings.lock_safe();
         s.auto_detect_terminal
             && agentbell_core::termwin::agent_runs_in_terminal(&reminder.agent)
             && agentbell_core::termwin::agent_is_terminal_first(
@@ -2126,7 +2162,7 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
 
     // 自动识别只对「会话可能跑在终端里」的助手生效；设置关掉即整体不参与，
     // 回到窗口档只认各家专属配置的现状。
-    let auto_terminal = state.settings.lock().unwrap().auto_detect_terminal
+    let auto_terminal = state.settings.lock_safe().auto_detect_terminal
         && agentbell_core::termwin::agent_runs_in_terminal(&reminder.agent)
         && !reminder.cwd.trim().is_empty();
 
@@ -2446,7 +2482,7 @@ fn focus_dsh_window() -> bool {
 fn focus_terminal_window(state: &AppState, reminder: &Reminder) -> bool {
     let key = format!("{}|{}", reminder.agent, reminder.session_id);
     // 记忆优先：这个会话上次切过的窗口还活着就再来一次。
-    let remembered = state.terminal_windows.lock().unwrap().get(&key).cloned();
+    let remembered = state.terminal_windows.lock_safe().get(&key).cloned();
     if let Some(memory) = remembered {
         let alive = hwnd_from_isize(memory.hwnd)
             .filter(|hwnd| window_process_is(*hwnd, &memory.process))
@@ -2460,7 +2496,7 @@ fn focus_terminal_window(state: &AppState, reminder: &Reminder) -> bool {
             return true;
         }
         // 记忆失效（窗口关了、进程换了）：清掉重猜。
-        state.terminal_windows.lock().unwrap().remove(&key);
+        state.terminal_windows.lock_safe().remove(&key);
     }
 
     let candidates = enumerate_visible_windows();
@@ -2475,7 +2511,7 @@ fn focus_terminal_window(state: &AppState, reminder: &Reminder) -> bool {
     // 进程（内置名单 + 用户补充程序名）拥有的窗口；补充名单在两档同样生效。
     // 枚举完成后再读设置，不把设置锁带进窗口枚举。
     let rules = {
-        let s = state.settings.lock().unwrap();
+        let s = state.settings.lock_safe();
         agentbell_core::termwin::MatchRules {
             strict: s.terminal_strict_match,
             extra_exes: s.terminal_extra_exes.clone(),

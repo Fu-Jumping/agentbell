@@ -1607,6 +1607,7 @@ mod filedlg {
         let name = windows::core::HSTRING::from(t(filter, lang));
         let spec = match filter {
             Key::FilterCsv => windows::core::w!("*.csv"),
+            Key::FilterMarkdown => windows::core::w!("*.md"),
             _ => windows::core::w!("*.json"),
         };
         (name, spec)
@@ -2268,6 +2269,146 @@ pub async fn export_history_json(
     .map_err(|e| t1(Key::ExportRunError, lang, &e.to_string()))?;
     if let Ok(Some(p)) = &result {
         crate::pipe::log(&format!("history exported json path={p}"));
+    }
+    result
+}
+
+/// 场景预设（纯逻辑）：一键切换提醒节奏，保留本机与个人偏好（语言、自启、位置、
+/// 屏幕、主题、自定义音频、静音名单、快捷键、人声与防窥）。
+pub fn apply_scenario_preset(
+    base: &Settings,
+    preset: &str,
+    lang: agentbell_core::i18n::Lang,
+) -> Result<Settings, String> {
+    let mut next = base.clone();
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "balanced" => {
+            next.sound = true;
+            next.voice = true;
+            next.voice_scope = VoiceScope::All;
+            next.voice_volume = 90;
+            next.normal_style = NormalStyle::Card;
+            next.alert_style = AlertStyle::Card;
+            next.realert = true;
+            next.realert_pace = RealertPace::Standard;
+            next.notify_errors = false;
+            next.auto_hide_secs = 8;
+            next.needs_input_auto_hide = false;
+            next.mask_enabled = false;
+            next.fullscreen_mute = false;
+        }
+        "focus" => {
+            next.sound = false;
+            next.voice = false;
+            next.normal_style = NormalStyle::Bar;
+            next.alert_style = AlertStyle::Card;
+            next.realert = false;
+            next.notify_errors = false;
+            next.auto_hide_secs = 5;
+            next.mask_enabled = false;
+            next.fullscreen_mute = true;
+        }
+        "loud" => {
+            next.sound = true;
+            next.voice = true;
+            next.voice_scope = VoiceScope::All;
+            next.voice_volume = 100;
+            next.normal_style = NormalStyle::Card;
+            next.alert_style = AlertStyle::Card;
+            next.realert = true;
+            next.realert_pace = RealertPace::Persistent;
+            next.notify_errors = true;
+            next.auto_hide_secs = 15;
+            next.needs_input_auto_hide = false;
+            next.mask_enabled = true;
+            next.fullscreen_mute = false;
+        }
+        "presentation" => {
+            next.sound = false;
+            next.voice = false;
+            next.normal_style = NormalStyle::Bar;
+            next.alert_style = AlertStyle::Card;
+            next.realert = false;
+            next.notify_errors = false;
+            next.auto_hide_secs = 5;
+            next.mask_enabled = false;
+            next.fullscreen_mute = true;
+            next.privacy_hide_details = true;
+        }
+        other => {
+            return Err(agentbell_core::i18n::t1(
+                agentbell_core::i18n::Key::PresetUnknown,
+                lang,
+                other,
+            ));
+        }
+    }
+    Ok(next)
+}
+
+#[tauri::command]
+pub fn apply_settings_preset(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    preset: String,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
+    let lang = state.effective_language();
+    let applied = {
+        let _guard = crate::state::lock_or_recover(settings_mutation_lock());
+        let previous = crate::state::lock_or_recover(&state.settings).clone();
+        let next = apply_scenario_preset(&previous, &preset, lang)?;
+        apply_settings(state.inner().as_ref(), &previous, next)?;
+        crate::state::lock_or_recover(&state.settings).clone()
+    };
+    prune_unused_sounds(&applied);
+    crate::pipe::log(&format!("settings preset applied preset={preset}"));
+    Ok(settings_value_with_langs(&applied))
+}
+
+/// 导出最近 30 天提醒历史为 Markdown 摘要（按当前语言排版，原子写入）。
+#[tauri::command]
+pub async fn export_history_markdown(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    crate::win::require_settings_window(&window)?;
+    use agentbell_core::i18n::{t, t1, Key};
+    let path = crate::state::lock_or_recover(&state.history_file).clone();
+    let lang = state.effective_language();
+    let name = format!(
+        "agentbell-digest-{}.md",
+        chrono::Local::now().format("%Y%m%d")
+    );
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let records = agentbell_core::history_stats::read_history_records(&path);
+        if records.is_empty() {
+            return Err(t(Key::CsvNoHistory, lang).to_string());
+        }
+        let content = agentbell_core::history_stats::render_markdown_digest(
+            &records,
+            30,
+            chrono::Local::now(),
+            lang,
+        );
+        let Some(target) = filedlg::save_file(
+            lang,
+            t(Key::DlgTitleExportHistoryMd, lang),
+            &name,
+            "md",
+            Key::FilterMarkdown,
+        )?
+        else {
+            return Ok(None);
+        };
+        agentbell_core::util::atomic_write(&target, content.as_bytes())
+            .map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
+        Ok(Some(target.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| t1(Key::ExportRunError, lang, &e.to_string()))?;
+    if let Ok(Some(p)) = &result {
+        crate::pipe::log(&format!("history exported markdown path={p}"));
     }
     result
 }
@@ -2963,6 +3104,99 @@ mod tests {
             3,
             "完全自解释的 3 处说明应留空且恰好 3 处"
         );
+    }
+
+    #[test]
+    fn settings_page_every_icon_use_matches_svg_symbol() {
+        let (markup, _) = settings_markup_and_script();
+        let defs = quoted_after(markup, "<symbol id=\"");
+        let uses = quoted_after(markup, "href=\"#");
+        let missing: Vec<&str> = uses
+            .iter()
+            .filter(|id| id.starts_with("i-"))
+            .filter(|id| !defs.contains(id))
+            .copied()
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "settings.html 中引用了不存在的 SVG 图标：{missing:?}"
+        );
+    }
+
+    #[test]
+    fn all_ui_html_pages_have_no_undefined_css_vars() {
+        let pages: &[(&str, &str)] = &[
+            ("settings.html", include_str!("../ui/settings.html")),
+            ("index.html", include_str!("../ui/index.html")),
+            ("mask.html", include_str!("../ui/mask.html")),
+            ("capsule.html", include_str!("../ui/capsule.html")),
+            ("glow.html", include_str!("../ui/glow.html")),
+        ];
+        for (name, html) in pages {
+            let mut css = String::new();
+            let mut rest = *html;
+            while let Some(s) = rest.find("<style") {
+                let after = &rest[s..];
+                let Some(gt) = after.find('>') else { break };
+                let body_start = &after[gt + 1..];
+                let Some(end) = body_start.find("</style>") else {
+                    break;
+                };
+                css.push_str(&body_start[..end]);
+                css.push('\n');
+                rest = &body_start[end + "</style>".len()..];
+            }
+            let mut defs = std::collections::BTreeSet::new();
+            let bytes = css.as_bytes();
+            let mut i = 0;
+            while i + 2 < bytes.len() {
+                if bytes[i] == b'-' && bytes[i + 1] == b'-' {
+                    let mut j = i + 2;
+                    while j < bytes.len()
+                        && (bytes[j].is_ascii_alphanumeric()
+                            || bytes[j] == b'-'
+                            || bytes[j] == b'_')
+                    {
+                        j += 1;
+                    }
+                    if j > i + 2 {
+                        let var_name = &css[i..j];
+                        let mut k = j;
+                        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        if k < bytes.len() && bytes[k] == b':' {
+                            defs.insert(var_name.to_string());
+                        }
+                    }
+                    i = j;
+                } else {
+                    i += 1;
+                }
+            }
+            let mut missing = std::collections::BTreeSet::new();
+            let mut scan = css.as_str();
+            while let Some(pos) = scan.find("var(--") {
+                let after = &scan[pos + 4..];
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                    .unwrap_or(after.len());
+                let var_name = &after[..end];
+                let set_in_script = html.contains(&format!("setProperty(\"{var_name}\""));
+                let has_fallback = after[end..].trim_start().starts_with(',');
+                if !var_name.is_empty()
+                    && !defs.contains(var_name)
+                    && !(set_in_script && has_fallback)
+                {
+                    missing.insert(var_name.to_string());
+                }
+                scan = &after[end..];
+            }
+            assert!(
+                missing.is_empty(),
+                "{name} 存在未定义的 CSS 变量：{missing:?}"
+            );
+        }
     }
 
     /// 搜索清单建立逻辑：跳过键位占用红字（.hk-bad）与隐藏状态的说明，避免
@@ -5559,5 +5793,223 @@ mod tests {
             keep("HKLM\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\TTS_JA_JP_HARUKA_11.0")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn scenario_presets_preserve_personal_fields_and_reject_unknown() {
+        let mut base = Settings::default();
+        base.ui_language = UiLanguage::En;
+        base.autostart = false;
+        base.position = Position::TopLeft;
+        base.muted_agents = vec!["zcode".into()];
+        base.sound_file = Some("custom.wav".into());
+        base.privacy_hide_details = false;
+
+        let balanced =
+            apply_scenario_preset(&base, "balanced", agentbell_core::i18n::Lang::En).unwrap();
+        assert!(balanced.sound && balanced.voice);
+        assert_eq!(balanced.ui_language, UiLanguage::En);
+        assert!(!balanced.autostart);
+        assert_eq!(balanced.position, Position::TopLeft);
+        assert_eq!(balanced.muted_agents, vec!["zcode".to_string()]);
+        assert_eq!(balanced.sound_file.as_deref(), Some("custom.wav"));
+
+        let focus = apply_scenario_preset(&base, "focus", agentbell_core::i18n::Lang::En).unwrap();
+        assert!(!focus.sound && !focus.voice && focus.fullscreen_mute);
+        assert_eq!(focus.normal_style, NormalStyle::Bar);
+
+        let loud = apply_scenario_preset(&base, "loud", agentbell_core::i18n::Lang::En).unwrap();
+        assert!(loud.sound && loud.voice && loud.notify_errors && loud.mask_enabled);
+        assert_eq!(loud.voice_volume, 100);
+        assert_eq!(loud.realert_pace, RealertPace::Persistent);
+
+        let pres =
+            apply_scenario_preset(&base, "presentation", agentbell_core::i18n::Lang::En).unwrap();
+        assert!(!pres.sound && !pres.voice && pres.privacy_hide_details && pres.fullscreen_mute);
+
+        assert!(apply_scenario_preset(&base, "invalid", agentbell_core::i18n::Lang::En).is_err());
+    }
+
+    #[test]
+    fn no_prod_mutex_lock_unwrap_in_gui() {
+        fn prod_slice(src: &str) -> &str {
+            let mut offset = 0usize;
+            while let Some(rel) = src[offset..].find("mod tests") {
+                let pos = offset + rel;
+                let line_start = src[..pos].rfind('\n').map_or(0, |i| i + 1);
+                if src[line_start..pos].trim().is_empty() {
+                    let mut attrs: Vec<&str> = src[..line_start].lines().rev().collect();
+                    let mut cut = line_start;
+                    let mut saw_cfg_test = false;
+                    for line in attrs.drain(..) {
+                        let t = line.trim();
+                        if t.is_empty() {
+                            break;
+                        }
+                        if t.starts_with("#[") {
+                            cut = cut.saturating_sub(line.len() + 1);
+                            if t == "#[cfg(test)]" {
+                                saw_cfg_test = true;
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if saw_cfg_test {
+                        return &src[..cut.min(src.len())];
+                    }
+                }
+                offset = pos + "mod tests".len();
+            }
+            src
+        }
+
+        let files: &[(&str, &str)] = &[
+            ("state.rs", include_str!("state.rs")),
+            ("win.rs", include_str!("win.rs")),
+            ("settings.rs", include_str!("settings.rs")),
+            ("mainui.rs", include_str!("mainui.rs")),
+            ("indicators.rs", include_str!("indicators.rs")),
+            ("quota.rs", include_str!("quota.rs")),
+            ("pipe.rs", include_str!("pipe.rs")),
+            ("main.rs", include_str!("main.rs")),
+        ];
+
+        for (name, src) in files {
+            let prod: String = prod_slice(src)
+                .lines()
+                .map(|l| {
+                    if l.trim_start().starts_with("//") {
+                        ""
+                    } else {
+                        l
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut pos = 0usize;
+            while let Some(rel) = prod[pos..].find(".lock()") {
+                let hit = pos + rel;
+                let after = prod[hit + ".lock()".len()..].trim_start();
+                assert!(
+                    !after.starts_with(".unwrap()") && !after.starts_with(".expect("),
+                    "{name} still has production .lock().unwrap()/expect() near byte {hit}"
+                );
+                pos = hit + ".lock()".len();
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_html_pages_have_five_language_i18n_parity() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        fn parse_js_i18n(page: &str, html: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+            let marker = "const I18N = {";
+            let start = html
+                .find(marker)
+                .unwrap_or_else(|| panic!("{page}: missing {marker}"));
+            let mut i = start + marker.len();
+            let bytes = html.as_bytes();
+
+            let skip_ws = |idx: &mut usize| {
+                while *idx < bytes.len()
+                    && (bytes[*idx].is_ascii_whitespace() || bytes[*idx] == b',')
+                {
+                    *idx += 1;
+                }
+            };
+            let read_ident = |idx: &mut usize| -> String {
+                let s = *idx;
+                while *idx < bytes.len()
+                    && (bytes[*idx].is_ascii_alphanumeric() || bytes[*idx] == b'_')
+                {
+                    *idx += 1;
+                }
+                html[s..*idx].to_string()
+            };
+            let read_js_string = |idx: &mut usize| -> String {
+                assert_eq!(bytes[*idx], b'"', "{page}: expected '\"' at byte {}", *idx);
+                *idx += 1;
+                let mut out = String::new();
+                while *idx < bytes.len() {
+                    let ch = html[*idx..].chars().next().unwrap();
+                    *idx += ch.len_utf8();
+                    if ch == '\\' {
+                        let esc = html[*idx..].chars().next().unwrap();
+                        *idx += esc.len_utf8();
+                        out.push(esc);
+                    } else if ch == '"' {
+                        return out;
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                panic!("{page}: unterminated string in I18N");
+            };
+
+            let mut langs = BTreeMap::new();
+            loop {
+                skip_ws(&mut i);
+                if i < bytes.len() && bytes[i] == b'}' {
+                    break;
+                }
+                let lang = read_ident(&mut i);
+                assert!(!lang.is_empty(), "{page}: empty lang key in I18N");
+                skip_ws(&mut i);
+                assert_eq!(bytes[i], b':', "{page}: expected ':' after {lang}");
+                i += 1;
+                skip_ws(&mut i);
+                assert_eq!(bytes[i], b'{', "{page}: expected '{{' for {lang}");
+                i += 1;
+
+                let mut entries = BTreeMap::new();
+                loop {
+                    skip_ws(&mut i);
+                    if i < bytes.len() && bytes[i] == b'}' {
+                        i += 1;
+                        break;
+                    }
+                    let key = read_ident(&mut i);
+                    assert!(!key.is_empty(), "{page}: empty entry key in {lang}");
+                    skip_ws(&mut i);
+                    assert_eq!(bytes[i], b':', "{page}: expected ':' after {lang}.{key}");
+                    i += 1;
+                    skip_ws(&mut i);
+                    let val = read_js_string(&mut i);
+                    assert!(
+                        !val.trim().is_empty(),
+                        "{page}: empty value for {lang}.{key}"
+                    );
+                    entries.insert(key, val);
+                }
+                langs.insert(lang, entries);
+            }
+            langs
+        }
+
+        let expected_langs: BTreeSet<&str> =
+            ["zh_cn", "zh_tw", "en", "ja", "es"].into_iter().collect();
+        let pages: &[(&str, &str)] = &[
+            ("index.html", include_str!("../ui/index.html")),
+            ("mask.html", include_str!("../ui/mask.html")),
+            ("capsule.html", include_str!("../ui/capsule.html")),
+        ];
+
+        for (page, html) in pages {
+            let parsed = parse_js_i18n(page, html);
+            let actual_langs: BTreeSet<&str> = parsed.keys().map(String::as_str).collect();
+            assert_eq!(
+                actual_langs, expected_langs,
+                "{page}: language set mismatch"
+            );
+            let base_keys: BTreeSet<&str> = parsed["zh_cn"].keys().map(String::as_str).collect();
+            assert!(!base_keys.is_empty(), "{page}: zh_cn has no keys");
+            for lang in &expected_langs {
+                let keys: BTreeSet<&str> = parsed[*lang].keys().map(String::as_str).collect();
+                assert_eq!(keys, base_keys, "{page}: key set mismatch in {lang}");
+            }
+        }
     }
 }

@@ -455,6 +455,7 @@
         <span id="dup" class="dup"></span>
       </div>
       <div class="actions">
+        <button id="snooze" class="ghost" type="button" style="display:none">5分</button>
         <button id="open" class="ghost" type="button">打开项目</button>
         <button id="ack" class="primary" type="button">知道了</button>
       </div>
@@ -514,6 +515,7 @@
         time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前", time_day_ago: "{} 天前",
         project_local: "本机",
         btn_open_project: "打开项目", btn_ack: "知道了", btn_ack_again: "再点一次确认",
+        btn_snooze: "5分", btn_snooze_title: "稍后提醒（5 分钟后再弹出）",
         list_title: "待处理提醒", list_close_title: "收起", list_ack_all: "全部确认",
         hist_title: "历史提醒", bar_close_title: "点击收起",
         handoff_session: "打开对话", handoff_workspace: "打开项目",
@@ -531,6 +533,7 @@
         time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前", time_day_ago: "{} 天前",
         project_local: "本機",
         btn_open_project: "開啟專案", btn_ack: "知道了", btn_ack_again: "再點一次確認",
+        btn_snooze: "5分", btn_snooze_title: "稍後提醒（5 分鐘後再彈出）",
         list_title: "待處理提醒", list_close_title: "收起", list_ack_all: "全部確認",
         hist_title: "歷史提醒", bar_close_title: "點擊收起",
         handoff_session: "開啟對話", handoff_workspace: "開啟專案",
@@ -548,6 +551,7 @@
         time_min_ago: "{} min ago", time_hour_ago: "{} hr ago", time_day_ago: "{} d ago",
         project_local: "This device",
         btn_open_project: "Open project", btn_ack: "Got it", btn_ack_again: "Confirm",
+        btn_snooze: "5m", btn_snooze_title: "Snooze for 5 minutes",
         list_title: "Pending reminders", list_close_title: "Collapse", list_ack_all: "Acknowledge all",
         hist_title: "Reminder history", bar_close_title: "Click to collapse",
         handoff_session: "Open chat", handoff_workspace: "Open project",
@@ -565,6 +569,7 @@
         time_min_ago: "{} 分前", time_hour_ago: "{} 時間前", time_day_ago: "{} 日前",
         project_local: "この PC",
         btn_open_project: "プロジェクトを開く", btn_ack: "確認", btn_ack_again: "再クリック",
+        btn_snooze: "5分", btn_snooze_title: "5 分後に再通知",
         list_title: "未対応の通知", list_close_title: "閉じる", list_ack_all: "すべて確認",
         hist_title: "通知履歴", bar_close_title: "クリックして閉じる",
         handoff_session: "チャットを開く", handoff_workspace: "プロジェクトを開く",
@@ -582,6 +587,7 @@
         time_min_ago: "hace {} min", time_hour_ago: "hace {} h", time_day_ago: "hace {} d",
         project_local: "Este equipo",
         btn_open_project: "Abrir proyecto", btn_ack: "Entendido", btn_ack_again: "Confirmar",
+        btn_snooze: "5m", btn_snooze_title: "Posponer 5 minutos",
         list_title: "Recordatorios pendientes", list_close_title: "Contraer", list_ack_all: "Confirmar todo",
         hist_title: "Historial de recordatorios", bar_close_title: "Clic para contraer",
         handoff_session: "Abrir chat", handoff_workspace: "Abrir proyecto",
@@ -643,6 +649,9 @@
         const openBtn = document.getElementById("open");
         openBtn.textContent = label || tr("btn_open_project");
         openBtn.title = label || "";
+        const snoozeBtn = document.getElementById("snooze");
+        snoozeBtn.textContent = tr("btn_snooze");
+        snoozeBtn.title = tr("btn_snooze_title");
         document.getElementById("agent").textContent = lastShowData.agent_name || tr("fallback_agent");
         document.getElementById("badge").textContent = lastShowData.event_label || tr("badge_default");
         document.getElementById("title").textContent = lastShowData.title || tr("fallback_title");
@@ -756,6 +765,9 @@
     document.getElementById("open").addEventListener("click", () =>
       invoke("open_session", { id: shownId })
     );
+    document.getElementById("snooze").addEventListener("click", () =>
+      invoke("snooze_card", { id: shownId || null, minutes: 5 })
+    );
     // 卡片标题与正文区域的点击（本次任务 1）：执行设置里「点击卡片」选的
     // 动作（打开对话/打开项目/确认掉），具体分流在宿主侧按当前设置执行；
     // 右下角跳转按钮与「知道了」按钮各走各的，行为不变。
@@ -863,6 +875,10 @@
       // autoHideSecs 是宿主侧真实的收起秒数（0 = 不收起）：
       // 倒计时细条据它对齐，不再写死 8 秒。
       const auto = opts && opts.autoHideSecs > 0 ? opts.autoHideSecs : 0;
+      const snoozeBtn = document.getElementById("snooze");
+      snoozeBtn.textContent = tr("btn_snooze");
+      snoozeBtn.title = tr("btn_snooze_title");
+      snoozeBtn.style.display = auto === 0 ? "" : "none";
       cardEl.className =
         "card surface level-" + level +
         (level >= 2 ? " pulse" : "") +

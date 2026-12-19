@@ -201,11 +201,83 @@ enum Cmd {
         limit: usize,
         #[arg(long)]
         json: bool,
+        #[arg(long, conflicts_with_all = ["export_json", "repair"], help = tr(CliKey::HelpHistoryExportCsv))]
+        export_csv: Option<PathBuf>,
+        #[arg(long, conflicts_with_all = ["export_csv", "repair"], help = tr(CliKey::HelpHistoryExportJson))]
+        export_json: Option<PathBuf>,
+        #[arg(long, conflicts_with_all = ["export_csv", "export_json"], help = tr(CliKey::HelpHistoryRepair))]
+        repair: bool,
+        #[arg(long, help = tr(CliKey::HelpHistoryYes))]
+        yes: bool,
     },
     #[command(about = tr(CliKey::HelpCmdStats))]
     Stats {
         #[arg(long, default_value_t = 7, help = tr(CliKey::HelpStatsDays))]
         days: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = tr(CliKey::HelpCmdSnooze))]
+    Snooze {
+        #[arg(help = tr(CliKey::HelpSnoozeMinutes), value_name = "MINUTES")]
+        minutes_pos: Option<u64>,
+        #[arg(long, conflicts_with = "minutes_pos", help = tr(CliKey::HelpSnoozeMinutes))]
+        minutes: Option<u64>,
+        #[arg(long, help = tr(CliKey::HelpSnoozeId))]
+        id: Option<String>,
+    },
+    #[command(about = tr(CliKey::HelpCmdDigest))]
+    Digest {
+        #[arg(long, default_value_t = 7, help = tr(CliKey::HelpDigestDays))]
+        days: u32,
+        #[arg(long, help = tr(CliKey::HelpDigestAgent))]
+        agent: Option<String>,
+        #[arg(long, help = tr(CliKey::HelpDigestProject))]
+        project: Option<String>,
+        #[arg(long, help = tr(CliKey::HelpDigestOut))]
+        out: Option<PathBuf>,
+    },
+    #[command(about = tr(CliKey::HelpCmdWait))]
+    Wait {
+        #[arg(long, default_value_t = 300, help = tr(CliKey::HelpWaitTimeout))]
+        timeout: u64,
+        #[arg(long, default_value_t = 2, help = tr(CliKey::HelpWaitInterval))]
+        interval: u64,
+    },
+    #[command(about = tr(CliKey::HelpCmdWake))]
+    Wake {
+        #[arg(long, help = tr(CliKey::HelpWakeId))]
+        id: Option<String>,
+    },
+    #[command(about = tr(CliKey::HelpCmdSpool))]
+    Spool {
+        #[arg(long, help = tr(CliKey::HelpSpoolClear))]
+        clear: bool,
+        #[arg(long, help = tr(CliKey::HelpSpoolYes))]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = tr(CliKey::HelpCmdLogs))]
+    Logs {
+        #[arg(long, default_value_t = 40, help = tr(CliKey::HelpLogsLines))]
+        lines: usize,
+        #[arg(long, help = tr(CliKey::HelpLogsPath))]
+        path: bool,
+    },
+    #[command(about = tr(CliKey::HelpCmdConfig))]
+    Config {
+        #[arg(long)]
+        json: bool,
+        #[arg(long, conflicts_with = "import", help = tr(CliKey::HelpConfigExport))]
+        export: Option<PathBuf>,
+        #[arg(long, conflicts_with = "export", help = tr(CliKey::HelpConfigImport))]
+        import: Option<PathBuf>,
+        #[arg(long, help = tr(CliKey::HelpConfigYes))]
+        yes: bool,
+    },
+    #[command(about = tr(CliKey::HelpCmdBackups))]
+    Backups {
         #[arg(long)]
         json: bool,
     },
@@ -372,22 +444,103 @@ fn main() {
             days,
             limit,
             json: as_json,
+            export_csv,
+            export_json,
+            repair,
+            yes,
         } => {
-            run_history_cmd(
-                agent.as_deref(),
-                project.as_deref(),
+            let code = run_history_cmd(&HistoryCmdArgs {
+                agent: agent.as_deref(),
+                project: project.as_deref(),
                 level,
-                keyword.as_deref(),
+                keyword: keyword.as_deref(),
                 days,
                 limit,
                 as_json,
-            );
+                export_csv: export_csv.as_deref(),
+                export_json: export_json.as_deref(),
+                repair,
+                yes,
+            });
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Cmd::Stats {
             days,
             json: as_json,
         } => {
             run_stats_cmd(days, as_json);
+        }
+        Cmd::Snooze {
+            minutes_pos,
+            minutes,
+            id,
+        } => {
+            let mins = minutes_pos.or(minutes).unwrap_or(5);
+            if mins == 0 || mins > 1440 {
+                eprintln!("{}", trf(CliKey::SnoozeBadMinutes, &[&mins.to_string()]));
+                std::process::exit(1);
+            }
+            let mut body = json!({ "minutes": mins });
+            if let Some(target) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                body["target_id"] = json!(target);
+            }
+            send_cli_command("snooze", body);
+        }
+        Cmd::Digest {
+            days,
+            agent,
+            project,
+            out,
+        } => {
+            run_digest_cmd(days, agent.as_deref(), project.as_deref(), out.as_deref());
+        }
+        Cmd::Wait { timeout, interval } => {
+            let code = run_wait_cmd(timeout, interval);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Wake { id } => {
+            let mut body = json!({});
+            if let Some(target) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                body["target_id"] = json!(target);
+            }
+            send_cli_command("wake", body);
+        }
+        Cmd::Spool {
+            clear,
+            yes,
+            json: as_json,
+        } => {
+            let code = run_spool_cmd(clear, yes, as_json);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Logs { lines, path } => {
+            let code = run_logs_cmd(lines, path);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Config {
+            json: as_json,
+            export,
+            import,
+            yes,
+        } => {
+            let code = run_config_cmd(as_json, export.as_deref(), import.as_deref(), yes);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Backups { json: as_json } => {
+            let code = run_backups_cmd(as_json);
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Cmd::Quit => match runtime().block_on(ipc::send_command("quit", json!({}))) {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
@@ -2175,6 +2328,14 @@ fn doctor() -> Value {
         "fix": "",
     }));
 
+    items.push(check_settings_health(
+        &paths::data_dir().join("settings.json"),
+    ));
+    items.push(check_spool_health(&paths::spool_dir()));
+    items.push(check_history_health(
+        &paths::history_dir().join("reminders.jsonl"),
+    ));
+
     let fails = items
         .iter()
         .filter(|i| i.get("status").and_then(|s| s.as_str()) == Some("fail"))
@@ -2351,32 +2512,164 @@ fn run_wrapped_command(
     code
 }
 
-fn run_history_cmd(
-    agent: Option<&str>,
-    project: Option<&str>,
+struct HistoryCmdArgs<'a> {
+    agent: Option<&'a str>,
+    project: Option<&'a str>,
     level: Option<u8>,
-    keyword: Option<&str>,
+    keyword: Option<&'a str>,
     days: Option<u32>,
     limit: usize,
     as_json: bool,
-) {
+    export_csv: Option<&'a Path>,
+    export_json: Option<&'a Path>,
+    repair: bool,
+    yes: bool,
+}
+
+fn run_history_cmd(args: &HistoryCmdArgs<'_>) -> i32 {
     let path = paths::history_dir().join("reminders.jsonl");
+    let current = lang();
+    if args.repair {
+        return match agentbell_core::history_stats::repair_history_file(
+            &path,
+            args.days,
+            chrono::Local::now(),
+            args.yes,
+        ) {
+            Ok(plan) => {
+                if args.as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "path": path.to_string_lossy(),
+                            "exists": plan.exists,
+                            "kept_records": plan.kept_records,
+                            "corrupt_removed": plan.corrupt_removed,
+                            "expired_removed": plan.expired_removed,
+                            "empty_removed": plan.empty_removed,
+                            "backed_up": plan.backed_up,
+                            "applied": args.yes,
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else if plan.corrupt_removed == 0
+                    && plan.expired_removed == 0
+                    && plan.empty_removed == 0
+                {
+                    println!(
+                        "{}",
+                        trf(
+                            CliKey::HistoryRepairClean,
+                            &[&plan.kept_records.to_string()]
+                        )
+                    );
+                } else if args.yes {
+                    println!(
+                        "{}",
+                        trf(
+                            CliKey::HistoryRepairDone,
+                            &[
+                                &plan.kept_records.to_string(),
+                                &plan.corrupt_removed.to_string(),
+                                &plan.expired_removed.to_string(),
+                                &plan.empty_removed.to_string(),
+                            ]
+                        )
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        trf(
+                            CliKey::HistoryRepairPreview,
+                            &[
+                                &plan.kept_records.to_string(),
+                                &plan.corrupt_removed.to_string(),
+                                &plan.expired_removed.to_string(),
+                                &plan.empty_removed.to_string(),
+                            ]
+                        )
+                    );
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    trf(
+                        CliKey::HistoryRepairFailed,
+                        &[&path.to_string_lossy(), &e.to_string()]
+                    )
+                );
+                1
+            }
+        };
+    }
     let records = agentbell_core::history_stats::read_history_records(&path);
     let filtered = agentbell_core::history_stats::filter_records(
         records,
         &agentbell_core::history_stats::HistoryFilter {
-            agent,
-            project,
-            level,
-            keyword,
-            days,
+            agent: args.agent,
+            project: args.project,
+            level: args.level,
+            keyword: args.keyword,
+            days: args.days,
         },
         chrono::Local::now(),
     );
+    if let Some(target) = args.export_csv {
+        let csv = agentbell_core::history_stats::render_history_csv(&filtered, current);
+        return match util::atomic_write(target, csv.as_bytes()) {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    trf(
+                        CliKey::HistoryExported,
+                        &[&filtered.len().to_string(), &target.to_string_lossy()]
+                    )
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    trf(
+                        CliKey::HistoryExportFailed,
+                        &[&target.to_string_lossy(), &e.to_string()]
+                    )
+                );
+                1
+            }
+        };
+    }
+    if let Some(target) = args.export_json {
+        let raw = serde_json::to_string_pretty(&filtered).unwrap_or_else(|_| "[]".into());
+        return match util::atomic_write(target, raw.as_bytes()) {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    trf(
+                        CliKey::HistoryExported,
+                        &[&filtered.len().to_string(), &target.to_string_lossy()]
+                    )
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    trf(
+                        CliKey::HistoryExportFailed,
+                        &[&target.to_string_lossy(), &e.to_string()]
+                    )
+                );
+                1
+            }
+        };
+    }
     let total = filtered.len();
-    let cap = limit.clamp(1, 200);
+    let cap = args.limit.clamp(1, 200);
     let shown: Vec<_> = filtered.into_iter().take(cap).collect();
-    if as_json {
+    if args.as_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
@@ -2386,11 +2679,11 @@ fn run_history_cmd(
             }))
             .unwrap_or_default()
         );
-        return;
+        return 0;
     }
     if shown.is_empty() {
         println!("{}", tr(CliKey::HistoryEmpty));
-        return;
+        return 0;
     }
     println!(
         "{}",
@@ -2399,7 +2692,6 @@ fn run_history_cmd(
             &[&shown.len().to_string(), &total.to_string()]
         )
     );
-    let current = lang();
     for item in shown {
         let ts = chrono::DateTime::parse_from_rfc3339(&item.occurred_at)
             .map(|dt| {
@@ -2415,6 +2707,7 @@ fn run_history_cmd(
         let label = agentbell_core::i18n::event_label_for(&item.event, current);
         println!("[{ts}] [{agent_name} · {label}] {}", item.title);
     }
+    0
 }
 
 fn format_ascii_bar(count: usize, max: usize, width: usize) -> String {
@@ -2497,6 +2790,686 @@ fn run_stats_cmd(days: u32, as_json: bool) {
         let bar = format_ascii_bar(day.total, max_day, 16);
         println!("  {} {:>3} {}", day.label, day.total, bar);
     }
+}
+
+fn run_digest_cmd(days: u32, agent: Option<&str>, project: Option<&str>, out: Option<&Path>) {
+    let path = paths::history_dir().join("reminders.jsonl");
+    let records = agentbell_core::history_stats::read_history_records(&path);
+    let now = chrono::Local::now();
+    let filtered = if agent.is_some() || project.is_some() {
+        agentbell_core::history_stats::filter_records(
+            records,
+            &agentbell_core::history_stats::HistoryFilter {
+                agent,
+                project,
+                level: None,
+                keyword: None,
+                days: None,
+            },
+            now,
+        )
+    } else {
+        records
+    };
+    let md = agentbell_core::history_stats::render_markdown_digest(&filtered, days, now, lang());
+    if let Some(target) = out {
+        match util::atomic_write(target, md.as_bytes()) {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    trf(CliKey::DigestWritten, &[&target.to_string_lossy()])
+                );
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    trf(
+                        CliKey::DigestWriteFailed,
+                        &[&target.to_string_lossy(), &e.to_string()]
+                    )
+                );
+                std::process::exit(1);
+            }
+        }
+    } else {
+        print!("{md}");
+    }
+}
+
+fn wait_status_counts(resp: &Value) -> Option<(u64, u64)> {
+    if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let pending = resp.get("pending").and_then(Value::as_u64)?;
+    let snoozed = resp.get("snoozed").and_then(Value::as_u64).unwrap_or(0);
+    Some((pending, snoozed))
+}
+
+fn run_wait_cmd(timeout: u64, interval: u64) -> i32 {
+    let poll = std::time::Duration::from_secs(interval.clamp(1, 60));
+    let started = std::time::Instant::now();
+    let rt = runtime();
+    loop {
+        let resp = match rt.block_on(ipc::send_command("status", json!({}))) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
+                return 1;
+            }
+        };
+        let Some((pending, snoozed)) = wait_status_counts(&resp) else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&resp).unwrap_or_default()
+            );
+            return 1;
+        };
+        let elapsed = started.elapsed().as_secs();
+        if pending == 0 {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "pending": 0,
+                    "snoozed": snoozed,
+                    "waited_secs": elapsed,
+                }))
+                .unwrap_or_default()
+            );
+            return 0;
+        }
+        if timeout > 0 && elapsed >= timeout {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": false,
+                    "timeout": true,
+                    "pending": pending,
+                    "snoozed": snoozed,
+                    "waited_secs": elapsed,
+                }))
+                .unwrap_or_default()
+            );
+            return 124;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct SpoolEntrySummary {
+    file: String,
+    size_bytes: u64,
+    valid_json: bool,
+    agent: String,
+    event: String,
+    title: String,
+    occurred_at: String,
+}
+
+fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
+    const MAX_SPOOL_FILE_BYTES: u64 = 256 * 1024;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    files.sort();
+    let mut out = Vec::with_capacity(files.len());
+    for file_path in files {
+        let file = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let size_bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+        let parsed: Option<Value> = if size_bytes <= MAX_SPOOL_FILE_BYTES {
+            std::fs::read_to_string(&file_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+        } else {
+            None
+        };
+        let (valid_json, agent, event, title, occurred_at) = match parsed {
+            Some(v) => (
+                true,
+                v.get("agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("title_hint")
+                    .or_else(|| v.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("occurred_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            ),
+            None => (
+                false,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
+        out.push(SpoolEntrySummary {
+            file,
+            size_bytes,
+            valid_json,
+            agent,
+            event,
+            title,
+            occurred_at,
+        });
+    }
+    out
+}
+
+fn clear_spool_dir(dir: &Path) -> (usize, Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return (0, Vec::new());
+    };
+    let mut removed = 0usize;
+    let mut errors = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json") {
+            match std::fs::remove_file(&p) {
+                Ok(()) => removed += 1,
+                Err(e) => errors.push(format!("{}: {e}", p.display())),
+            }
+        }
+    }
+    (removed, errors)
+}
+
+fn run_spool_cmd(clear: bool, yes: bool, as_json: bool) -> i32 {
+    let dir = paths::spool_dir();
+    let entries = inspect_spool_dir(&dir);
+    if clear {
+        if !yes {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "dry_run": true,
+                        "dir": dir.to_string_lossy(),
+                        "count": entries.len(),
+                        "items": entries,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "{}",
+                    trf(CliKey::SpoolClearNeedYes, &[&entries.len().to_string()])
+                );
+            }
+            return 0;
+        }
+        let (removed, errors) = clear_spool_dir(&dir);
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": errors.is_empty(),
+                    "dir": dir.to_string_lossy(),
+                    "removed": removed,
+                    "errors": errors,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            println!("{}", trf(CliKey::SpoolCleared, &[&removed.to_string()]));
+            for err in &errors {
+                eprintln!("{err}");
+            }
+        }
+        return if errors.is_empty() { 0 } else { 1 };
+    }
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "dir": dir.to_string_lossy(),
+                "count": entries.len(),
+                "items": entries,
+            }))
+            .unwrap_or_default()
+        );
+        return 0;
+    }
+    if entries.is_empty() {
+        println!("{}", tr(CliKey::SpoolEmpty));
+        return 0;
+    }
+    println!(
+        "{}",
+        trf(
+            CliKey::SpoolHeader,
+            &[&dir.to_string_lossy(), &entries.len().to_string()]
+        )
+    );
+    for item in entries {
+        let label = if item.title.is_empty() {
+            item.event.clone()
+        } else {
+            item.title.clone()
+        };
+        println!(
+            "  - {} ({} B) [{} · {}] {}",
+            item.file, item.size_bytes, item.agent, item.occurred_at, label
+        );
+    }
+    0
+}
+
+fn read_tail_lines(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Result<Vec<String>> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let cap = max_bytes.max(1);
+    let truncated = len > cap;
+    if truncated {
+        file.seek(SeekFrom::End(-(cap as i64)))?;
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if truncated && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let keep = max_lines.clamp(1, 500);
+    if lines.len() > keep {
+        let start = lines.len() - keep;
+        lines = lines.split_off(start);
+    }
+    Ok(lines)
+}
+
+fn run_logs_cmd(lines: usize, only_path: bool) -> i32 {
+    let path = paths::logs_dir().join("gui.log");
+    if only_path {
+        println!("{}", path.to_string_lossy());
+        return 0;
+    }
+    if !path.exists() {
+        println!("{}", trf(CliKey::LogsMissing, &[&path.to_string_lossy()]));
+        return 0;
+    }
+    match read_tail_lines(&path, lines, 512 * 1024) {
+        Ok(rows) if rows.is_empty() => {
+            println!("{}", trf(CliKey::LogsEmpty, &[&path.to_string_lossy()]));
+            0
+        }
+        Ok(rows) => {
+            for row in rows {
+                println!("{row}");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", trf(CliKey::ErrReadFailed, &[&e.to_string()]));
+            1
+        }
+    }
+}
+
+fn load_settings_json_value(path: &Path) -> Result<(bool, Value), String> {
+    const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+    if !path.exists() {
+        return Ok((false, json!({})));
+    }
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > MAX_SETTINGS_BYTES {
+        return Err(format!("settings file too large ({len} bytes)"));
+    }
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    Ok((true, val))
+}
+
+fn check_settings_health(settings_file: &Path) -> Value {
+    match load_settings_json_value(settings_file) {
+        Ok((false, _)) => json!({
+            "item": tr(CliKey::ItemSettingsFile),
+            "status": "pass",
+            "detail": tr(CliKey::DoctorSettingsDefault),
+            "fix": "",
+        }),
+        Ok((true, Value::Object(_))) => json!({
+            "item": tr(CliKey::ItemSettingsFile),
+            "status": "pass",
+            "detail": trf(CliKey::DoctorSettingsValid, &[&settings_file.to_string_lossy()]),
+            "fix": "",
+        }),
+        Ok((true, _)) => json!({
+            "item": tr(CliKey::ItemSettingsFile),
+            "status": "warn",
+            "detail": trf(CliKey::DoctorSettingsInvalid, &[&settings_file.to_string_lossy(), "not a JSON object"]),
+            "fix": tr(CliKey::FixSettingsInvalid),
+        }),
+        Err(e) => json!({
+            "item": tr(CliKey::ItemSettingsFile),
+            "status": "warn",
+            "detail": trf(CliKey::DoctorSettingsInvalid, &[&settings_file.to_string_lossy(), &e]),
+            "fix": tr(CliKey::FixSettingsInvalid),
+        }),
+    }
+}
+
+fn check_spool_health(dir: &Path) -> Value {
+    let entries = inspect_spool_dir(dir);
+    if entries.is_empty() {
+        return json!({
+            "item": tr(CliKey::ItemSpoolQueue),
+            "status": "pass",
+            "detail": tr(CliKey::DoctorSpoolClean),
+            "fix": "",
+        });
+    }
+    let invalid = entries.iter().filter(|e| !e.valid_json).count();
+    json!({
+        "item": tr(CliKey::ItemSpoolQueue),
+        "status": "warn",
+        "detail": trf(CliKey::DoctorSpoolBacklog, &[&entries.len().to_string(), &invalid.to_string()]),
+        "fix": tr(CliKey::FixSpoolBacklog),
+    })
+}
+
+fn check_history_health(history_file: &Path) -> Value {
+    let res = agentbell_core::history_stats::inspect_history_integrity(history_file);
+    if !res.exists {
+        return json!({
+            "item": tr(CliKey::ItemHistoryIntegrity),
+            "status": "pass",
+            "detail": tr(CliKey::DoctorHistoryEmpty),
+            "fix": "",
+        });
+    }
+    if res.invalid_lines == 0 {
+        return json!({
+            "item": tr(CliKey::ItemHistoryIntegrity),
+            "status": "pass",
+            "detail": trf(CliKey::DoctorHistoryClean, &[&res.valid_records.to_string()]),
+            "fix": "",
+        });
+    }
+    json!({
+        "item": tr(CliKey::ItemHistoryIntegrity),
+        "status": "warn",
+        "detail": trf(CliKey::DoctorHistoryCorrupt, &[&res.valid_records.to_string(), &res.invalid_lines.to_string()]),
+        "fix": tr(CliKey::FixHistoryCorrupt),
+    })
+}
+
+fn validate_settings_import_json(path: &Path) -> Result<(Value, usize), String> {
+    let (exists, val) = load_settings_json_value(path)?;
+    if !exists {
+        return Err(trf(CliKey::ErrNotFoundAt, &[&path.to_string_lossy()]));
+    }
+    let key_count = match val.as_object() {
+        Some(map) => map.len(),
+        None => return Err(tr(CliKey::ErrTopLevelNotObject).to_string()),
+    };
+    Ok((val, key_count))
+}
+
+fn import_settings_file(src: &Path, dst: &Path, apply: bool) -> Result<(usize, bool), String> {
+    let (val, key_count) = validate_settings_import_json(src)?;
+    if !apply {
+        return Ok((key_count, false));
+    }
+    let mut backed_up = false;
+    if dst.exists() {
+        let bak = dst.with_extension("json.bak");
+        let prev = std::fs::read(dst).map_err(|e| e.to_string())?;
+        util::atomic_write(&bak, &prev).map_err(|e| e.to_string())?;
+        backed_up = true;
+    }
+    let pretty = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
+    util::atomic_write(dst, pretty.as_bytes()).map_err(|e| e.to_string())?;
+    Ok((key_count, backed_up))
+}
+
+fn run_config_cmd(as_json: bool, export: Option<&Path>, import: Option<&Path>, yes: bool) -> i32 {
+    let data_dir = paths::data_dir();
+    let install_dir = paths::install_dir();
+    let settings_file = data_dir.join("settings.json");
+    if let Some(src) = import {
+        return match import_settings_file(src, &settings_file, yes) {
+            Ok((keys, _)) if !yes => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "dry_run": true,
+                            "keys": keys,
+                            "source": src.to_string_lossy(),
+                            "target": settings_file.to_string_lossy(),
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        trf(
+                            CliKey::ConfigImportPreview,
+                            &[&keys.to_string(), &settings_file.to_string_lossy()]
+                        )
+                    );
+                }
+                0
+            }
+            Ok((keys, backed_up)) => {
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "keys": keys,
+                            "backed_up": backed_up,
+                            "target": settings_file.to_string_lossy(),
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        trf(
+                            CliKey::ConfigImportDone,
+                            &[&keys.to_string(), &settings_file.to_string_lossy()]
+                        )
+                    );
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    trf(CliKey::ConfigImportFailed, &[&src.to_string_lossy(), &e])
+                );
+                1
+            }
+        };
+    }
+    let (exists, settings) = match load_settings_json_value(&settings_file) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                trf(
+                    CliKey::ConfigReadFailed,
+                    &[&settings_file.to_string_lossy(), &e]
+                )
+            );
+            return 1;
+        }
+    };
+    if let Some(target) = export {
+        let pretty = serde_json::to_string_pretty(&settings).unwrap_or_else(|_| "{}".into());
+        match util::atomic_write(target, pretty.as_bytes()) {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    trf(CliKey::ConfigExported, &[&target.to_string_lossy()])
+                );
+                return 0;
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    trf(
+                        CliKey::ConfigExportFailed,
+                        &[&target.to_string_lossy(), &e.to_string()]
+                    )
+                );
+                return 1;
+            }
+        }
+    }
+    let lang_code = lang().code();
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "effective_language": lang_code,
+                "data_dir": data_dir.to_string_lossy(),
+                "install_dir": install_dir.to_string_lossy(),
+                "settings_file": settings_file.to_string_lossy(),
+                "exists": exists,
+                "settings": settings,
+            }))
+            .unwrap_or_default()
+        );
+        return 0;
+    }
+    println!("{}", tr(CliKey::ConfigTitle));
+    println!("  {}", trf(CliKey::ConfigFieldLang, &[lang_code]));
+    println!(
+        "  {}",
+        trf(CliKey::ConfigFieldDataDir, &[&data_dir.to_string_lossy()])
+    );
+    println!(
+        "  {}",
+        trf(
+            CliKey::ConfigFieldInstallDir,
+            &[&install_dir.to_string_lossy()]
+        )
+    );
+    println!(
+        "  {}",
+        trf(
+            CliKey::ConfigFieldSettingsFile,
+            &[&settings_file.to_string_lossy()]
+        )
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&settings).unwrap_or_default()
+    );
+    0
+}
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+struct BackupEntrySummary {
+    agent: String,
+    file: String,
+    size_bytes: u64,
+    modified_at: String,
+}
+
+fn inspect_backups_dir(dir: &Path) -> Vec<BackupEntrySummary> {
+    let mut items = Vec::new();
+    let Ok(agents) = std::fs::read_dir(dir) else {
+        return items;
+    };
+    for agent_entry in agents.flatten() {
+        let Ok(agent_ft) = agent_entry.file_type() else {
+            continue;
+        };
+        if !agent_ft.is_dir() {
+            continue;
+        }
+        let agent = agent_entry.file_name().to_string_lossy().into_owned();
+        let Ok(files) = std::fs::read_dir(agent_entry.path()) else {
+            continue;
+        };
+        for file_entry in files.flatten() {
+            let Ok(meta) = file_entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let file = file_entry.file_name().to_string_lossy().into_owned();
+            let modified_at = meta
+                .modified()
+                .ok()
+                .map(|t| {
+                    chrono::DateTime::<chrono::Local>::from(t)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+                })
+                .unwrap_or_default();
+            items.push(BackupEntrySummary {
+                agent: agent.clone(),
+                file,
+                size_bytes: meta.len(),
+                modified_at,
+            });
+        }
+    }
+    items.sort_by(|a, b| a.agent.cmp(&b.agent).then_with(|| a.file.cmp(&b.file)));
+    items
+}
+
+fn run_backups_cmd(as_json: bool) -> i32 {
+    let root = paths::backups_dir();
+    let items = inspect_backups_dir(&root);
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "dir": root.to_string_lossy(),
+                "count": items.len(),
+                "items": items,
+            }))
+            .unwrap_or_default()
+        );
+        return 0;
+    }
+    if items.is_empty() {
+        println!("{}", tr(CliKey::BackupsEmpty));
+        return 0;
+    }
+    println!(
+        "{}",
+        trf(
+            CliKey::BackupsHeader,
+            &[&items.len().to_string(), &root.to_string_lossy()]
+        )
+    );
+    for item in items {
+        println!(
+            "  [{}] {} ({} B) {}",
+            item.agent, item.file, item.size_bytes, item.modified_at
+        );
+    }
+    0
 }
 
 #[cfg(test)]
@@ -2601,5 +3574,273 @@ mod extra_cmd_tests {
         assert!(ev.message.as_deref().unwrap().contains("3"));
         assert_eq!(format_ascii_bar(0, 10, 16), "");
         assert_eq!(format_ascii_bar(5, 10, 16).len(), 8);
+    }
+
+    #[test]
+    fn cli_parses_snooze_digest_wait_and_eval_helper() {
+        let s0 = Cli::try_parse_from(["agentbell-cli", "snooze"]).unwrap();
+        assert!(matches!(
+            s0.cmd,
+            Cmd::Snooze {
+                minutes_pos: None,
+                minutes: None,
+                id: None
+            }
+        ));
+        let s1 = Cli::try_parse_from(["agentbell-cli", "snooze", "10"]).unwrap();
+        assert!(matches!(
+            s1.cmd,
+            Cmd::Snooze {
+                minutes_pos: Some(10),
+                minutes: None,
+                id: None
+            }
+        ));
+        let s2 = Cli::try_parse_from(["agentbell-cli", "snooze", "--minutes", "15", "--id", "abc"])
+            .unwrap();
+        assert!(matches!(
+            s2.cmd,
+            Cmd::Snooze {
+                minutes_pos: None,
+                minutes: Some(15),
+                id: Some(ref target)
+            } if target == "abc"
+        ));
+        assert!(Cli::try_parse_from(["agentbell-cli", "snooze", "5", "--minutes", "10"]).is_err());
+
+        let d = Cli::try_parse_from([
+            "agentbell-cli",
+            "digest",
+            "--days",
+            "14",
+            "--agent",
+            "codex",
+            "--project",
+            "demo",
+            "--out",
+            "out.md",
+        ])
+        .unwrap();
+        match d.cmd {
+            Cmd::Digest {
+                days,
+                agent,
+                project,
+                out,
+            } => {
+                assert_eq!(days, 14);
+                assert_eq!(agent.as_deref(), Some("codex"));
+                assert_eq!(project.as_deref(), Some("demo"));
+                assert_eq!(out, Some(PathBuf::from("out.md")));
+            }
+            _ => panic!("expected Cmd::Digest"),
+        }
+
+        let w = Cli::try_parse_from([
+            "agentbell-cli",
+            "wait",
+            "--timeout",
+            "60",
+            "--interval",
+            "5",
+        ])
+        .unwrap();
+        assert!(matches!(
+            w.cmd,
+            Cmd::Wait {
+                timeout: 60,
+                interval: 5
+            }
+        ));
+
+        assert_eq!(
+            wait_status_counts(&json!({"ok": true, "pending": 0, "snoozed": 2})),
+            Some((0, 2))
+        );
+        assert_eq!(
+            wait_status_counts(&json!({"ok": true, "pending": 3})),
+            Some((3, 0))
+        );
+        assert_eq!(
+            wait_status_counts(&json!({"ok": false, "pending": 0})),
+            None
+        );
+        assert_eq!(wait_status_counts(&json!({"ok": true})), None);
+    }
+
+    #[test]
+    fn cli_parses_wake_spool_logs_config_and_helpers_work() {
+        assert!(Cli::try_parse_from(["agentbell-cli", "wake"]).is_ok());
+        assert!(Cli::try_parse_from(["agentbell-cli", "wake", "--id", "r1"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["agentbell-cli", "spool", "--clear", "--yes", "--json"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["agentbell-cli", "logs", "--lines", "10", "--path"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["agentbell-cli", "config", "--json", "--export", "c.json"])
+                .is_ok()
+        );
+
+        let dir = std::env::temp_dir().join(format!("agentbell-cli-ops-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let spool = dir.join("spool");
+        std::fs::create_dir_all(&spool).unwrap();
+        std::fs::write(
+            spool.join("a.json"),
+            r#"{"agent":"codex","event":"completed","title_hint":"done","occurred_at":"2026-12-19T12:00:00+08:00"}"#,
+        )
+        .unwrap();
+        std::fs::write(spool.join("b.json"), "{bad").unwrap();
+        std::fs::write(spool.join("ignore.txt"), "keep").unwrap();
+        let items = inspect_spool_dir(&spool);
+        assert_eq!(items.len(), 2);
+        assert!(items[0].valid_json && items[0].agent == "codex");
+        assert!(!items[1].valid_json);
+        let (removed, errs) = clear_spool_dir(&spool);
+        assert_eq!(removed, 2);
+        assert!(errs.is_empty());
+        assert!(spool.join("ignore.txt").exists());
+
+        let log_file = dir.join("gui.log");
+        let lines: Vec<String> = (1..=30).map(|i| format!("line-{i:02}")).collect();
+        std::fs::write(&log_file, lines.join("\n")).unwrap();
+        assert_eq!(
+            read_tail_lines(&log_file, 3, 1024).unwrap(),
+            vec!["line-28", "line-29", "line-30"]
+        );
+        let tailed = read_tail_lines(&log_file, 5, 28).unwrap();
+        assert!(!tailed.is_empty() && tailed.last().unwrap() == "line-30");
+        assert!(!tailed[0].starts_with("e-"));
+
+        assert_eq!(
+            load_settings_json_value(&dir.join("missing.json")).unwrap(),
+            (false, json!({}))
+        );
+        let cfg = dir.join("settings.json");
+        std::fs::write(&cfg, r#"{"voice":false}"#).unwrap();
+        let (exists, val) = load_settings_json_value(&cfg).unwrap();
+        assert!(exists && val["voice"] == false);
+        let bad_cfg = dir.join("bad.json");
+        std::fs::write(&bad_cfg, "{not-json").unwrap();
+        assert!(load_settings_json_value(&bad_cfg).is_err());
+
+        assert!(Cli::try_parse_from(["agentbell-cli", "history", "--export-csv", "a.csv"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["agentbell-cli", "history", "--export-json", "a.json"]).is_ok()
+        );
+        assert!(Cli::try_parse_from([
+            "agentbell-cli",
+            "history",
+            "--export-csv",
+            "a.csv",
+            "--export-json",
+            "a.json"
+        ])
+        .is_err());
+        assert!(
+            Cli::try_parse_from(["agentbell-cli", "config", "--import", "in.json", "--yes"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from([
+            "agentbell-cli",
+            "config",
+            "--export",
+            "a.json",
+            "--import",
+            "b.json"
+        ])
+        .is_err());
+
+        let imp_src = dir.join("imp.json");
+        let imp_dst = dir.join("dst.json");
+        std::fs::write(&imp_src, r#"{"voice":true,"sound":false}"#).unwrap();
+        std::fs::write(&imp_dst, r#"{"voice":false}"#).unwrap();
+        assert_eq!(
+            import_settings_file(&imp_src, &imp_dst, false).unwrap(),
+            (2, false)
+        );
+        assert!(std::fs::read_to_string(&imp_dst).unwrap().contains("false"));
+        assert_eq!(
+            import_settings_file(&imp_src, &imp_dst, true).unwrap(),
+            (2, true)
+        );
+        assert!(imp_dst.with_extension("json.bak").exists());
+        assert!(std::fs::read_to_string(&imp_dst).unwrap().contains("true"));
+        let arr_cfg = dir.join("arr.json");
+        std::fs::write(&arr_cfg, "[1,2]").unwrap();
+        assert!(import_settings_file(&arr_cfg, &imp_dst, false).is_err());
+
+        assert_eq!(
+            check_settings_health(&dir.join("none.json"))["status"],
+            "pass"
+        );
+        assert_eq!(check_settings_health(&imp_dst)["status"], "pass");
+        assert_eq!(check_settings_health(&arr_cfg)["status"], "warn");
+        assert_eq!(check_spool_health(&spool)["status"], "pass");
+        std::fs::write(spool.join("pending.json"), "{bad").unwrap();
+        assert_eq!(check_spool_health(&spool)["status"], "warn");
+        let hist_ok = dir.join("hist-ok.jsonl");
+        std::fs::write(
+            &hist_ok,
+            r#"{"id":"1","agent":"codex","event":"completed"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_history_health(&dir.join("hist-none.jsonl"))["status"],
+            "pass"
+        );
+        assert_eq!(check_history_health(&hist_ok)["status"], "pass");
+        let hist_bad = dir.join("hist-bad.jsonl");
+        std::fs::write(&hist_bad, "{bad\n").unwrap();
+        assert_eq!(check_history_health(&hist_bad)["status"], "warn");
+
+        assert!(Cli::try_parse_from([
+            "agentbell-cli",
+            "history",
+            "--repair",
+            "--yes",
+            "--days",
+            "30"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "agentbell-cli",
+            "history",
+            "--repair",
+            "--export-csv",
+            "a.csv"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "agentbell-cli",
+            "history",
+            "--repair",
+            "--export-json",
+            "a.json"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from(["agentbell-cli", "backups", "--json"]).is_ok());
+
+        let backups_root = dir.join("backups");
+        assert!(inspect_backups_dir(&backups_root).is_empty());
+        let cc_dir = backups_root.join("claudecode");
+        let wb_dir = backups_root.join("workbuddy");
+        std::fs::create_dir_all(&cc_dir).unwrap();
+        std::fs::create_dir_all(&wb_dir).unwrap();
+        std::fs::write(backups_root.join("top.txt"), "skip").unwrap();
+        std::fs::write(cc_dir.join("manifest.json"), "{}").unwrap();
+        std::fs::write(cc_dir.join("a.bak"), "123").unwrap();
+        std::fs::write(wb_dir.join("settings.json"), "abcd").unwrap();
+        let listed = inspect_backups_dir(&backups_root);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].agent, "claudecode");
+        assert_eq!(listed[0].file, "a.bak");
+        assert_eq!(listed[0].size_bytes, 3);
+        assert_eq!(listed[1].file, "manifest.json");
+        assert_eq!(listed[2].agent, "workbuddy");
+        assert_eq!(listed[2].size_bytes, 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

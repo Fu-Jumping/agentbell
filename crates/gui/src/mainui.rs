@@ -48,17 +48,36 @@ fn localized_row(state: &AppState, reminder: &Reminder) -> Value {
 
 // ---------------- 列表 · 待处理 ----------------
 
-/// main_pending 的实质逻辑：返回整份展示清单（按当前语言现场翻译）与当前的
+fn format_wake_clock(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// main_pending 的实质逻辑：返回整份展示清单（按当前语言现场翻译）、已延后清单与当前的
 /// 防窥档。防窥开着时页面把项目名与正文替换成占位（列表顶部的「临时显示」
 /// 开关归页面管，本次运行内有效），原始数据不动，确认与跳回照常按编号定位。
 pub fn main_pending_inner(state: &AppState) -> Value {
     let privacy = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
+    let snoozed: Vec<Value> = state
+        .snoozed_items()
+        .into_iter()
+        .map(|(r, wake_at)| {
+            let mut item = localized_row(state, &r);
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("wake_at_display".into(), json!(format_wake_clock(&wake_at)));
+                obj.insert("wake_at".into(), json!(wake_at));
+            }
+            item
+        })
+        .collect();
     json!({
         "items": state
             .pending_items()
             .iter()
             .map(|r| localized_row(state, r))
             .collect::<Vec<_>>(),
+        "snoozed": snoozed,
         "privacy": privacy,
     })
 }
@@ -71,6 +90,72 @@ pub fn main_pending(
 ) -> Result<Value, String> {
     crate::win::require_settings_window(&window)?;
     Ok(main_pending_inner(state.inner().as_ref()))
+}
+
+pub fn main_snooze_inner(state: &AppState, id: &str, minutes: u64) -> Value {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return json!({
+            "ok": false,
+            "pending": state.pending(),
+            "snoozed": state.snoozed_count(),
+        });
+    }
+    match state.snooze_reminder_for(Some(trimmed), minutes, UiSource::Main) {
+        Some((snoozed_id, mins, wake_at)) => json!({
+            "ok": true,
+            "snoozed_id": snoozed_id,
+            "minutes": mins,
+            "wake_at": wake_at,
+            "wake_at_display": format_wake_clock(&wake_at),
+            "pending": state.pending(),
+            "snoozed": state.snoozed_count(),
+        }),
+        None => json!({
+            "ok": false,
+            "pending": state.pending(),
+            "snoozed": state.snoozed_count(),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn main_snooze(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+    minutes: Option<u64>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_snooze_inner(
+        state.inner().as_ref(),
+        &id,
+        minutes.unwrap_or(5),
+    ))
+}
+
+pub fn main_wake_snoozed_inner(state: &AppState, id: Option<&str>) -> Value {
+    let woken = state.wake_snoozed_by_id(id, UiSource::Main);
+    json!({
+        "ok": !woken.is_empty(),
+        "woken": woken.len(),
+        "woken_ids": woken,
+        "pending": state.pending(),
+        "snoozed": state.snoozed_count(),
+    })
+}
+
+#[tauri::command]
+pub fn main_wake_snoozed(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: Option<String>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_wake_snoozed_inner(
+        state.inner().as_ref(),
+        id.as_deref(),
+    ))
 }
 
 // ---------------- 列表 · 历史记录 ----------------
@@ -801,6 +886,148 @@ pub async fn main_activity_stats(
 ) -> Result<Value, String> {
     crate::win::require_settings_window(&window)?;
     Ok(main_activity_stats_inner(state.inner().as_ref(), days).await)
+}
+
+// ---------------- 概览 · 本机状态与接入健康 ----------------
+
+fn file_contains_marker(path: &std::path::Path, marker: &str) -> bool {
+    std::fs::read_to_string(path)
+        .map(|s| s.contains(marker))
+        .unwrap_or(false)
+}
+
+fn count_files_in(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            count += 1;
+        } else if path.is_dir() {
+            count += count_files_in(&path);
+        }
+    }
+    count
+}
+
+/// 只读探测本机已接入哪些 AI 助手（根据常见配置文件中的 AgentBell 标记判定）。
+pub fn detect_installed_integrations(
+    home: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    if let Some(home) = home {
+        if file_contains_marker(
+            &home.join(".zcode").join("cli").join("config.json"),
+            "agentbell",
+        ) || file_contains_marker(
+            &home.join(".zcode").join("cli").join("settings.json"),
+            "agentbell",
+        ) || home
+            .join(".zcode")
+            .join("skills")
+            .join("agentbell-notify")
+            .join("SKILL.md")
+            .is_file()
+        {
+            found.push("zcode");
+        }
+        if file_contains_marker(&home.join(".claude").join("settings.json"), "agentbell") {
+            found.push("claudecode");
+        }
+        if file_contains_marker(
+            &home
+                .join(".qoder-cn")
+                .join("plugins")
+                .join("installed_plugins_v2.json"),
+            "agentbell",
+        ) {
+            found.push("qodercn");
+        }
+        if file_contains_marker(
+            &home
+                .join(".workbuddy")
+                .join("plugins")
+                .join("installed_plugins.json"),
+            "agentbell",
+        ) {
+            found.push("workbuddy");
+        }
+        let codex_cfg = std::env::var_os("CODEX_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| home.join(".codex"))
+            .join("config.toml");
+        if file_contains_marker(&codex_cfg, "agentbell") {
+            found.push("codex");
+        }
+        if file_contains_marker(&home.join(".trae-cn").join("hooks.json"), "agentbell")
+            || file_contains_marker(&home.join(".trae").join("hooks.json"), "agentbell")
+        {
+            found.push("trae");
+        }
+    }
+    if data_dir
+        .join("plugins")
+        .join("dsh")
+        .join("package.json")
+        .is_file()
+    {
+        found.push("dsh");
+    }
+    found
+}
+
+pub async fn main_health_summary_inner(state: &AppState) -> Value {
+    let history_path = crate::state::lock_or_recover(&state.history_file).clone();
+    let snoozed = state.snoozed_count();
+    let autostart = crate::state::lock_or_recover(&state.settings).autostart;
+    let data_dir = agentbell_core::paths::data_dir();
+    let data_dir_str = data_dir.to_string_lossy().into_owned();
+    let home = agentbell_core::paths::home_dir();
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        let integrations = detect_installed_integrations(home.as_deref(), &data_dir);
+        let trae_cc_overlap =
+            integrations.contains(&"trae") && integrations.contains(&"claudecode");
+        let history_records =
+            agentbell_core::history_stats::read_history_records(&history_path).len();
+        let backup_files = count_files_in(&data_dir.join("backups"));
+        let spool_files = count_files_in(&data_dir.join("spool"));
+        let custom_sounds = count_files_in(&data_dir.join("sounds"));
+        (
+            integrations,
+            trae_cc_overlap,
+            history_records,
+            backup_files,
+            spool_files,
+            custom_sounds,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), false, 0, 0, 0, 0));
+
+    json!({
+        "integrations": summary.0,
+        "trae_cc_overlap": summary.1,
+        "autostart": autostart,
+        "history_records": summary.2,
+        "backup_files": summary.3,
+        "spool_files": summary.4,
+        "custom_sounds": summary.5,
+        "snoozed": snoozed,
+        "data_dir": data_dir_str,
+    })
+}
+
+#[tauri::command]
+pub async fn main_health_summary(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_health_summary_inner(state.inner().as_ref()).await)
 }
 
 #[cfg(test)]
@@ -1682,6 +1909,86 @@ mod tests {
         assert_eq!(out["top_agents"].as_array().unwrap().len(), 2);
         assert_eq!(out["top_projects"][0]["project"], "demo");
         assert!(out["peak_hour"].is_array());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn detect_integrations_and_health_summary_work() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-mainui-health-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        let data = dir.join("data");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".trae-cn")).unwrap();
+        std::fs::create_dir_all(data.join("plugins").join("dsh")).unwrap();
+        std::fs::write(home.join(".claude").join("settings.json"), "agentbell-cli").unwrap();
+        std::fs::write(home.join(".trae-cn").join("hooks.json"), "agentbell-cli").unwrap();
+        std::fs::write(data.join("plugins").join("dsh").join("package.json"), "{}").unwrap();
+
+        let found = detect_installed_integrations(Some(&home), &data);
+        assert!(found.contains(&"claudecode"));
+        assert!(found.contains(&"trae"));
+        assert!(found.contains(&"dsh"));
+
+        let st = state();
+        *st.history_file.lock().unwrap() = dir.join("missing.jsonl");
+        let out = main_health_summary_inner(&st).await;
+        assert!(out["integrations"].is_array());
+        assert!(out["data_dir"].is_string());
+        assert_eq!(out["snoozed"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn main_snooze_and_wake_roundtrip() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-mainui-snooze-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = state();
+        *st.settings.lock().unwrap() = crate::settings::Settings::default();
+        *st.history_file.lock().unwrap() = dir.join("reminders.jsonl");
+        st.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-ui-1",
+                "title_hint": "待暂缓一",
+            }),
+            crate::state::EventOrigin::Live,
+        );
+        st.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "zcode",
+                "event": "needs_input",
+                "session_id": "s-ui-2",
+                "title_hint": "待暂缓二",
+            }),
+            crate::state::EventOrigin::Live,
+        );
+        let ids: Vec<String> = st.pending_items().into_iter().map(|r| r.id).collect();
+        assert_eq!(main_snooze_inner(&st, "  ", 5)["ok"], false);
+        let s1 = main_snooze_inner(&st, &ids[0], 5);
+        assert_eq!(s1["ok"], true);
+        assert_eq!(s1["snoozed"], 1);
+        assert!(!s1["wake_at_display"].as_str().unwrap_or("").is_empty());
+        let _ = main_snooze_inner(&st, &ids[1], 10);
+
+        let pending = main_pending_inner(&st);
+        let snz = pending["snoozed"].as_array().unwrap();
+        assert_eq!(snz.len(), 2);
+        assert!(snz[0]["wake_at_display"].as_str().is_some());
+
+        let w1 = main_wake_snoozed_inner(&st, Some(&ids[0]));
+        assert_eq!(w1["ok"], true);
+        assert_eq!(w1["woken"], 1);
+        assert_eq!(w1["snoozed"], 1);
+        let w2 = main_wake_snoozed_inner(&st, None);
+        assert_eq!(w2["ok"], true);
+        assert_eq!(w2["woken"], 1);
+        assert_eq!(w2["snoozed"], 0);
+        assert_eq!(w2["pending"], 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

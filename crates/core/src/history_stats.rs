@@ -1,5 +1,8 @@
 //! 共享提醒历史读取、筛选与活跃度统计（桌面端概览与命令行 `history` / `stats` 共用）。
 
+use crate::event::agent_display_name;
+use crate::i18n::{event_label_for, translate_agent_name, Lang};
+use crate::util::{clean_text, project_name, truncate};
 use chrono::{DateTime, Duration, Local, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -8,6 +11,7 @@ use std::path::Path;
 
 const MAX_HISTORY_READ_BYTES: u64 = 64 * 1024 * 1024;
 const TOP_LIMIT: usize = 5;
+const DIGEST_PROJECT_ITEM_LIMIT: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HistoryRecord {
@@ -130,6 +134,219 @@ pub fn read_history_records(path: &Path) -> Vec<HistoryRecord> {
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<HistoryRecord>(line).ok())
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HistoryIntegrity {
+    pub exists: bool,
+    pub valid_records: usize,
+    pub invalid_lines: usize,
+}
+
+/// 统计 `reminders.jsonl` 中合法记录数与损坏行数（有大小上限，跳过空行）。
+pub fn inspect_history_integrity(path: &Path) -> HistoryIntegrity {
+    let Ok(file) = std::fs::File::open(path) else {
+        return HistoryIntegrity::default();
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_HISTORY_READ_BYTES)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return HistoryIntegrity {
+            exists: true,
+            valid_records: 0,
+            invalid_lines: 1,
+        };
+    }
+    let raw = String::from_utf8_lossy(&buf);
+    let mut valid_records = 0usize;
+    let mut invalid_lines = 0usize;
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        if serde_json::from_str::<HistoryRecord>(line).is_ok() {
+            valid_records += 1;
+        } else {
+            invalid_lines += 1;
+        }
+    }
+    HistoryIntegrity {
+        exists: true,
+        valid_records,
+        invalid_lines,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+pub struct HistoryRepairPlan {
+    pub exists: bool,
+    pub kept_records: usize,
+    pub corrupt_removed: usize,
+    pub expired_removed: usize,
+    pub empty_removed: usize,
+    pub backed_up: bool,
+}
+
+/// 预览或清理 `reminders.jsonl`：去除空行、损坏行及可选的过期记录；
+/// `apply == true` 且确有改动时，先原子备份原文到 `<原路径>.bak` 再原子写回。
+pub fn repair_history_file(
+    path: &Path,
+    keep_days: Option<u32>,
+    now: DateTime<Local>,
+    apply: bool,
+) -> std::io::Result<HistoryRepairPlan> {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HistoryRepairPlan::default());
+        }
+        Err(err) => return Err(err),
+    };
+    let meta = file.metadata()?;
+    if meta.len() > MAX_HISTORY_READ_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "history file exceeds maximum repair size",
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_HISTORY_READ_BYTES).read_to_end(&mut buf)?;
+    let raw = String::from_utf8_lossy(&buf);
+    let cutoff = keep_days
+        .filter(|d| *d > 0)
+        .map(|d| now - Duration::days(d as i64));
+
+    let mut kept_lines: Vec<String> = Vec::new();
+    let mut corrupt_removed = 0usize;
+    let mut expired_removed = 0usize;
+    let mut empty_removed = 0usize;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            empty_removed += 1;
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<HistoryRecord>(trimmed) else {
+            corrupt_removed += 1;
+            continue;
+        };
+        if let Some(cutoff) = cutoff {
+            if matches!(parse_local_time(&record.occurred_at), Some(dt) if dt < cutoff) {
+                expired_removed += 1;
+                continue;
+            }
+        }
+        kept_lines.push(trimmed.to_string());
+    }
+
+    let needs_write = corrupt_removed > 0 || expired_removed > 0 || empty_removed > 0;
+    let mut backed_up = false;
+    if apply && needs_write {
+        let mut backup_os = path.as_os_str().to_os_string();
+        backup_os.push(".bak");
+        let backup_path = std::path::PathBuf::from(backup_os);
+        crate::util::atomic_write(&backup_path, &buf)?;
+        backed_up = true;
+
+        let mut cleaned = kept_lines.join("\n");
+        if !cleaned.is_empty() {
+            cleaned.push('\n');
+        }
+        crate::util::atomic_write(path, cleaned.as_bytes())?;
+    }
+
+    Ok(HistoryRepairPlan {
+        exists: true,
+        kept_records: kept_lines.len(),
+        corrupt_removed,
+        expired_removed,
+        empty_removed,
+        backed_up,
+    })
+}
+
+/// CSV 字段安全转义：中和公式前缀并按 RFC 4180 包裹引号。
+pub fn csv_field(raw: &str) -> String {
+    let mut value = raw.to_string();
+    if let Some(first) = value.chars().next() {
+        if matches!(first, '=' | '+' | '-' | '@' | '\t' | '\r') {
+            value.insert(0, '\'');
+        }
+    }
+    if value.contains([',', '"', '\n', '\r']) {
+        value = format!("\"{}\"", value.replace('"', "\"\""));
+    }
+    value
+}
+
+/// 把 RFC3339 时间戳转成本地「年-月-日 时:分:秒」；无法解析则保留原文。
+pub fn occurred_display(at: &str) -> String {
+    match DateTime::parse_from_rfc3339(at) {
+        Ok(time) => time
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        Err(_) => at.to_string(),
+    }
+}
+
+/// 把历史记录数组渲染成带 UTF-8 BOM 的五语 CSV 文本。
+pub fn render_history_csv(records: &[HistoryRecord], lang: Lang) -> String {
+    use crate::i18n::{t, translate_event_label, translate_project, translate_title, Key};
+    let headers = [
+        t(Key::CsvTime, lang),
+        t(Key::CsvAgent, lang),
+        t(Key::CsvType, lang),
+        t(Key::CsvTitle, lang),
+        t(Key::CsvProject, lang),
+        t(Key::CsvMessage, lang),
+        t(Key::CsvDuplicates, lang),
+        t(Key::CsvWorkingDir, lang),
+    ];
+    let mut out = String::from("\u{feff}");
+    out.push_str(
+        &headers
+            .iter()
+            .map(|h| csv_field(h))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    out.push('\n');
+    for r in records {
+        let agent_raw = if r.agent_name.is_empty() {
+            agent_display_name(&r.agent)
+        } else {
+            &r.agent_name
+        };
+        let event_text = if r.event_label.is_empty() {
+            event_label_for(&r.event, lang).to_string()
+        } else {
+            translate_event_label(lang, &r.event_label)
+        };
+        let project_text = translate_project(lang, &r.project)
+            .unwrap_or(&r.project)
+            .to_string();
+        let cells = [
+            occurred_display(&r.occurred_at),
+            translate_agent_name(lang, agent_raw),
+            event_text,
+            translate_title(lang, &r.title),
+            project_text,
+            r.message.clone(),
+            r.duplicates.max(1).to_string(),
+            r.cwd.clone(),
+        ];
+        out.push_str(
+            &cells
+                .iter()
+                .map(|c| csv_field(c))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push('\n');
+    }
+    out
 }
 
 fn parse_local_time(raw: &str) -> Option<DateTime<Local>> {
@@ -334,6 +551,309 @@ pub fn compute_activity_stats(
         top_projects,
         peak_hour,
     }
+}
+
+fn escape_md_cell(raw: &str) -> String {
+    raw.replace(['\r', '\n'], " ").trim().replace('|', "\\|")
+}
+
+struct DigestLabels {
+    title: &'static str,
+    range: &'static str,
+    empty: &'static str,
+    summary: &'static str,
+    metric_col: &'static str,
+    value_col: &'static str,
+    total: &'static str,
+    today: &'static str,
+    completed: &'static str,
+    needs_input: &'static str,
+    errors: &'static str,
+    other: &'static str,
+    peak_hour: &'static str,
+    by_agent: &'static str,
+    agent_col: &'static str,
+    count_col: &'static str,
+    by_project: &'static str,
+    no_project: &'static str,
+    unnamed: &'static str,
+    more_fmt: &'static str,
+}
+
+fn digest_labels(lang: Lang) -> DigestLabels {
+    match lang {
+        Lang::ZhCn => DigestLabels {
+            title: "AgentBell 提醒摘要",
+            range: "时间范围",
+            empty: "该时间范围内没有提醒记录。",
+            summary: "汇总指标",
+            metric_col: "指标",
+            value_col: "数值",
+            total: "合计",
+            today: "今日",
+            completed: "已完成",
+            needs_input: "待确认",
+            errors: "出错",
+            other: "其他",
+            peak_hour: "高峰时段",
+            by_agent: "按助手统计",
+            agent_col: "助手",
+            count_col: "条数",
+            by_project: "按项目明细",
+            no_project: "未指定项目",
+            unnamed: "未命名提醒",
+            more_fmt: "另有 {n} 条较早记录未展开。",
+        },
+        Lang::ZhTw => DigestLabels {
+            title: "AgentBell 提醒摘要",
+            range: "時間範圍",
+            empty: "此時間範圍內沒有提醒紀錄。",
+            summary: "彙總指標",
+            metric_col: "指標",
+            value_col: "數值",
+            total: "合計",
+            today: "今日",
+            completed: "已完成",
+            needs_input: "待確認",
+            errors: "出錯",
+            other: "其他",
+            peak_hour: "尖峰時段",
+            by_agent: "依助理統計",
+            agent_col: "助理",
+            count_col: "筆數",
+            by_project: "依專案明細",
+            no_project: "未指定專案",
+            unnamed: "未命名提醒",
+            more_fmt: "另有 {n} 筆較早紀錄未展開。",
+        },
+        Lang::En => DigestLabels {
+            title: "AgentBell Reminder Digest",
+            range: "Date range",
+            empty: "No reminders recorded in this date range.",
+            summary: "Summary",
+            metric_col: "Metric",
+            value_col: "Value",
+            total: "Total",
+            today: "Today",
+            completed: "Completed",
+            needs_input: "Needs input",
+            errors: "Errors",
+            other: "Other",
+            peak_hour: "Peak hour",
+            by_agent: "By Assistant",
+            agent_col: "Assistant",
+            count_col: "Count",
+            by_project: "By Project",
+            no_project: "No project",
+            unnamed: "Untitled reminder",
+            more_fmt: "+{n} older entries omitted.",
+        },
+        Lang::Ja => DigestLabels {
+            title: "AgentBell 通知サマリー",
+            range: "対象期間",
+            empty: "この期間の通知記録はありません。",
+            summary: "集計",
+            metric_col: "項目",
+            value_col: "件数",
+            total: "合計",
+            today: "今日",
+            completed: "完了",
+            needs_input: "要確認",
+            errors: "エラー",
+            other: "その他",
+            peak_hour: "ピーク時間帯",
+            by_agent: "エージェント別",
+            agent_col: "エージェント",
+            count_col: "件数",
+            by_project: "プロジェクト別明細",
+            no_project: "プロジェクト未指定",
+            unnamed: "無題の通知",
+            more_fmt: "他に {n} 件の古い記録を省略しました。",
+        },
+        Lang::Es => DigestLabels {
+            title: "Resumen de recordatorios de AgentBell",
+            range: "Rango de fechas",
+            empty: "No hay recordatorios registrados en este periodo.",
+            summary: "Resumen",
+            metric_col: "Métrica",
+            value_col: "Valor",
+            total: "Total",
+            today: "Hoy",
+            completed: "Completados",
+            needs_input: "Por confirmar",
+            errors: "Errores",
+            other: "Otros",
+            peak_hour: "Hora pico",
+            by_agent: "Por asistente",
+            agent_col: "Asistente",
+            count_col: "Cantidad",
+            by_project: "Por proyecto",
+            no_project: "Sin proyecto",
+            unnamed: "Recordatorio sin título",
+            more_fmt: "+{n} registros anteriores omitidos.",
+        },
+    }
+}
+
+/// 生成五语 Markdown 提醒摘要（供 CLI `digest` 与桌面端「导出 Markdown 摘要」共用）。
+pub fn render_markdown_digest(
+    records: &[HistoryRecord],
+    days: u32,
+    now: DateTime<Local>,
+    lang: Lang,
+) -> String {
+    let days = days.clamp(1, 90);
+    let labels = digest_labels(lang);
+    let today_date: NaiveDate = now.date_naive();
+    let start_date = today_date - Duration::days((days - 1) as i64);
+    let stats = compute_activity_stats(records, days, now);
+
+    let mut out = String::new();
+    out.push_str(&format!("# {}\n\n", labels.title));
+    out.push_str(&format!(
+        "{}: {} ~ {}\n\n",
+        labels.range,
+        start_date.format("%Y-%m-%d"),
+        today_date.format("%Y-%m-%d")
+    ));
+
+    if stats.total == 0 {
+        out.push_str(labels.empty);
+        out.push('\n');
+        return out;
+    }
+
+    out.push_str(&format!("## {}\n\n", labels.summary));
+    out.push_str(&format!(
+        "| {} | {} |\n| --- | --- |\n",
+        labels.metric_col, labels.value_col
+    ));
+    out.push_str(&format!("| {} | {} |\n", labels.total, stats.total));
+    out.push_str(&format!("| {} | {} |\n", labels.today, stats.today));
+    out.push_str(&format!(
+        "| {} | {} |\n",
+        labels.completed, stats.by_level.completed
+    ));
+    out.push_str(&format!(
+        "| {} | {} |\n",
+        labels.needs_input, stats.by_level.needs_input
+    ));
+    out.push_str(&format!(
+        "| {} | {} |\n",
+        labels.errors, stats.by_level.error
+    ));
+    out.push_str(&format!(
+        "| {} | {} |\n",
+        labels.other, stats.by_level.other
+    ));
+    if let Some((hour, count)) = stats.peak_hour {
+        out.push_str(&format!(
+            "| {} | {hour:02}:00 ({count}) |\n",
+            labels.peak_hour
+        ));
+    }
+
+    type ProjectGroup<'a> = (String, Vec<(&'a HistoryRecord, DateTime<Local>)>);
+    let mut agent_totals: HashMap<String, usize> = HashMap::new();
+    let mut project_groups: HashMap<String, ProjectGroup<'_>> = HashMap::new();
+    for record in records {
+        let Some(dt) = parse_local_time(&record.occurred_at) else {
+            continue;
+        };
+        let date = dt.date_naive();
+        if date < start_date || date > today_date {
+            continue;
+        }
+        let agent_id = if record.agent.trim().is_empty() {
+            "generic".to_string()
+        } else {
+            record.agent.trim().to_string()
+        };
+        *agent_totals.entry(agent_id).or_insert(0) += 1;
+
+        let norm = normalize_project_key(&record.cwd);
+        let (group_key, display_name) = if norm.is_empty() {
+            let trimmed = record.project.trim();
+            if trimmed.is_empty() {
+                ("__none__".to_string(), labels.no_project.to_string())
+            } else {
+                (
+                    format!("name:{}", trimmed.to_lowercase()),
+                    trimmed.to_string(),
+                )
+            }
+        } else {
+            let name = if !record.project.trim().is_empty() {
+                record.project.trim().to_string()
+            } else {
+                project_name(&record.cwd)
+            };
+            (norm, name)
+        };
+        project_groups
+            .entry(group_key)
+            .or_insert_with(|| (display_name, Vec::new()))
+            .1
+            .push((record, dt));
+    }
+
+    let mut agent_rows: Vec<(String, usize)> = agent_totals.into_iter().collect();
+    agent_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    out.push_str(&format!("\n## {}\n\n", labels.by_agent));
+    out.push_str(&format!(
+        "| {} | {} |\n| --- | --- |\n",
+        labels.agent_col, labels.count_col
+    ));
+    for (agent_id, count) in agent_rows {
+        let display = escape_md_cell(&translate_agent_name(lang, agent_display_name(&agent_id)));
+        out.push_str(&format!("| {display} | {count} |\n"));
+    }
+
+    let mut groups: Vec<ProjectGroup<'_>> = project_groups.into_values().collect();
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+
+    out.push_str(&format!("\n## {}\n", labels.by_project));
+    for (name, mut items) in groups {
+        items.sort_by_key(|a| std::cmp::Reverse(a.1));
+        out.push_str(&format!(
+            "\n### {} ({})\n\n",
+            escape_md_cell(&name),
+            items.len()
+        ));
+        let overflow = items.len().saturating_sub(DIGEST_PROJECT_ITEM_LIMIT);
+        for (record, dt) in items.into_iter().take(DIGEST_PROJECT_ITEM_LIMIT) {
+            let ts = dt.format("%m-%d %H:%M");
+            let agent_name = escape_md_cell(&translate_agent_name(
+                lang,
+                agent_display_name(&record.agent),
+            ));
+            let event_name = escape_md_cell(event_label_for(&record.event, lang));
+            let raw_title = clean_text(&record.title);
+            let title = if raw_title.is_empty() {
+                labels.unnamed.to_string()
+            } else {
+                escape_md_cell(&truncate(&raw_title, 80))
+            };
+            let msg_clean = clean_text(&record.message);
+            if msg_clean.is_empty() {
+                out.push_str(&format!("- `{ts}` [{agent_name} · {event_name}] {title}\n"));
+            } else {
+                let excerpt = escape_md_cell(&truncate(&msg_clean, 100));
+                out.push_str(&format!(
+                    "- `{ts}` [{agent_name} · {event_name}] {title} — {excerpt}\n"
+                ));
+            }
+        }
+        if overflow > 0 {
+            out.push_str(&format!(
+                "\n_{}_\n",
+                labels.more_fmt.replace("{n}", &overflow.to_string())
+            ));
+        }
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -545,5 +1065,188 @@ mod tests {
         assert_eq!(normalize_project_key(r"C:\"), "c:/");
         assert_eq!(normalize_project_key(r"E:\work\demo\\"), "e:/work/demo");
         assert_eq!(normalize_project_key("   "), "");
+    }
+
+    #[test]
+    fn render_markdown_digest_covers_five_languages_escaping_and_cap() {
+        let now = fixed_now();
+        let empty = render_markdown_digest(&[], 7, now, Lang::En);
+        assert!(empty.contains("# AgentBell Reminder Digest"));
+        assert!(empty.contains("No reminders recorded"));
+
+        let mut records = Vec::new();
+        for i in 0..23 {
+            let ts = (now - Duration::minutes(i as i64)).to_rfc3339();
+            let mut rec = sample(
+                &format!("p{i}"),
+                "codex",
+                if i % 3 == 0 {
+                    "needs_input"
+                } else {
+                    "completed"
+                },
+                if i % 3 == 0 { 2 } else { 1 },
+                r"E:\work\pipe",
+                "pipe|proj",
+                &ts,
+            );
+            rec.title = format!("Task|{i}\nline");
+            rec.message = format!("Detail|{i}");
+            records.push(rec);
+        }
+        records.push(sample("np", "zcode", "error", 3, "", "", &now.to_rfc3339()));
+
+        let md_en = render_markdown_digest(&records, 7, now, Lang::En);
+        assert!(md_en.contains("pipe\\|proj (23)"));
+        assert!(md_en.contains("Task\\|0 line"));
+        assert!(md_en.contains("+3 older entries omitted."));
+        assert!(md_en.contains("### No project (1)"));
+
+        for lang in Lang::all() {
+            let md = render_markdown_digest(&records, 7, now, lang);
+            assert!(md.starts_with("# "));
+            assert!(md.contains("| --- | --- |"));
+            assert!(!md.contains("pipe|proj"));
+        }
+    }
+
+    #[test]
+    fn csv_export_neutralizes_formulas_and_integrity_counts_corrupt_lines() {
+        assert_eq!(csv_field("=cmd()"), "'=cmd()");
+        assert_eq!(csv_field("+1"), "'+1");
+        assert_eq!(csv_field("a,\"b\""), "\"a,\"\"b\"\"\"");
+
+        let now = fixed_now();
+        let mut r = sample(
+            "c1",
+            "codex",
+            "completed",
+            1,
+            r"E:\work\demo",
+            "未命名项目",
+            &now.to_rfc3339(),
+        );
+        r.title = "=HYPERLINK(\"x\")".into();
+        r.message = "ok, done".into();
+        r.duplicates = 0;
+
+        for lang in Lang::all() {
+            let csv = render_history_csv(std::slice::from_ref(&r), lang);
+            assert!(csv.starts_with('\u{feff}'));
+            assert!(csv.contains("\"'=HYPERLINK(\"\"x\"\")\""));
+            assert!(csv.contains("\"ok, done\""));
+            assert!(csv.contains(",1,"));
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-integrity-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!inspect_history_integrity(&dir.join("missing.jsonl")).exists);
+
+        let file = dir.join("reminders.jsonl");
+        let good = serde_json::to_string(&r).unwrap();
+        std::fs::write(&file, format!("{good}\n\n{{broken\n{good}\n")).unwrap();
+        let res = inspect_history_integrity(&file);
+        assert!(res.exists);
+        assert_eq!(res.valid_records, 2);
+        assert_eq!(res.invalid_lines, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_history_file_handles_missing_clean_dry_run_and_apply() {
+        let now = fixed_now();
+        let dir = std::env::temp_dir().join(format!("agentbell-repair-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.jsonl");
+        assert_eq!(
+            repair_history_file(&missing, Some(7), now, true).unwrap(),
+            HistoryRepairPlan::default()
+        );
+
+        let clean = dir.join("clean.jsonl");
+        let recent = serde_json::to_string(&sample(
+            "r1",
+            "codex",
+            "completed",
+            1,
+            r"E:\work\demo",
+            "demo",
+            &(now - Duration::days(1)).to_rfc3339(),
+        ))
+        .unwrap();
+        std::fs::write(&clean, format!("{recent}\n")).unwrap();
+        let clean_plan = repair_history_file(&clean, Some(7), now, true).unwrap();
+        assert_eq!(
+            clean_plan,
+            HistoryRepairPlan {
+                exists: true,
+                kept_records: 1,
+                corrupt_removed: 0,
+                expired_removed: 0,
+                empty_removed: 0,
+                backed_up: false,
+            }
+        );
+        assert!(!dir.join("clean.jsonl.bak").exists());
+
+        let dirty = dir.join("reminders.jsonl");
+        let old = serde_json::to_string(&sample(
+            "old",
+            "codex",
+            "completed",
+            1,
+            r"E:\work\demo",
+            "demo",
+            &(now - Duration::days(10)).to_rfc3339(),
+        ))
+        .unwrap();
+        let raw_dirty = format!("{recent}\n\n{{broken\n{old}\n");
+        std::fs::write(&dirty, &raw_dirty).unwrap();
+
+        let preview = repair_history_file(&dirty, Some(7), now, false).unwrap();
+        assert_eq!(
+            preview,
+            HistoryRepairPlan {
+                exists: true,
+                kept_records: 1,
+                corrupt_removed: 1,
+                expired_removed: 1,
+                empty_removed: 1,
+                backed_up: false,
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&dirty).unwrap(), raw_dirty);
+        assert!(!dir.join("reminders.jsonl.bak").exists());
+
+        let applied = repair_history_file(&dirty, Some(7), now, true).unwrap();
+        assert_eq!(
+            applied,
+            HistoryRepairPlan {
+                exists: true,
+                kept_records: 1,
+                corrupt_removed: 1,
+                expired_removed: 1,
+                empty_removed: 1,
+                backed_up: true,
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("reminders.jsonl.bak")).unwrap(),
+            raw_dirty
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dirty).unwrap(),
+            format!("{recent}\n")
+        );
+
+        let recheck = repair_history_file(&dirty, Some(7), now, false).unwrap();
+        assert_eq!(recheck.kept_records, 1);
+        assert_eq!(recheck.corrupt_removed, 0);
+        assert_eq!(recheck.expired_removed, 0);
+        assert_eq!(recheck.empty_removed, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

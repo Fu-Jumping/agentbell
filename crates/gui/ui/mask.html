@@ -8,6 +8,8 @@
   /* ---- 主题变量：与卡片窗口（index.html）同一套，light-dark() 跟随系统深浅色 ---- */
   :root {
     color-scheme: light dark;
+    --text: light-dark(#26262c, #f5f5f7);
+    --text-title: light-dark(#16161b, #f8f8fa);
     --text-dim: light-dark(rgba(0, 0, 0, 0.68), rgba(255, 255, 255, 0.66));
     --text-faint: light-dark(rgba(0, 0, 0, 0.56), rgba(255, 255, 255, 0.56));
     --border: light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.09));
@@ -35,6 +37,8 @@
      整页固定为深色侧取值——如实降级，不假装还能跟随系统。 */
   html.no-lightdark {
     color-scheme: dark;
+    --text: #f5f5f7;
+    --text-title: #f8f8fa;
     --text-dim: rgba(255, 255, 255, 0.66);
     --text-faint: rgba(255, 255, 255, 0.56);
     --border: rgba(255, 255, 255, 0.09);
@@ -208,6 +212,7 @@
       <div class="meta"><span id="project" class="project">本机</span></div>
       <div class="actions">
         <button id="open" class="ghost" type="button">打开对话</button>
+        <button id="snooze" class="ghost" type="button" title="延后 5 分钟再提醒">5分</button>
         <button id="ack" class="primary" type="button">知道了</button>
       </div>
     </div>
@@ -226,6 +231,7 @@
         time_min_ago: "{} 分钟前", time_hour_ago: "{} 小时前", time_day_ago: "{} 天前",
         project_local: "本机",
         btn_open_session: "打开对话", btn_ack: "知道了",
+        btn_snooze: "5分", btn_snooze_title: "延后 5 分钟再提醒（快捷键 S）",
         handoff_session: "打开对话", handoff_workspace: "打开项目",
         handoff_app: "打开窗口", handoff_directory: "打开目录",
         handoff_trae: "回到 Trae", handoff_dsh: "打开 DSH",
@@ -238,6 +244,7 @@
         time_min_ago: "{} 分鐘前", time_hour_ago: "{} 小時前", time_day_ago: "{} 天前",
         project_local: "本機",
         btn_open_session: "開啟對話", btn_ack: "知道了",
+        btn_snooze: "5分", btn_snooze_title: "延後 5 分鐘再提醒（快速鍵 S）",
         handoff_session: "開啟對話", handoff_workspace: "開啟專案",
         handoff_app: "開啟視窗", handoff_directory: "開啟資料夾",
         handoff_trae: "回到 Trae", handoff_dsh: "開啟 DSH",
@@ -250,6 +257,7 @@
         time_min_ago: "{} min ago", time_hour_ago: "{} hr ago", time_day_ago: "{} d ago",
         project_local: "This device",
         btn_open_session: "Open chat", btn_ack: "Got it",
+        btn_snooze: "5m", btn_snooze_title: "Snooze for 5 minutes (shortcut S)",
         handoff_session: "Open chat", handoff_workspace: "Open project",
         handoff_app: "Open window", handoff_directory: "Open folder",
         handoff_trae: "Back to Trae", handoff_dsh: "Open DSH",
@@ -262,6 +270,7 @@
         time_min_ago: "{} 分前", time_hour_ago: "{} 時間前", time_day_ago: "{} 日前",
         project_local: "この PC",
         btn_open_session: "チャットを開く", btn_ack: "確認",
+        btn_snooze: "5分", btn_snooze_title: "5 分後に再通知（キー S）",
         handoff_session: "チャットを開く", handoff_workspace: "プロジェクトを開く",
         handoff_app: "ウィンドウを開く", handoff_directory: "フォルダーを開く",
         handoff_trae: "Trae に戻る", handoff_dsh: "DSH を開く",
@@ -274,6 +283,7 @@
         time_min_ago: "hace {} min", time_hour_ago: "hace {} h", time_day_ago: "hace {} d",
         project_local: "Este equipo",
         btn_open_session: "Abrir chat", btn_ack: "Entendido",
+        btn_snooze: "5m", btn_snooze_title: "Posponer 5 minutos (tecla S)",
         handoff_session: "Abrir chat", handoff_workspace: "Abrir proyecto",
         handoff_app: "Abrir ventana", handoff_directory: "Abrir carpeta",
         handoff_trae: "Volver a Trae", handoff_dsh: "Abrir DSH",
@@ -293,6 +303,9 @@
     function applyI18nDom() {
       document.getElementById("veil").title = tr("veil_title");
       document.getElementById("open").textContent = tr("btn_open_session");
+      const snoozeBtn = document.getElementById("snooze");
+      snoozeBtn.textContent = tr("btn_snooze");
+      snoozeBtn.title = tr("btn_snooze_title");
       document.getElementById("ack").textContent = tr("btn_ack");
       document.querySelector(".back-hint").textContent = tr("back_hint");
       const HTML_LANG = { zh_cn: "zh-CN", zh_tw: "zh-TW", en: "en", ja: "ja", es: "es" };
@@ -411,11 +424,22 @@
     document.getElementById("open").addEventListener("click", () =>
       invoke("mask_open", { id: shownId })
     );
-    // 点遮罩任意空白处（暗幕）或按 Escape 退回：收起，这一条不再自动重试。
+    document.getElementById("snooze").addEventListener("click", () =>
+      invoke("mask_snooze", { id: shownId, minutes: 5 })
+    );
+    // 点遮罩任意空白处（暗幕）或按 Escape 退回：收起，这一条不再自动重试；按 S 延后 5 分钟。
     document.getElementById("veil").addEventListener("click", () => invoke("mask_back"));
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && document.body.classList.contains("on")) {
+      if (!document.body.classList.contains("on")) return;
+      if (event.key === "Escape") {
         invoke("mask_back");
+      } else if (
+        (event.key === "s" || event.key === "S") &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
+        invoke("mask_snooze", { id: shownId, minutes: 5 });
       }
     });
   </script>

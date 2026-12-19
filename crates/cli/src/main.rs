@@ -724,12 +724,21 @@ fn sanitize_filename_token(raw: &str) -> String {
 const MAX_HOST_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
 fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
+    let agent = {
+        let a = agent.trim().to_ascii_lowercase();
+        if a.is_empty() {
+            "generic".to_string()
+        } else {
+            a
+        }
+    };
+    let event = event.trim().to_ascii_lowercase();
     const MAX_HOOK_STDIN_BYTES: u64 = 4 * 1024 * 1024;
     let raw = read_stdin_bounded(MAX_HOOK_STDIN_BYTES, std::time::Duration::from_secs(2));
 
     if dump_stdin {
         let _ = paths::ensure_dirs();
-        let safe_agent = sanitize_filename_token(agent);
+        let safe_agent = sanitize_filename_token(&agent);
         let file = paths::logs_dir().join(format!(
             "payload-{}-{}-{}.json",
             safe_agent,
@@ -756,7 +765,7 @@ fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
     let cached = mapping::session_id_of(&payload)
         .as_deref()
         .and_then(session::load_hint);
-    if let Some(ev) = mapping::map_event(agent, event, &payload, cached.as_ref()) {
+    if let Some(ev) = mapping::map_event(&agent, &event, &payload, cached.as_ref()) {
         let _ = deliver(ev);
     }
     // hook 模式下 stdout 必须保持为空，避免被智能体当作结构化输出解析。
@@ -771,8 +780,9 @@ fn build_cli_notify_event(
     cwd: Option<&str>,
 ) -> Result<Event, String> {
     const MAX_ID_LEN: usize = 128;
+    let event_norm = event.trim().to_ascii_lowercase();
     if !matches!(
-        event,
+        event_norm.as_str(),
         "completed" | "needs_input" | "error" | "notify" | "usage"
     ) {
         return Err(trf(CliKey::ErrInvalidEvent, &[event]));
@@ -782,7 +792,7 @@ fn build_cli_notify_event(
         if trimmed.is_empty() {
             "generic".to_string()
         } else {
-            util::truncate(trimmed, MAX_ID_LEN)
+            util::truncate(&trimmed.to_ascii_lowercase(), MAX_ID_LEN)
         }
     };
     let clean_cwd = cwd
@@ -801,7 +811,7 @@ fn build_cli_notify_event(
     let clean_msg = message
         .map(|m| util::truncate(&util::clean_text(m), 200))
         .filter(|s| !s.is_empty());
-    let mut ev = Event::new(&clean_agent, event, "cli");
+    let mut ev = Event::new(&clean_agent, &event_norm, "cli");
     ev.session_id = clean_session;
     ev.title_hint = clean_title;
     ev.cwd = clean_cwd;
@@ -914,6 +924,9 @@ fn setup(no_autostart: bool) -> Result<Value, String> {
     // 先清理上次更新留下的陈旧 *.old 文件（仍在占用中的会静默跳过）。
     if let Ok(entries) = std::fs::read_dir(&target) {
         for entry in entries.flatten() {
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                continue;
+            }
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("old") {
                 let _ = std::fs::remove_file(&p);
@@ -4313,6 +4326,11 @@ mod extra_cmd_tests {
         assert!(load_settings_json_value(&big_cfg).is_err());
 
         assert!(build_cli_notify_event("codex", "invalid", None, None, None, None).is_err());
+        let mixed_ev =
+            build_cli_notify_event(" Codex ", " Completed ", Some("Done"), None, None, None)
+                .unwrap();
+        assert_eq!(mixed_ev.agent, "codex");
+        assert_eq!(mixed_ev.event, "completed");
         let clean_ev = build_cli_notify_event(
             "   ",
             "completed",

@@ -2165,10 +2165,11 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
         }
     }
 
+    let agent_lower = reminder.agent.trim().to_ascii_lowercase();
     // Trae CN 没有「按本地会话 ID 打开对话」的路由，Agent 窗口本身也没有工作区：
     // 把目录交给 `--reuse-window` 无法复用它，只会另开一个 IDE 窗口（实测）。
     // 因此优先把已在运行的 Trae 窗口带到前台；没在运行才以项目目录启动。
-    if reminder.agent == "trae" {
+    if agent_lower == "trae" {
         if focus_trae_window(&reminder.cwd) {
             crate::pipe::log("handoff agent=trae tier=workspace mode=focus ok");
             return true;
@@ -2185,7 +2186,7 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
     // ZCode 的深链打开项目时宿主可能弹「打开外部链接工作区？」确认框；
     // 它官方的开目录开关（资源管理器右键「在ZCode中打开」同款）直达不弹框。
     // 系统登记处定位不到 ZCode 本体或启动失败时，自然落回下面的深链分支。
-    if reminder.agent == "zcode" {
+    if agent_lower == "zcode" {
         if let Some((program, args)) = zcode_program_launch(&reminder.cwd) {
             if open_program_args(&program, &args) {
                 crate::pipe::log("handoff agent=zcode tier=workspace mode=program ok");
@@ -2198,7 +2199,7 @@ fn launch_handoff(state: &AppState, reminder: &Reminder, skip_session_tier: bool
     // DSH：官方深链只负责「把窗口带到前台」，而 Windows 的前台锁定会吞掉跨进程
     // SetForegroundWindow（实测 SetForegroundWindow 直接返回 false）。所以先自己把
     // 已有窗口抬起来并确认确实成了前台；没有窗口或抬不起来才走深链（还兼冷启动）。
-    if reminder.agent == "dsh" {
+    if agent_lower == "dsh" {
         if focus_dsh_window() {
             crate::pipe::log("handoff agent=dsh tier=app mode=focus ok");
             return true;
@@ -2448,7 +2449,22 @@ fn enumerate_visible_windows() -> Vec<(windows::Win32::Foundation::HWND, String,
     ctx.found
 }
 
-/// 在可见窗口里按「可执行文件名后缀」找宿主窗口，返回句柄与标题。
+fn exe_matches_name(exe_path: &str, exe_name: &str) -> bool {
+    let exe = exe_path.trim().to_ascii_lowercase();
+    let name = exe_name
+        .trim()
+        .trim_start_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    if exe.is_empty() || name.is_empty() {
+        return false;
+    }
+    match exe.strip_suffix(&name) {
+        Some(prefix) => prefix.is_empty() || prefix.ends_with('\\') || prefix.ends_with('/'),
+        None => false,
+    }
+}
+
+/// 在可见窗口里按「可执行文件名边界」找宿主窗口，返回句柄与标题。
 ///
 /// 各家的主窗口标题规则不同：IDE 系（Trae）标题里带项目目录名，桌面壳（DSH）
 /// 就是产品名，所以匹配策略留给调用方。
@@ -2456,7 +2472,11 @@ fn enumerate_visible_windows() -> Vec<(windows::Win32::Foundation::HWND, String,
 fn find_app_windows(exe_suffixes: &[&str]) -> Vec<(windows::Win32::Foundation::HWND, String)> {
     enumerate_visible_windows()
         .into_iter()
-        .filter(|(_, _, exe)| exe_suffixes.iter().any(|suffix| exe.ends_with(suffix)))
+        .filter(|(_, _, exe)| {
+            exe_suffixes
+                .iter()
+                .any(|suffix| exe_matches_name(exe, suffix))
+        })
         .map(|(hwnd, title, _)| (hwnd, title))
         .collect()
 }
@@ -2491,11 +2511,7 @@ fn raise_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
 
 /// 取出目录名，用作窗口标题的匹配线索。
 fn project_name(cwd: &str) -> String {
-    std::path::Path::new(cwd.trim())
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase()
+    agentbell_core::util::path_last_segment(cwd).to_lowercase()
 }
 
 /// 把已在运行的 Trae 窗口带到前台，返回是否找到窗口。
@@ -2505,7 +2521,7 @@ fn project_name(cwd: &str) -> String {
 /// 带项目目录名的那一个（IDE 窗口标题含文件夹名），否则取枚举到的第一个。
 #[cfg(windows)]
 fn focus_trae_window(cwd: &str) -> bool {
-    let found = find_app_windows(&["trae cn.exe", "\\trae.exe"]);
+    let found = find_app_windows(&["trae cn.exe", "trae.exe"]);
     let project = project_name(cwd);
     let target = if project.is_empty() {
         None
@@ -3211,6 +3227,28 @@ mod tests {
         let left = st.pending_items();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, second_id);
+    }
+
+    #[test]
+    fn exe_matches_name_requires_path_boundary() {
+        assert!(exe_matches_name(
+            r"C:\Apps\Trae CN\Trae CN.exe",
+            "trae cn.exe"
+        ));
+        assert!(!exe_matches_name(
+            r"C:\Apps\fake-trae cn.exe",
+            "trae cn.exe"
+        ));
+        assert!(exe_matches_name(
+            r"C:\Apps\DSH\DSH Tauri.exe",
+            "dsh tauri.exe"
+        ));
+        assert!(!exe_matches_name(
+            r"C:\Apps\my-dsh tauri.exe",
+            "dsh tauri.exe"
+        ));
+        assert!(exe_matches_name("trae.exe", "trae.exe"));
+        assert!(!exe_matches_name(r"C:\Apps\mytrae.exe", "trae.exe"));
     }
 
     // ---------------- 防窥模式（第 3 波 card-privacy-hide-details） ----------------

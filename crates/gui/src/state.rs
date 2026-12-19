@@ -1710,9 +1710,15 @@ impl AppState {
 
     pub fn handle_event(&self, payload: Value, origin: EventOrigin) -> Value {
         let agent = str_field(&payload, "agent")
-            .unwrap_or("generic")
-            .to_string();
-        let mut event = str_field(&payload, "event").unwrap_or("notify").to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| "generic".to_string());
+        let mut event = str_field(&payload, "event")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| "notify".to_string());
         if !matches!(
             event.as_str(),
             "completed" | "needs_input" | "error" | "notify" | "usage"
@@ -1723,6 +1729,7 @@ impl AppState {
         let id = payload
             .get("id")
             .and_then(|v| v.as_str())
+            .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -1952,7 +1959,7 @@ impl AppState {
             message,
             occurred_at,
             duplicates: 1,
-            transient: str_field(&payload, "transient") == Some("true"),
+            transient: bool_field(&payload, "transient"),
             // 工具确认结构（第 2 波拆传）：载荷带了就解析带上（坏结构当没有，
             // 保底显示原 message），旧事件不带即为 None。
             tool_confirm: payload
@@ -2142,8 +2149,8 @@ impl AppState {
                     "suppress level={level} id={} behind pending={pending_id} sound={play_sound}",
                     reminder.id
                 ));
-                // 被压住的重要提醒同样计入未确认清单，并照常挂上无人回应重呼与超时遮罩定时。
-                if reminder.level >= 2 {
+                // 被压住的常驻重要提醒同样计入未确认清单，并照常挂上无人回应重呼与超时遮罩定时。
+                if reminder.level >= 2 && !reminder.transient {
                     self.push_pending(reminder.clone());
                     let hide_card =
                         self.in_dnd_window() && lock_or_recover(&self.settings).dnd_hide_cards;
@@ -2186,7 +2193,7 @@ impl AppState {
 
         *self.current.lock_safe() = Some(reminder.clone());
         *self.last.lock_safe() = Some(reminder.clone());
-        if level >= 2 {
+        if level >= 2 && !reminder.transient {
             self.push_pending(reminder.clone());
         }
 
@@ -2200,6 +2207,7 @@ impl AppState {
         // 只对实时事件生效：启动补发的是旧闻，翻待处理清单即可，不必出声催。
         if origin == EventOrigin::Live
             && level >= 2
+            && !reminder.transient
             && self.settings.lock_safe().realert
             && !hide_card
         {
@@ -2211,7 +2219,8 @@ impl AppState {
         // 遮罩」。定时独立于重呼开关（重呼关着遮罩也能开）；启动补发同样挂
         // 定时——积压的重要提醒一直没人确认，遮罩保证回来第一眼撞见。免打扰
         // 选了「连卡片也不弹」的用户要的是清净，遮罩这种更强的弹出同样不出。
-        if level >= 2 && !hide_card && self.settings.lock_safe().mask_enabled {
+        if level >= 2 && !reminder.transient && !hide_card && self.settings.lock_safe().mask_enabled
+        {
             self.spawn_mask_timer(&reminder);
         }
 
@@ -2943,6 +2952,14 @@ impl AppState {
 
 pub fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(|v| v.as_str())
+}
+
+fn bool_field(value: &Value, key: &str) -> bool {
+    match value.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
 }
 
 /// 托盘角标的着色档：琥珀=待确认、红=出错、灰=静音（含一键暂停）。
@@ -7878,5 +7895,49 @@ mod tests {
         let woken2 = st.wake_snoozed_by_id(Some(&padded), UiSource::Card);
         assert_eq!(woken2, vec![id]);
         assert!(lock_or_recover(&st.current).is_some());
+    }
+
+    #[test]
+    fn handle_event_parses_boolean_transient_and_normalizes_agent_case() {
+        let (st, _audio_rx) = state();
+        {
+            let mut s = lock_or_recover(&st.settings);
+            s.notify_errors = true;
+            s.auto_hide_secs = 8;
+        }
+        let res = st.handle_event(
+            json!({
+                "kind": "event",
+                "agent": " Codex ",
+                "event": " Error ",
+                "session_id": "s-tr",
+                "title_hint": "rate limit",
+                "transient": true,
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(res["accepted"], true);
+        assert_eq!(st.pending(), 0, "transient error must not enter pending");
+        let cur = lock_or_recover(&st.current)
+            .clone()
+            .expect("transient error should be displayed");
+        assert!(cur.transient);
+        assert_eq!(cur.agent, "codex");
+        assert_eq!(cur.agent_name, "Codex");
+        assert_eq!(st.auto_hide_secs_for(&cur), 8);
+
+        lock_or_recover(&st.settings).muted_agents = vec!["codex".into()];
+        let muted = st.handle_event(
+            json!({
+                "kind": "event",
+                "agent": " CODEX ",
+                "event": "completed",
+                "session_id": "s-muted",
+                "title_hint": "ignored",
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(muted["accepted"], false);
+        assert_eq!(muted["reason"], "agent_muted");
     }
 }

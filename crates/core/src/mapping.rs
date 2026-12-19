@@ -339,6 +339,16 @@ pub fn map_event(
     payload: &Value,
     cached: Option<&SessionHint>,
 ) -> Option<Event> {
+    let agent_norm = {
+        let a = agent.trim().to_ascii_lowercase();
+        if a.is_empty() {
+            "generic".to_string()
+        } else {
+            a
+        }
+    };
+    let hook_norm = hook_event.trim().to_ascii_lowercase();
+    let agent = agent_norm.as_str();
     let session_id = session_id_of(payload);
     let cwd = cwd_of(payload);
     let transcript = owned(payload, &["transcript_path", "transcriptPath"]);
@@ -356,7 +366,7 @@ pub fn map_event(
             .map(str::to_string)
     };
 
-    match hook_event {
+    match hook_norm.as_str() {
         "stop" => {
             // Stop hook 请求继续时模型还会接着跑，不能报「已完成」。
             if payload.get("stop_hook_active").and_then(|v| v.as_bool()) == Some(true) {
@@ -401,10 +411,12 @@ pub fn map_event(
             let hook_name = pick(payload, &["hook_event_name", "hookEventName"]);
             let is_notification =
                 hook_name == Some("Notification") || payload.get("notification_type").is_some();
-            let notice_type = pick(payload, &["notification_type"]);
+            let notice_type_norm =
+                pick(payload, &["notification_type"]).map(|t| t.trim().to_ascii_lowercase());
             // 鉴权成功、空闲 60 秒后的 idle_prompt 等宿主内部事件与任务进展无关，
             // 出卡片就是误报；idle_prompt 与 Stop 的完成卡片重复，见常量处说明。
-            let ignored = notice_type
+            let ignored = notice_type_norm
+                .as_deref()
                 .map(|t| IGNORED_NOTIFICATIONS.contains(&t))
                 .unwrap_or(false);
             if is_notification && ignored {
@@ -412,7 +424,7 @@ pub fn map_event(
             }
             let generic_notification = hook_name == Some("Notification")
                 && !matches!(
-                    notice_type,
+                    notice_type_norm.as_deref(),
                     None | Some(
                         "permission_prompt"
                             | "permission"
@@ -1047,5 +1059,31 @@ mod tests {
         let confirm = ev.tool_confirm.expect("工具名兜底也应带结构化字段");
         assert_eq!(confirm.tool.as_deref(), Some("Bash"));
         assert!(confirm.params.is_empty() && confirm.reason.is_none());
+    }
+
+    #[test]
+    fn map_event_normalizes_agent_hook_and_notification_type_case() {
+        let ignored = map_event(
+            " WorkBuddy ",
+            " Permission ",
+            &json!({
+                "session_id": "s1",
+                "hook_event_name": "Notification",
+                "notification_type": "Idle_Prompt",
+                "message": "waiting",
+            }),
+            None,
+        );
+        assert!(ignored.is_none());
+
+        let ev = map_event(
+            " Codex ",
+            " Stop ",
+            &json!({ "session_id": "s2", "cwd": "E:/work/demo" }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ev.agent, "codex");
+        assert_eq!(ev.event, "completed");
     }
 }

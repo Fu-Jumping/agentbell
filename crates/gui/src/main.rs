@@ -244,6 +244,9 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
                         .and_then(|n| n.to_str())
                         .map(|n| !n.ends_with(".bad"))
                         .unwrap_or(false)
+                    && std::fs::symlink_metadata(p)
+                        .map(|m| m.file_type().is_file())
+                        .unwrap_or(false)
             })
             .collect(),
         Err(_) => return,
@@ -258,6 +261,9 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
+        if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+            continue;
+        }
         if file
             .take(MAX_SPOOL_BYTES + 1)
             .read_to_end(&mut buf)
@@ -268,7 +274,10 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
         let parsed = if buf.len() > MAX_SPOOL_BYTES as usize {
             Err(())
         } else {
-            serde_json::from_slice::<serde_json::Value>(&buf).map_err(|_| ())
+            serde_json::from_slice::<serde_json::Value>(&buf)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .ok_or(())
         };
         match parsed {
             Ok(payload) => {
@@ -576,6 +585,32 @@ mod tests {
             .iter()
             .any(|n| n.starts_with("001-bad-utf8.json.")));
         assert!(quarantined.iter().any(|n| n.starts_with("002-huge.json.")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_spool_quarantines_non_object_json() {
+        let (dir, state, _audio_rx) = replay_fixture();
+        let null_file = dir.join("001-null.json");
+        let arr_file = dir.join("002-array.json");
+        std::fs::write(&null_file, b"null").unwrap();
+        std::fs::write(&arr_file, b"[1,2,3]").unwrap();
+
+        replay_spool_from(&dir, &state);
+
+        assert!(!null_file.exists());
+        assert!(!arr_file.exists());
+        assert_eq!(state.pending(), 0);
+        assert!(state.current_summary().is_null());
+        assert!(state.history_entries().is_empty());
+        let quarantined: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(quarantined.len(), 2, "{quarantined:?}");
+        assert!(quarantined.iter().all(|n| n.ends_with(".bad")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

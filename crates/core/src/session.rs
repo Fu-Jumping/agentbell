@@ -114,7 +114,7 @@ pub fn read_hint_file(path: &Path) -> Option<SessionHint> {
     {
         return None;
     }
-    let raw = crate::history_stats::read_bounded_lossy(path, MAX_SESSION_HINT_BYTES)?;
+    let raw = crate::util::read_bounded_string(path, MAX_SESSION_HINT_BYTES).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -245,6 +245,11 @@ mod tests {
         );
         std::fs::write(&big, big_payload).unwrap();
         assert!(read_hint_file(&big).is_none());
+
+        let padded = dir.join("padded.json");
+        let padded_payload = format!("{valid}{}", " ".repeat(300 * 1024));
+        std::fs::write(&padded, padded_payload).unwrap();
+        assert!(read_hint_file(&padded).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

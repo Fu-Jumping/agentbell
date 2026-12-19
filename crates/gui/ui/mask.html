@@ -321,7 +321,7 @@
       const label = agentHandoffLabel(reminder.agent) || handoffLabel(reminder.handoff) || "";
       const openBtn = document.getElementById("open");
       openBtn.textContent = label || tr("btn_open_session");
-      openBtn.style.display = label || reminder.cwd ? "" : "none";
+      openBtn.style.display = label || (reminder.cwd || "").trim() ? "" : "none";
       openBtn.title = label || "";
     }
     window.agentbellLang = function (code) {
@@ -408,7 +408,7 @@
       const label = agentHandoffLabel(reminder.agent) || handoffLabel(reminder.handoff) || "";
       const openBtn = document.getElementById("open");
       openBtn.textContent = label || tr("btn_open_session");
-      openBtn.style.display = label || reminder.cwd ? "" : "none";
+      openBtn.style.display = label || (reminder.cwd || "").trim() ? "" : "none";
       openBtn.title = label || "";
 
       // 进场动画：先摘掉 on 再强制回流，保证每次展示都重新播。

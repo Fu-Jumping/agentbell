@@ -756,7 +756,9 @@
     // 开关关着第一次点击就直接确认（现状行为）；开着时第一次由宿主回推
     // 「进入确认态」把按钮换成「再点一次确认」，2 秒内点第二次宿主才确认
     // 清卡，超时由宿主推送还原。列表的「×」与「全部确认」不在此列。
-    document.getElementById("ack").addEventListener("click", () => invoke("ack_click"));
+    document.getElementById("ack").addEventListener("click", () =>
+      invoke("ack_click", { id: shownId || null })
+    );
     window.agentbellAckArm = function (armed) {
       const btn = document.getElementById("ack");
       btn.textContent = armed ? tr("btn_ack_again") : tr("btn_ack");
@@ -783,12 +785,15 @@
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         // 列表与轻量条模式只收起视图；单卡模式走 ack_click（尊重双击防误触）。
-        invoke(mode === "card" ? "ack_click" : "dismiss_view");
+        invoke(
+          mode === "card" ? "ack_click" : "dismiss_view",
+          mode === "card" ? { id: shownId || null } : undefined
+        );
       } else if (event.key === "Enter" && mode === "card") {
         if (event.target && event.target.closest && event.target.closest("button, a, input, [tabindex]")) {
           return;
         }
-        invoke("ack_click");
+        invoke("ack_click", { id: shownId || null });
       } else if (
         !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing &&
         mode === "card" && event.key && event.key.toLowerCase() === "s"
@@ -876,7 +881,7 @@
       const label = agentHandoffLabel(reminder.agent) || handoffLabel(reminder.handoff) || "";
       const openBtn = document.getElementById("open");
       openBtn.textContent = label || tr("btn_open_project");
-      openBtn.style.display = label || reminder.cwd ? "" : "none";
+      openBtn.style.display = label || (reminder.cwd || "").trim() ? "" : "none";
       openBtn.title = label || "";
 
       cardEl.title = reminder.privacy_masked ? "" : trf("card_session_title", reminder.session_id || "-");

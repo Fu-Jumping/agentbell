@@ -2344,13 +2344,17 @@ impl AppState {
     /// 其余留在待处理列表并顺带切出列表视图接着处理。没有正在展示的卡片时
     /// 按清空全部处理（此时也没有「当前条」可确认）。待处理列表底部的
     /// 「全部确认」按钮仍走 ack_all，不受本项影响。
-    pub fn ack_from_card(&self, reason: &str) {
+    pub fn ack_from_card_for_id(&self, id: Option<&str>, reason: &str) {
         let scope = self.settings.lock_safe().ack_scope;
         match scope {
             AckScope::All => self.ack_all(reason),
             AckScope::Current => {
-                let current_id = self.current.lock_safe().as_ref().map(|r| r.id.clone());
-                match current_id {
+                let target_id = id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| self.current.lock_safe().as_ref().map(|r| r.id.clone()));
+                match target_id {
                     Some(id) => {
                         self.dismiss(&id, reason);
                     }
@@ -2364,16 +2368,21 @@ impl AppState {
     /// 直接确认，确认范围按「知道了范围」设置（默认清空全部，现状行为）；
     /// 开着时按二次确认窗口判定——窗口内第二次点击才确认，否则进入确认态
     /// 并挂 2 秒到点还原定时（代数作废旧定时，与轻量条滑走同一做法）。
+    #[cfg(test)]
     pub fn ack_click(&self) {
+        self.ack_click_for_id(None);
+    }
+
+    pub fn ack_click_for_id(&self, id: Option<&str>) {
         let enabled = self.settings.lock_safe().ack_double_click;
         let now = Instant::now();
         let armed = self.ack_armed_at.lock_safe().take();
         if ack_click_confirms(enabled, armed, now) {
-            self.ack_from_card("ui:ack_double");
+            self.ack_from_card_for_id(id, "ui:ack_double");
             return;
         }
         if !enabled {
-            self.ack_from_card("ui:ack");
+            self.ack_from_card_for_id(id, "ui:ack");
             return;
         }
         // 第一次点击：进入确认态。武装时刻入表、代数 +1，旧还原定时到点发现
@@ -2447,12 +2456,16 @@ impl AppState {
             .map(|r| r.id == id)
             .unwrap_or(false);
         // 只有角落侧的确认才收右下角卡片；自动收起不主动弹出旧列表抢焦点。
-        if is_current && source == UiSource::Card {
-            *lock_or_recover(&self.card_autohide_epoch) += 1;
-            crate::win::hide_card(self);
-            *lock_or_recover(&self.current) = None;
+        if source == UiSource::Card {
             let list_open = *lock_or_recover(&self.card_view) == CardView::List;
-            if reason != "auto-hide" || list_open {
+            if is_current {
+                *lock_or_recover(&self.card_autohide_epoch) += 1;
+                crate::win::hide_card(self);
+                *lock_or_recover(&self.current) = None;
+                if reason != "auto-hide" || list_open {
+                    crate::win::show_pending_list(self);
+                }
+            } else if removed && list_open {
                 crate::win::show_pending_list(self);
             }
         }
@@ -2517,6 +2530,7 @@ impl AppState {
         // 正在展示的是这个会话的卡片（含普通通报卡）：只有角落侧的清卡才把它
         // 收起——人已回到对话，角落卡片让路；主界面侧的清卡不碰角落。
         if source == UiSource::Card {
+            let list_open = *lock_or_recover(&self.card_view) == CardView::List;
             let current_in_session = self
                 .current
                 .lock_safe()
@@ -2530,9 +2544,9 @@ impl AppState {
                 if let Some(id) = current_id {
                     self.collapse(&id, "back_to_chat");
                 }
-                if *lock_or_recover(&self.card_view) == CardView::List {
-                    crate::win::show_pending_list(self);
-                }
+            }
+            if list_open {
+                crate::win::show_pending_list(self);
             }
         }
         // 清单变少即刷新常驻指示三件套（托盘角标/光晕/胶囊）与主界面列表。
@@ -6868,6 +6882,57 @@ mod tests {
         st.dismiss(&shown, "test:hide-first");
         st.ack_click();
         assert_eq!(st.pending(), 0, "无当前条时退回清空全部");
+    }
+
+    #[test]
+    fn ack_click_for_id_targets_selected_reminder_without_wiping_others() {
+        let (st, _audio_rx) = state();
+        st.settings.lock().unwrap().ack_scope = crate::settings::AckScope::Current;
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-id-a", "title_hint": "target-a"
+            }),
+            EventOrigin::Live,
+        );
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-id-b", "title_hint": "target-b"
+            }),
+            EventOrigin::Live,
+        );
+        let items = st.pending_items();
+        assert_eq!(items.len(), 2);
+        let first_id = items[0].id.clone();
+        let second_id = items[1].id.clone();
+        assert_eq!(
+            st.current_summary().get("id").and_then(|v| v.as_str()),
+            Some(second_id.as_str())
+        );
+
+        st.ack_click_for_id(Some(&first_id));
+        let left = st.pending_items();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, second_id);
+
+        // Even when current is None, explicit id must dismiss only that item.
+        st.handle_event(
+            json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-id-c", "title_hint": "target-c"
+            }),
+            EventOrigin::Live,
+        );
+        *st.current.lock().unwrap() = None;
+        let items2 = st.pending_items();
+        assert_eq!(items2.len(), 2);
+        let pick_id = items2[0].id.clone();
+        let keep_id = items2[1].id.clone();
+        st.ack_click_for_id(Some(&pick_id));
+        let left2 = st.pending_items();
+        assert_eq!(left2.len(), 1);
+        assert_eq!(left2[0].id, keep_id);
     }
 
     /// 压制行为纯逻辑：默认静音压住（现状）、照常出声、新卡顶上，三档的

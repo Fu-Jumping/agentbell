@@ -296,6 +296,12 @@ fn replace_file_atomic(tmp: &std::path::Path, dst: &std::path::Path) -> std::io:
 pub fn read_bounded_bytes(path: &std::path::Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "path is not a regular file",
+        ));
+    }
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)?;
@@ -686,5 +692,14 @@ mod tests {
             "found unbounded or raw fs I/O in production code:\n{}",
             violations.join("\n")
         );
+    }
+
+    #[test]
+    fn read_bounded_bytes_rejects_directory() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-bounded-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_bounded_bytes(&dir, 1024).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

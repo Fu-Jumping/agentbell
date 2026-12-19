@@ -3027,7 +3027,10 @@ struct SpoolEntrySummary {
 }
 
 fn is_spool_artifact(p: &Path) -> bool {
-    p.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "bad"))
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+        && matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "bad"))
 }
 
 fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
@@ -3048,10 +3051,14 @@ fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let quarantined = file_path.extension().and_then(|e| e.to_str()) == Some("bad");
-        let size_bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+        let size_bytes = std::fs::symlink_metadata(&file_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
         let parsed: Option<Value> = if !quarantined && size_bytes <= MAX_SPOOL_FILE_BYTES {
-            agentbell_core::history_stats::read_bounded_lossy(&file_path, MAX_SPOOL_FILE_BYTES)
-                .and_then(|raw| serde_json::from_str(&raw).ok())
+            util::read_bounded_string(&file_path, MAX_SPOOL_FILE_BYTES)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .filter(Value::is_object)
         } else {
             None
         };
@@ -3207,14 +3214,21 @@ fn read_tail_lines_filtered(
 ) -> std::io::Result<(usize, Vec<String>)> {
     use std::io::{Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "log path is not a regular file",
+        ));
+    }
+    let len = meta.len();
     let cap = max_bytes.max(1);
     let truncated = len > cap;
     if truncated {
-        file.seek(SeekFrom::End(-(cap as i64)))?;
+        file.seek(SeekFrom::Start(len - cap))?;
     }
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
+    file.take(cap).read_to_end(&mut buf)?;
     let text = String::from_utf8_lossy(&buf);
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     if truncated && !lines.is_empty() {
@@ -3456,20 +3470,11 @@ fn run_logs_cmd(
 
 fn load_settings_json_value(path: &Path) -> Result<(bool, Value), String> {
     const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
+    let buf = match util::read_bounded_bytes(path, MAX_SETTINGS_BYTES) {
+        Ok(buf) => buf,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, json!({}))),
         Err(e) => return Err(e.to_string()),
     };
-    let mut buf = Vec::new();
-    file.take(MAX_SETTINGS_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if buf.len() > MAX_SETTINGS_BYTES as usize {
-        return Err(format!(
-            "settings file too large (>{MAX_SETTINGS_BYTES} bytes)"
-        ));
-    }
     let raw = String::from_utf8(buf).map_err(|e| e.to_string())?;
     let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     Ok((true, val))
@@ -3567,21 +3572,15 @@ fn import_settings_file(src: &Path, dst: &Path, apply: bool) -> Result<(usize, b
         return Ok((key_count, false));
     }
     let mut backed_up = false;
-    if dst.exists() {
-        const MAX_BACKUP_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
-        let bak = dst.with_extension("json.bak");
-        let file = std::fs::File::open(dst).map_err(|e| e.to_string())?;
-        let mut prev = Vec::new();
-        file.take(MAX_BACKUP_SETTINGS_BYTES + 1)
-            .read_to_end(&mut prev)
-            .map_err(|e| e.to_string())?;
-        if prev.len() > MAX_BACKUP_SETTINGS_BYTES as usize {
-            return Err(format!(
-                "existing settings file too large to back up (>{MAX_BACKUP_SETTINGS_BYTES} bytes)"
-            ));
+    const MAX_BACKUP_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
+    match util::read_bounded_bytes(dst, MAX_BACKUP_SETTINGS_BYTES) {
+        Ok(prev) => {
+            let bak = dst.with_extension("json.bak");
+            util::atomic_write(&bak, &prev).map_err(|e| e.to_string())?;
+            backed_up = true;
         }
-        util::atomic_write(&bak, &prev).map_err(|e| e.to_string())?;
-        backed_up = true;
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
     }
     let pretty = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
     util::atomic_write(dst, pretty.as_bytes()).map_err(|e| e.to_string())?;
@@ -4372,5 +4371,18 @@ mod extra_cmd_tests {
         );
         assert_eq!(next_wait_sleep(10, Duration::from_secs(10), 5), None);
         assert_eq!(next_wait_sleep(10, Duration::from_secs(12), 5), None);
+    }
+
+    #[test]
+    fn spool_rejects_non_object_json_and_tail_logs_reject_directory() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-spool-tail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("001-arr.json"), b"[]").unwrap();
+        let items = inspect_spool_dir(&dir);
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].valid_json);
+        assert!(read_tail_lines_filtered(&dir, 10, 4096, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

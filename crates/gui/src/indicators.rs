@@ -230,6 +230,10 @@ fn sync_glow(app: &AppHandle, state: &AppState, enabled: bool, tier: Option<Resi
     }
 }
 
+fn normalize_flash_title(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn sync_capsule(
     app: &AppHandle,
     state: &AppState,
@@ -254,17 +258,18 @@ fn sync_capsule(
     match tier {
         Some(tier) => {
             bump_epoch(&state.capsule_epoch);
+            let flash = normalize_flash_title(flash_title);
             let payload = json!({
                 "tier": tier.key(),
                 "count": count_label(count),
                 "muted": muted,
-                "flash": flash_title,
+                "flash": flash,
             })
             .to_string();
             let _ = window.eval(format!(
                 "window.agentbellCapsule && window.agentbellCapsule({payload});"
             ));
-            if flash_title.is_some() {
+            if flash.is_some() {
                 // 新提醒到达：短暂展开一行标题，到点缩回常驻形态。
                 anchor_capsule(state, &window, CAPSULE_EXPANDED_WIDTH);
                 schedule_capsule_shrink(state);
@@ -485,5 +490,13 @@ mod tests {
             shrink_section.contains("window.agentbellCapsuleShrink"),
             "schedule_capsule_shrink 应在缩窗前调用 window.agentbellCapsuleShrink"
         );
+    }
+
+    #[test]
+    fn normalize_flash_title_ignores_blank_strings() {
+        assert_eq!(normalize_flash_title(None), None);
+        assert_eq!(normalize_flash_title(Some("")), None);
+        assert_eq!(normalize_flash_title(Some("   \t\n ")), None);
+        assert_eq!(normalize_flash_title(Some("  done  ")), Some("done"));
     }
 }

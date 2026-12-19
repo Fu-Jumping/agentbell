@@ -1091,13 +1091,11 @@ pub fn show_pending_list(state: &AppState) {
     // 行内确认与点击行查看（id 定位）都走原始数据。第 2 波：列表行展示数据
     // 按当前语言现场翻译（事件标签、占位助手名与占位项目名）。
     let lang = state.effective_language();
+    let hide = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
     let items: Vec<Reminder> = state
         .pending_items()
         .iter()
-        .map(|reminder| {
-            let hide = crate::state::lock_or_recover(&state.settings).privacy_hide_details;
-            localized_display(&privacy_display_copy(reminder, hide), lang)
-        })
+        .map(|reminder| localized_display(&privacy_display_copy(reminder, hide), lang))
         .collect();
     // 切到列表视图：卡片按钮不可见，二次确认态一并复位（本次任务 2）。
     state.reset_ack_arm();
@@ -1864,9 +1862,10 @@ pub fn ack(
 pub fn ack_click(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
+    id: Option<String>,
 ) -> Result<(), String> {
     require_window_label(&window, "card")?;
-    state.ack_click();
+    state.ack_click_for_id(id.as_deref());
     Ok(())
 }
 
@@ -1895,7 +1894,7 @@ pub fn card_blank_click_inner(state: &AppState, id: Option<String>) {
         CardClickAction::Workspace => open_workspace_inner(state, id),
         // 「确认掉」与卡片「知道了」按钮同一套范围规则（第 1 波）：默认清空
         // 全部（现状），选「仅当前条」时只撤正在展示的这一条。
-        CardClickAction::Ack => state.ack_from_card("ui:card_click"),
+        CardClickAction::Ack => state.ack_from_card_for_id(id.as_deref(), "ui:card_click"),
     }
 }
 
@@ -3179,6 +3178,39 @@ mod tests {
             workspace_open_plan("dsh", "  E:\\proj  "),
             WorkspaceOpen::Directory("E:\\proj".into())
         );
+    }
+
+    #[test]
+    fn card_blank_click_ack_targets_explicit_id_in_current_scope() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let st = AppState::new(tx);
+        {
+            let mut s = st.settings.lock_safe();
+            s.card_click_action = CardClickAction::Ack;
+            s.ack_scope = crate::settings::AckScope::Current;
+        }
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-blank-1", "title_hint": "blank-1"
+            }),
+            crate::state::EventOrigin::Live,
+        );
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event", "agent": "workbuddy", "event": "needs_input",
+                "session_id": "s-blank-2", "title_hint": "blank-2"
+            }),
+            crate::state::EventOrigin::Live,
+        );
+        let items = st.pending_items();
+        assert_eq!(items.len(), 2);
+        let first_id = items[0].id.clone();
+        let second_id = items[1].id.clone();
+        card_blank_click_inner(&st, Some(first_id));
+        let left = st.pending_items();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, second_id);
     }
 
     // ---------------- 防窥模式（第 3 波 card-privacy-hide-details） ----------------

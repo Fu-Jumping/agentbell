@@ -119,6 +119,9 @@ pub fn normalize_project_key(raw: &str) -> String {
 /// 有上限地读取文本文件并宽容解码 UTF-8：防止超大文件或半截坏字节阻断读取。
 pub fn read_bounded_lossy(path: &Path, max_bytes: u64) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut buf = Vec::new();
     file.take(max_bytes).read_to_end(&mut buf).ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())

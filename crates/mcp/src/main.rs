@@ -80,6 +80,13 @@ fn is_valid_request_id(id: &Value) -> bool {
     id.is_string() || id.is_i64() || id.is_u64()
 }
 
+fn request_id_or_null(obj: &serde_json::Map<String, Value>) -> Value {
+    obj.get("id")
+        .filter(|v| is_valid_request_id(v))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 fn rpc_error(id: Value, code: i64, message: String) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -153,13 +160,8 @@ fn process_line(runtime: &tokio::runtime::Runtime, lang: Lang, raw: &str) -> Opt
         ));
     };
     if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        let id = obj
-            .get("id")
-            .filter(|v| is_valid_request_id(v))
-            .cloned()
-            .unwrap_or(Value::Null);
         return Some(rpc_error(
-            id,
+            request_id_or_null(obj),
             -32600,
             t1(Key::McpErrInvalidRequest, lang, "jsonrpc must be \"2.0\""),
         ));
@@ -170,14 +172,14 @@ fn process_line(runtime: &tokio::runtime::Runtime, lang: Lang, raw: &str) -> Opt
             return None;
         }
         return Some(rpc_error(
-            Value::Null,
+            request_id_or_null(obj),
             -32600,
             t1(Key::McpErrInvalidRequest, lang, "missing method"),
         ));
     };
     let Some(method) = method_val.as_str() else {
         return Some(rpc_error(
-            Value::Null,
+            request_id_or_null(obj),
             -32600,
             t1(Key::McpErrInvalidRequest, lang, "method must be a string"),
         ));
@@ -197,7 +199,7 @@ fn process_line(runtime: &tokio::runtime::Runtime, lang: Lang, raw: &str) -> Opt
     let id = id_val.clone();
 
     let params = match obj.get("params") {
-        None => json!({}),
+        None | Some(Value::Null) => json!({}),
         Some(v) if v.is_object() => v.clone(),
         Some(_) => {
             return Some(rpc_error(
@@ -244,9 +246,10 @@ fn dispatch(
             let name = params
                 .get("name")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
                 .ok_or((-32602, t(Key::McpErrMissingCallName, lang).to_string()))?;
             let args = match params.get("arguments") {
-                None => json!({}),
+                None | Some(Value::Null) => json!({}),
                 Some(v) if v.is_object() => v.clone(),
                 Some(_) => {
                     return Err((
@@ -643,8 +646,11 @@ fn run_activity_stats_from(
     args: &Value,
 ) -> Result<Value, (i64, String)> {
     let days = parse_optional_u64_range(lang, args, "days", 1, 90)?.unwrap_or(7) as u32;
-    let format = optional_string_arg(lang, args, "format")?.unwrap_or("json");
-    if !matches!(format, "json" | "markdown") {
+    let format = optional_string_arg(lang, args, "format")?
+        .unwrap_or("json")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(format.as_str(), "json" | "markdown") {
         return Err((
             -32602,
             t1(
@@ -682,9 +688,15 @@ fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, Str
         .filter(|s| !s.is_empty())
         .unwrap_or("generic");
     let agent = util::truncate(agent, MAX_ID_FIELD_LEN);
-    let event = optional_string_arg(lang, args, "event")?.unwrap_or("completed");
-    if !matches!(event, "completed" | "needs_input" | "error" | "notify") {
-        return Err((-32602, t1(Key::McpErrUnsupportedEvent, lang, event)));
+    let event = optional_string_arg(lang, args, "event")?
+        .unwrap_or("completed")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        event.as_str(),
+        "completed" | "needs_input" | "error" | "notify"
+    ) {
+        return Err((-32602, t1(Key::McpErrUnsupportedEvent, lang, &event)));
     }
     let session_id = optional_string_arg(lang, args, "session_id")?
         .map(str::trim)
@@ -713,13 +725,13 @@ fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, Str
         .map(|s| util::truncate(&util::clean_text(s), 200))
         .filter(|s| !s.is_empty());
 
-    let mut ev = Event::new(&agent, event, "mcp");
+    let mut ev = Event::new(&agent, &event, "mcp");
     ev.session_id = session_id;
     ev.cwd = cwd;
     ev.title_hint = Some(title);
     ev.message = message;
     ev.pid = Some(std::process::id());
-    Ok((ev, level_for(event)))
+    Ok((ev, level_for(&event)))
 }
 
 fn format_list_pending_result(status: &Value) -> Value {
@@ -1320,5 +1332,82 @@ mod tests {
         assert_eq!(defaults["snoozed"], 0);
         assert_eq!(defaults["snoozed_items"], json!([]));
         assert_eq!(defaults["muted"], false);
+    }
+
+    #[test]
+    fn jsonrpc_echoes_id_accepts_null_params_and_normalizes_event_and_format() {
+        let rt = test_rt();
+        let bad_method =
+            process_line(&rt, Lang::En, r#"{"jsonrpc":"2.0","id":7,"method":42}"#).unwrap();
+        assert_eq!(bad_method["error"]["code"], -32600);
+        assert_eq!(bad_method["id"], 7);
+
+        let missing_method =
+            process_line(&rt, Lang::En, r#"{"jsonrpc":"2.0","id":"req-8"}"#).unwrap();
+        assert_eq!(missing_method["error"]["code"], -32600);
+        assert_eq!(missing_method["id"], "req-8");
+
+        let ping_null = process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","id":9,"method":"ping","params":null}"#,
+        )
+        .unwrap();
+        assert!(ping_null.get("result").is_some(), "{ping_null}");
+
+        let list_null = process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/list","params":null}"#,
+        )
+        .unwrap();
+        assert_eq!(list_null["result"]["tools"].as_array().unwrap().len(), 12);
+
+        let blank_name = process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"   "}}"#,
+        )
+        .unwrap();
+        assert_eq!(blank_name["error"]["code"], -32602);
+
+        let null_args = process_line(
+            &rt,
+            Lang::En,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"recent_history","arguments":null}}"#,
+        )
+        .unwrap();
+        assert!(null_args.get("error").is_none(), "{null_args}");
+
+        let (ev1, lvl1) =
+            build_notify_event(Lang::En, &json!({"title": "ok", "event": " Completed "})).unwrap();
+        assert_eq!(ev1.event, "completed");
+        assert_eq!(lvl1, 1);
+
+        let (ev2, lvl2) =
+            build_notify_event(Lang::En, &json!({"title": "ask", "event": "NEEDS_INPUT"})).unwrap();
+        assert_eq!(ev2.event, "needs_input");
+        assert_eq!(lvl2, 2);
+
+        let dir = std::env::temp_dir().join(format!("agentbell-mcp-norm-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("reminders.jsonl");
+        let rec = json!({
+            "id": "n1",
+            "agent": "codex",
+            "event": "completed",
+            "level": 1,
+            "title": "done",
+            "cwd": r"E:\work\demo",
+            "project": "demo",
+            "occurred_at": "2026-12-19T12:00:00+08:00",
+        });
+        std::fs::write(&file, format!("{rec}\n")).unwrap();
+        let md =
+            run_activity_stats_from(&file, Lang::En, &json!({"format": " Markdown "})).unwrap();
+        assert!(md.is_string());
+        let js = run_activity_stats_from(&file, Lang::En, &json!({"format": "JSON"})).unwrap();
+        assert!(js.is_object());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1903,6 +1903,7 @@ pub async fn connected_agents(
     // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
     // 不读真实历史。
     let path = crate::state::lock_or_recover(&state.history_file).clone();
+    let lang = state.effective_language();
     let extra: Vec<String> = {
         let settings = crate::state::lock_or_recover(&state.settings);
         let mut extra = settings.muted_agents.clone();
@@ -1915,7 +1916,10 @@ pub async fn connected_agents(
     Ok(merge_known_agents(seen, extra)
         .into_iter()
         .map(|id| AgentInfo {
-            name: agentbell_core::event::agent_display_name(&id).to_string(),
+            name: agentbell_core::i18n::translate_agent_name(
+                lang,
+                agentbell_core::event::agent_display_name(&id),
+            ),
             id,
         })
         .collect())

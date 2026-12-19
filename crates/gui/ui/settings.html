@@ -5963,12 +5963,22 @@
     }
     const list = Array.isArray(data.integrations) ? data.integrations : [];
     const pills = [];
+    const INTEGRATION_LABELS = {
+      zcode: "ZCode",
+      codex: "Codex",
+      claudecode: "Claude Code",
+      workbuddy: "WorkBuddy",
+      qodercn: "Qoder CN",
+      trae: "Trae",
+      dsh: "DSH",
+    };
     if (list.length === 0) {
       pills.push('<span class="ov-pill">' + esc(tr("health_integrations_none")) + '</span>');
     } else {
       pills.push('<span class="ov-act-label">' + esc(tr("health_integrations")) + '</span>');
       for (const name of list) {
-        pills.push('<span class="ov-pill">' + esc(String(name)) + '</span>');
+        const key = String(name);
+        pills.push('<span class="ov-pill">' + esc(INTEGRATION_LABELS[key] || key) + '</span>');
       }
     }
     pills.push('<span class="ov-pill">' + esc(data.autostart ? tr("health_autostart_on") : tr("health_autostart_off")) + '</span>');

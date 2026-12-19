@@ -57,11 +57,27 @@ pub fn append_to(path: &Path, reminder: &Reminder) {
 /// 新提醒不会被写花；文件不存在或没有条目时返回 0，不做无谓的改写。
 /// 只清内容不删文件：后续追加照常落回同一份文件，回看视图立即变空。
 pub fn clear_file(path: &Path) -> usize {
+    clear_file_with_limit(path, agentbell_core::history_stats::MAX_HISTORY_READ_BYTES)
+}
+
+fn clear_file_with_limit(path: &Path, max_read_bytes: u64) -> usize {
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
-        path,
-        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
-    ) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(path, max_read_bytes) else {
+        // 文件超过读取上限时仍然允许原子清空，避免用户被超大留底卡住无法清理。
+        let oversized = std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_file() && m.len() > 0)
+            .unwrap_or(false);
+        if oversized {
+            match agentbell_core::util::atomic_write(path, b"") {
+                Ok(()) => {
+                    crate::pipe::log("history cleared oversized file");
+                    return 1;
+                }
+                Err(err) => {
+                    crate::pipe::log(&format!("history clear failed: {err}"));
+                }
+            }
+        }
         return 0;
     };
     let count = raw.lines().filter(|line| !line.trim().is_empty()).count();
@@ -111,12 +127,16 @@ pub fn all_entries(path: &Path) -> Vec<Reminder> {
 
 /// 按 id 找回一条历史记录（历史回看里点击条目回到对应对话时用）。
 pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
+    if id.is_empty() {
+        return None;
+    }
     let raw = agentbell_core::history_stats::read_bounded_lossy(
         path,
         agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
     )?;
     raw.lines()
-        .filter(|line| !line.trim().is_empty())
+        .rev()
+        .filter(|line| !line.trim().is_empty() && line.contains(id))
         .filter_map(|line| serde_json::from_str::<Reminder>(line).ok())
         .find(|reminder| reminder.id == id)
 }
@@ -953,6 +973,40 @@ mod tests {
 
         assert_eq!(clear_file(&path), 1);
         assert!(all_entries(&path).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_file_with_limit_still_clears_oversized_file() {
+        let path = temp_file("clear-oversized");
+        let dir = path.parent().unwrap().to_path_buf();
+        let payload = "x".repeat(128);
+        std::fs::write(&path, payload).unwrap();
+
+        assert_eq!(clear_file_with_limit(&path, 32), 1);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(clear_file_with_limit(&path, 32), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_in_returns_newest_match_and_ignores_empty_id() {
+        let path = temp_file("find-newest");
+        let dir = path.parent().unwrap().to_path_buf();
+        let mut first = reminder("dup-id", "codex", "2026-12-19T09:00:00+08:00");
+        first.title = "旧版本".into();
+        let other = reminder("other-id", "zcode", "2026-12-19T09:05:00+08:00");
+        let mut second = reminder("dup-id", "codex", "2026-12-19T09:10:00+08:00");
+        second.title = "新版本".into();
+        append_to(&path, &first);
+        append_to(&path, &other);
+        append_to(&path, &second);
+
+        assert!(find_in(&path, "").is_none());
+        let found = find_in(&path, "dup-id").unwrap();
+        assert_eq!(found.title, "新版本");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

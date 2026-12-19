@@ -211,7 +211,7 @@ pub fn filter_history_page(
     });
     let total = items.len();
     let start = (offset as usize).min(total);
-    let end = (start + limit.max(1) as usize).min(total);
+    let end = start.saturating_add(limit.max(1) as usize).min(total);
     (items[start..end].to_vec(), total)
 }
 
@@ -413,7 +413,10 @@ pub fn summarize_agents_projects_lang(
                 .collect();
             json!({
                 "id": id,
-                "name": agentbell_core::event::agent_display_name(id),
+                "name": agentbell_core::i18n::translate_agent_name(
+                    lang,
+                    agentbell_core::event::agent_display_name(id),
+                ),
                 "pending": pend.len(),
                 "muted": muted,
                 "last_at": last_at,
@@ -864,6 +867,11 @@ pub async fn main_activity_stats_inner(state: &AppState, days: Option<u32>) -> V
             })
         })
         .collect();
+    let top_projects = if privacy {
+        Vec::new()
+    } else {
+        stats.top_projects
+    };
     json!({
         "days": stats.days,
         "total": stats.total,
@@ -871,7 +879,7 @@ pub async fn main_activity_stats_inner(state: &AppState, days: Option<u32>) -> V
         "by_level": stats.by_level,
         "daily": stats.daily,
         "top_agents": top_agents,
-        "top_projects": stats.top_projects,
+        "top_projects": top_projects,
         "peak_hour": stats.peak_hour,
         "privacy": privacy,
     })
@@ -1065,6 +1073,9 @@ pub async fn main_repair_history_inner(state: &AppState) -> Result<Value, String
         plan.empty_removed,
         plan.backed_up
     ));
+    if plan.corrupt_removed + plan.expired_removed + plan.empty_removed > 0 {
+        crate::win::main_refresh(state, "reminder");
+    }
     serde_json::to_value(plan).map_err(|e| e.to_string())
 }
 
@@ -2159,6 +2170,60 @@ mod tests {
         assert_eq!(w2["woken"], 1);
         assert_eq!(w2["snoozed"], 0);
         assert_eq!(w2["pending"], 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn main_activity_stats_redacts_top_projects_in_privacy_mode_and_localizes_generic_agent()
+    {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-mainui-privacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("reminders.jsonl");
+        let now = chrono::Local::now().to_rfc3339();
+        let line = json!({
+            "id": "p1",
+            "agent": "generic",
+            "event": "completed",
+            "level": 1,
+            "title": "secret task",
+            "cwd": r"E:\work\secret-proj",
+            "project": "secret-proj",
+            "occurred_at": now,
+        });
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+
+        let st = state();
+        *st.history_file.lock().unwrap() = file;
+        st.settings.lock().unwrap().privacy_hide_details = true;
+        let out = main_activity_stats_inner(&st, Some(7)).await;
+        assert_eq!(out["privacy"], true);
+        assert_eq!(out["total"], 1);
+        assert_eq!(out["today"], 1);
+        assert_eq!(out["top_agents"].as_array().unwrap().len(), 1);
+        assert!(out["top_projects"].as_array().unwrap().is_empty());
+
+        let grouped = summarize_agents_projects_lang(
+            vec![
+                reminder("g1", "generic", r"E:\work\a", 1, "one"),
+                reminder("c1", "codex", r"E:\work\b", 1, "two"),
+            ],
+            Vec::new(),
+            &[],
+            &[],
+            3,
+            agentbell_core::i18n::Lang::En,
+        );
+        let agents = grouped["agents"].as_array().unwrap();
+        let generic_name = agents.iter().find(|a| a["id"] == "generic").unwrap()["name"]
+            .as_str()
+            .unwrap();
+        let codex_name = agents.iter().find(|a| a["id"] == "codex").unwrap()["name"]
+            .as_str()
+            .unwrap();
+        assert_eq!(generic_name, "Generic");
+        assert_eq!(codex_name, "Codex");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

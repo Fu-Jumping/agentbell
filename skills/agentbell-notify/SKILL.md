@@ -31,6 +31,8 @@ Installing into WorkBuddy and ZCode registers an `agentbell` MCP service. In Wor
 | `meeting` | Start or end meeting mode (0 turns off): silences voice and softens sounds | `minutes` (default 60) |
 | `snooze` | Temporarily hide and re-alert the current or specified reminder later | `id` (optional), `minutes` (default 5, 1..1440) |
 | `wake_snoozed` | Wake one snoozed reminder or all snoozed reminders immediately | `id` (optional; omits to wake all) |
+| `recent_history` | Read and filter local reminder history offline (newest first; no daemon needed) | `days` (1..90), `agent`, `project`, `keyword`, `limit` (1..100, default 20) |
+| `activity_stats` | Summarize local reminder activity offline as JSON or Markdown digest (no daemon needed) | `days` (1..90, default 7), `format` (`json` or `markdown`, default `json`) |
 
 Example of `notify`:
 

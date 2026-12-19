@@ -93,8 +93,9 @@ pub fn store(src: &Path, lang: Lang) -> Result<PathBuf, String> {
     store_into(src, &sounds_dir(), lang)
 }
 
-/// 生成带短哈希前缀的安全副本名：不同目录里的同名音频互不覆盖，也不影响多槽位同时使用。
-fn safe_stored_name(src: &Path) -> Result<String, ()> {
+/// 生成带短哈希前缀的安全副本名：不同目录里的同名音频互不覆盖，也不影响多槽位同时使用；
+/// 对超长文件名主干截断至 80 字符并保留扩展名。
+fn safe_stored_name_from_bytes(src: &Path, bytes: &[u8]) -> Result<String, ()> {
     let raw_name = src.file_name().ok_or(())?.to_string_lossy();
     let sanitized: String = raw_name
         .chars()
@@ -109,16 +110,21 @@ fn safe_stored_name(src: &Path) -> Result<String, ()> {
     if sanitized.is_empty() {
         return Err(());
     }
+    let trimmed_name = if let Some(dot) = sanitized.rfind('.') {
+        let stem: String = sanitized[..dot].chars().take(80).collect();
+        let ext = &sanitized[dot..];
+        format!("{stem}{ext}")
+    } else {
+        sanitized.chars().take(80).collect()
+    };
     // 使用轻量 FNV-1a 64 位哈希做内容区分，不引入新依赖。
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    if let Ok(bytes) = std::fs::read(src) {
-        for b in bytes {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
+    for b in bytes {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     let short = format!("{:08x}", (hash >> 32) as u32);
-    Ok(format!("{short}-{sanitized}"))
+    Ok(format!("{short}-{trimmed_name}"))
 }
 
 /// 复制到 `dir`，不再盲删同目录里的其他提示音——多个槽位（全局/分事件/按助手）
@@ -132,10 +138,11 @@ fn store_into(src: &Path, dir: &Path, lang: Lang) -> Result<PathBuf, String> {
             return Ok(src.to_path_buf());
         }
     }
-    let name = safe_stored_name(src).map_err(|_| t(Key::SndBadName, lang).to_string())?;
+    let bytes = std::fs::read(src).map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
+    let name = safe_stored_name_from_bytes(src, &bytes)
+        .map_err(|_| t(Key::SndBadName, lang).to_string())?;
     let target = dir.join(name);
     if !same_file(src, &target) {
-        let bytes = std::fs::read(src).map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
         agentbell_core::util::atomic_write(&target, &bytes)
             .map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
     }
@@ -422,5 +429,21 @@ mod tests {
             CoUninitialize();
         }
         assert!(problem.is_none(), "{}", problem.unwrap_or_default());
+    }
+
+    #[test]
+    fn store_truncates_overlong_filename_and_preserves_extension() {
+        let src_dir = temp_dir("long-src");
+        let dst_dir = temp_dir("long-dst");
+        let long_name = format!("{}.mp3", "a".repeat(120));
+        let src = write_file(&src_dir, &long_name, b"ID3-long-audio");
+        let stored = store_into(&src, &dst_dir, Lang::En).unwrap();
+        let file_name = stored.file_name().unwrap().to_string_lossy();
+        assert!(file_name.ends_with(".mp3"), "{file_name}");
+        // 8-char hash + '-' + 80-char stem + '.mp3' = 93
+        assert_eq!(file_name.len(), 93, "{file_name}");
+        assert_eq!(std::fs::read(&stored).unwrap(), b"ID3-long-audio");
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }

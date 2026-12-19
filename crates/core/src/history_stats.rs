@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-const MAX_HISTORY_READ_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_HISTORY_READ_BYTES: u64 = 64 * 1024 * 1024;
 const TOP_LIMIT: usize = 5;
 const DIGEST_PROJECT_ITEM_LIMIT: usize = 20;
 
@@ -116,20 +116,19 @@ pub fn normalize_project_key(raw: &str) -> String {
     }
 }
 
+/// 有上限地读取文本文件并宽容解码 UTF-8：防止超大文件或半截坏字节阻断读取。
+pub fn read_bounded_lossy(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(max_bytes).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 /// 有上限地读取 `reminders.jsonl`：跳过空行与损坏行，按文件写入顺序（旧→新）返回。
 pub fn read_history_records(path: &Path) -> Vec<HistoryRecord> {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Some(raw) = read_bounded_lossy(path, MAX_HISTORY_READ_BYTES) else {
         return Vec::new();
     };
-    let mut buf = Vec::new();
-    if file
-        .take(MAX_HISTORY_READ_BYTES)
-        .read_to_end(&mut buf)
-        .is_err()
-    {
-        return Vec::new();
-    }
-    let raw = String::from_utf8_lossy(&buf);
     raw.lines()
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<HistoryRecord>(line).ok())
@@ -856,6 +855,31 @@ pub fn render_markdown_digest(
     out
 }
 
+/// 按当前本机时间离线读取并筛选历史记录，返回 `(匹配总数, 截断后的最新条目)`。
+pub fn query_history_now(
+    path: &Path,
+    filter: &HistoryFilter<'_>,
+    limit: usize,
+) -> (usize, Vec<HistoryRecord>) {
+    let records = read_history_records(path);
+    let filtered = filter_records(records, filter, Local::now());
+    let total = filtered.len();
+    let shown = filtered.into_iter().take(limit).collect();
+    (total, shown)
+}
+
+/// 按当前本机时间离线计算最近 `days` 天的提醒活跃度。
+pub fn activity_stats_now(path: &Path, days: u32) -> ActivityStats {
+    let records = read_history_records(path);
+    compute_activity_stats(&records, days, Local::now())
+}
+
+/// 按当前本机时间离线生成最近 `days` 天的五语 Markdown 提醒摘要。
+pub fn render_digest_now(path: &Path, days: u32, lang: Lang) -> String {
+    let records = read_history_records(path);
+    render_markdown_digest(&records, days, Local::now(), lang)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1246,6 +1270,27 @@ mod tests {
         assert_eq!(recheck.corrupt_removed, 0);
         assert_eq!(recheck.expired_removed, 0);
         assert_eq!(recheck.empty_removed, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_bounded_lossy_handles_missing_truncation_and_bad_utf8() {
+        let dir = std::env::temp_dir().join(format!("agentbell-bounded-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_bounded_lossy(&dir.join("missing.txt"), 64).is_none());
+
+        let path = dir.join("sample.txt");
+        let raw = b"ok\xff\xfe0123456789";
+        std::fs::write(&path, raw).unwrap();
+        let full = read_bounded_lossy(&path, 64).unwrap();
+        assert!(full.starts_with("ok"));
+        assert!(full.contains("0123456789"));
+        assert!(full.contains('\u{fffd}'));
+
+        let clipped = read_bounded_lossy(&path, 6).unwrap();
+        assert_eq!(clipped.len(), "ok\u{fffd}\u{fffd}01".len());
+        assert!(clipped.ends_with("01"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

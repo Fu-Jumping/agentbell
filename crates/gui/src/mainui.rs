@@ -890,23 +890,38 @@ pub async fn main_activity_stats(
 
 // ---------------- 概览 · 本机状态与接入健康 ----------------
 
+const MAX_HEALTH_MARKER_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SCAN_DEPTH: usize = 8;
+
 fn file_contains_marker(path: &std::path::Path, marker: &str) -> bool {
-    std::fs::read_to_string(path)
+    agentbell_core::history_stats::read_bounded_lossy(path, MAX_HEALTH_MARKER_BYTES)
         .map(|s| s.contains(marker))
         .unwrap_or(false)
 }
 
 fn count_files_in(dir: &std::path::Path) -> usize {
+    count_files_in_depth(dir, 0)
+}
+
+fn count_files_in_depth(dir: &std::path::Path, depth: usize) -> usize {
+    if depth > MAX_SCAN_DEPTH {
+        return 0;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
     let mut count = 0usize;
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_file() {
             count += 1;
-        } else if path.is_dir() {
-            count += count_files_in(&path);
+        } else if ft.is_dir() && depth < MAX_SCAN_DEPTH {
+            count += count_files_in_depth(&entry.path(), depth + 1);
         }
     }
     count
@@ -991,31 +1006,32 @@ pub async fn main_health_summary_inner(state: &AppState) -> Value {
         let integrations = detect_installed_integrations(home.as_deref(), &data_dir);
         let trae_cc_overlap =
             integrations.contains(&"trae") && integrations.contains(&"claudecode");
-        let history_records =
-            agentbell_core::history_stats::read_history_records(&history_path).len();
+        let integrity = agentbell_core::history_stats::inspect_history_integrity(&history_path);
         let backup_files = count_files_in(&data_dir.join("backups"));
         let spool_files = count_files_in(&data_dir.join("spool"));
         let custom_sounds = count_files_in(&data_dir.join("sounds"));
         (
             integrations,
             trae_cc_overlap,
-            history_records,
+            integrity.valid_records,
+            integrity.invalid_lines,
             backup_files,
             spool_files,
             custom_sounds,
         )
     })
     .await
-    .unwrap_or_else(|_| (Vec::new(), false, 0, 0, 0, 0));
+    .unwrap_or_else(|_| (Vec::new(), false, 0, 0, 0, 0, 0));
 
     json!({
         "integrations": summary.0,
         "trae_cc_overlap": summary.1,
         "autostart": autostart,
         "history_records": summary.2,
-        "backup_files": summary.3,
-        "spool_files": summary.4,
-        "custom_sounds": summary.5,
+        "history_invalid_lines": summary.3,
+        "backup_files": summary.4,
+        "spool_files": summary.5,
+        "custom_sounds": summary.6,
         "snoozed": snoozed,
         "data_dir": data_dir_str,
     })
@@ -1028,6 +1044,37 @@ pub async fn main_health_summary(
 ) -> Result<Value, String> {
     crate::win::require_settings_window(&window)?;
     Ok(main_health_summary_inner(state.inner().as_ref()).await)
+}
+
+pub async fn main_repair_history_inner(state: &AppState) -> Result<Value, String> {
+    let history_path = crate::state::lock_or_recover(&state.history_file).clone();
+    let keep_days = {
+        let days = crate::state::lock_or_recover(&state.settings).history_keep_days;
+        (days > 0).then_some(days)
+    };
+    let plan = tauri::async_runtime::spawn_blocking(move || {
+        crate::history::repair_file(&history_path, keep_days)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    crate::pipe::log(&format!(
+        "history repaired kept={} corrupt={} expired={} empty={} backed_up={}",
+        plan.kept_records,
+        plan.corrupt_removed,
+        plan.expired_removed,
+        plan.empty_removed,
+        plan.backed_up
+    ));
+    serde_json::to_value(plan).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn main_repair_history(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<Value, String> {
+    crate::win::require_settings_window(&window)?;
+    main_repair_history_inner(state.inner().as_ref()).await
 }
 
 #[cfg(test)]
@@ -1936,6 +1983,41 @@ mod tests {
         assert!(out["integrations"].is_array());
         assert!(out["data_dir"].is_string());
         assert_eq!(out["snoozed"], 0);
+        assert_eq!(out["history_invalid_lines"], 0);
+
+        let mut deep = dir.join("depth");
+        for i in 0..=MAX_SCAN_DEPTH + 2 {
+            deep = deep.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("too-deep.txt"), "x").unwrap();
+        assert_eq!(count_files_in(&dir.join("depth")), 0);
+
+        let hist = dir.join("reminders.jsonl");
+        let valid = serde_json::json!({
+            "id": "r1",
+            "agent": "codex",
+            "event": "completed",
+            "level": 1,
+            "occurred_at": chrono::Local::now().to_rfc3339(),
+        });
+        std::fs::write(&hist, format!("{valid}\n\n{{broken\n")).unwrap();
+        *st.history_file.lock().unwrap() = hist.clone();
+        *st.settings.lock().unwrap() = crate::settings::Settings::default();
+        let before = main_health_summary_inner(&st).await;
+        assert_eq!(before["history_records"], 1);
+        assert_eq!(before["history_invalid_lines"], 1);
+
+        let repaired = main_repair_history_inner(&st).await.unwrap();
+        assert_eq!(repaired["kept_records"], 1);
+        assert_eq!(repaired["corrupt_removed"], 1);
+        assert_eq!(repaired["empty_removed"], 1);
+        assert_eq!(repaired["backed_up"], true);
+        assert!(dir.join("reminders.jsonl.bak").exists());
+
+        let after = main_health_summary_inner(&st).await;
+        assert_eq!(after["history_records"], 1);
+        assert_eq!(after["history_invalid_lines"], 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

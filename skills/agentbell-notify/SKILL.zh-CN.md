@@ -31,6 +31,8 @@ WorkBuddy 与 ZCode 接入时会登记 `agentbell` MCP 服务。WorkBuddy 中工
 | `meeting` | 开启或关闭会议模式（0 关闭）：静音语音并减轻提示音 | `minutes`（缺省 60） |
 | `snooze` | 暂时收起当前或指定提醒，到点后重新提醒 | `id`（可选）、`minutes`（缺省 5，范围 1..1440） |
 | `wake_snoozed` | 立即唤醒指定或全部已延后提醒 | `id`（可选；不填则唤醒全部） |
+| `recent_history` | 离线读取并筛选本机提醒历史（最新在前，无需后台运行） | `days`（1..90）、`agent`、`project`、`keyword`、`limit`（1..100，默认 20） |
+| `activity_stats` | 离线汇总本机提醒活跃度（JSON 或 Markdown 摘要，无需后台运行） | `days`（1..90，默认 7）、`format`（`json` 或 `markdown`，默认 `json`） |
 
 `notify` 示例：
 

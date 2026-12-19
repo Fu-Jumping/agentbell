@@ -1412,6 +1412,10 @@
                     <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
                     <span data-i18n="act_export_md">导出摘要</span>
                   </button>
+                  <button type="button" class="ghost mini btn-ico" id="histRepairBtn" title="清理历史记录中的空行、损坏行与过期记录（会自动备份原文）" data-i18n-title="list_repair_title">
+                    <svg class="icon" aria-hidden="true"><use href="#i-restore"/></svg>
+                    <span data-i18n="act_repair_history">修复历史</span>
+                  </button>
                   <button type="button" class="ghost mini btn-ico" id="histClearBtn" title="清空全部历史留底（需二次确认）" data-i18n-title="list_clear_title">
                     <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
                     <span data-i18n="act_clear_history">清空历史</span>
@@ -2390,6 +2394,12 @@
       "health_autostart_on": "开机自启：已开启", "health_autostart_off": "开机自启：未开启",
       "health_history": "历史记录", "health_backups": "配置备份", "health_spool": "待补发事件", "health_sounds": "自定义音效", "health_snoozed": "暂缓中",
       "act_export_md": "导出摘要", "list_export_md_title": "把最近 30 天提醒导出成 Markdown 摘要文件",
+      "health_history_corrupt_warn": "检测到 {} 行损坏的历史记录，可一键修复并自动备份原文件",
+      "act_repair_history": "修复历史", "list_repair_title": "清理历史记录中的空行、损坏行与过期记录（会自动备份原文）",
+      "dlg_repair_hist_title": "修复历史记录？", "dlg_repair_hist_body": "将清理空行、损坏行以及超出保留天数的记录；修改前会先把原文件备份为 reminders.jsonl.bak。", "dlg_repair_ok": "立即修复",
+      "repair_hist_clean": "历史记录很整洁（保留 {} 条，无需清理）",
+      "repair_hist_done": "修复完成：保留 {} 条，已移除 {} 行（已备份原文）",
+      "repair_hist_fail": "修复历史失败：",
       "preset_label": "场景预设", "preset_hint": "一键调整提醒节奏；保留语言、位置、自启、自定义音频与静音名单。",
       "preset_balanced": "均衡", "preset_focus": "专注", "preset_loud": "强提醒", "preset_presentation": "演示防窥",
       "preset_applied": "已应用预设：{}", "preset_fail": "应用预设失败：",
@@ -2555,6 +2565,12 @@
       "health_autostart_on": "開機自啟：已開啟", "health_autostart_off": "開機自啟：未開啟",
       "health_history": "歷史紀錄", "health_backups": "設定備份", "health_spool": "待補發事件", "health_sounds": "自訂音效", "health_snoozed": "暫緩中",
       "act_export_md": "匯出摘要", "list_export_md_title": "把最近 30 天提醒匯出成 Markdown 摘要檔案",
+      "health_history_corrupt_warn": "檢測到 {} 行損壞的歷史紀錄，可一鍵修復並自動備份原檔案",
+      "act_repair_history": "修復歷史", "list_repair_title": "清理歷史紀錄中的空行、損壞行與過期紀錄（會自動備份原文）",
+      "dlg_repair_hist_title": "修復歷史紀錄？", "dlg_repair_hist_body": "將清理空行、損壞行以及超出保留天數的紀錄；修改前會先把原檔案備份為 reminders.jsonl.bak。", "dlg_repair_ok": "立即修復",
+      "repair_hist_clean": "歷史紀錄很整潔（保留 {} 筆，無需清理）",
+      "repair_hist_done": "修復完成：保留 {} 筆，已移除 {} 行（已備份原文）",
+      "repair_hist_fail": "修復歷史失敗：",
       "preset_label": "場景預設", "preset_hint": "一鍵調整提醒節奏；保留語言、位置、自啟、自訂音訊與靜音名單。",
       "preset_balanced": "均衡", "preset_focus": "專注", "preset_loud": "強提醒", "preset_presentation": "簡報防窺",
       "preset_applied": "已套用預設：{}", "preset_fail": "套用預設失敗：",
@@ -2720,6 +2736,12 @@
       "health_autostart_on": "Autostart: On", "health_autostart_off": "Autostart: Off",
       "health_history": "History", "health_backups": "Backups", "health_spool": "Spooled", "health_sounds": "Custom sounds", "health_snoozed": "Snoozed",
       "act_export_md": "Export digest", "list_export_md_title": "Export the last 30 days as a Markdown digest",
+      "health_history_corrupt_warn": "Found {} corrupted history line(s); repair to clean up with automatic backup",
+      "act_repair_history": "Repair history", "list_repair_title": "Remove empty, corrupted, and expired lines (backs up original automatically)",
+      "dlg_repair_hist_title": "Repair history file?", "dlg_repair_hist_body": "Empty, corrupted, and expired lines will be removed. The original file is backed up to reminders.jsonl.bak first.", "dlg_repair_ok": "Repair now",
+      "repair_hist_clean": "History is already clean ({} kept; nothing removed)",
+      "repair_hist_done": "Repair complete: kept {}, removed {} line(s) (backup saved)",
+      "repair_hist_fail": "History repair failed: ",
       "preset_label": "Scenario presets", "preset_hint": "Quickly switch alert pacing while keeping language, position, autostart, custom audio, and mute lists.",
       "preset_balanced": "Balanced", "preset_focus": "Focus", "preset_loud": "Loud", "preset_presentation": "Presentation",
       "preset_applied": "Preset applied: {}", "preset_fail": "Failed to apply preset: ",
@@ -2812,6 +2834,12 @@
       "health_autostart_on": "自動起動：オン", "health_autostart_off": "自動起動：オフ",
       "health_history": "履歴", "health_backups": "バックアップ", "health_spool": "未送出", "health_sounds": "カスタム音", "health_snoozed": "スヌーズ中",
       "act_export_md": "サマリー出力", "list_export_md_title": "直近 30 日間を Markdown サマリーとして書き出し",
+      "health_history_corrupt_warn": "破損した履歴行が {} 件見つかりました。自動バックアップ付きで修復できます",
+      "act_repair_history": "履歴を修復", "list_repair_title": "空行・破損行・期限切れ記録を整理します（元ファイルは自動バックアップ）",
+      "dlg_repair_hist_title": "履歴ファイルを修復しますか？", "dlg_repair_hist_body": "空行・破損行・保持期間を超えた記録を削除します。変更前に reminders.jsonl.bak へ退避されます。", "dlg_repair_ok": "今すぐ修復",
+      "repair_hist_clean": "履歴はきれいな状態です（保持 {} 件、削除なし）",
+      "repair_hist_done": "修復完了：保持 {} 件、削除 {} 行（バックアップ済み）",
+      "repair_hist_fail": "履歴の修復に失敗しました：",
       "preset_label": "シナリオプリセット", "preset_hint": "言語・位置・自動起動・カスタム音・ミュート一覧を保ったまま通知リズムを切り替えます。",
       "preset_balanced": "バランス", "preset_focus": "集中", "preset_loud": "強め", "preset_presentation": "プレゼン",
       "preset_applied": "プリセットを適用：{}", "preset_fail": "プリセット適用に失敗：",
@@ -2904,6 +2932,12 @@
       "health_autostart_on": "Inicio automático: Sí", "health_autostart_off": "Inicio automático: No",
       "health_history": "Historial", "health_backups": "Copias", "health_spool": "Pendientes de envío", "health_sounds": "Sonidos propios", "health_snoozed": "Pospuestos",
       "act_export_md": "Exportar resumen", "list_export_md_title": "Exportar los últimos 30 días como resumen Markdown",
+      "health_history_corrupt_warn": "Se detectaron {} línea(s) dañada(s) en el historial; puedes repararlas con respaldo automático",
+      "act_repair_history": "Reparar historial", "list_repair_title": "Limpiar líneas vacías, dañadas y caducadas (con respaldo automático)",
+      "dlg_repair_hist_title": "¿Reparar el historial?", "dlg_repair_hist_body": "Se quitarán las líneas vacías, dañadas y caducadas. Antes se guarda una copia en reminders.jsonl.bak.", "dlg_repair_ok": "Reparar ahora",
+      "repair_hist_clean": "El historial ya está limpio ({} conservados; sin cambios)",
+      "repair_hist_done": "Reparación completa: {} conservados, {} línea(s) quitadas (copia guardada)",
+      "repair_hist_fail": "No se pudo reparar el historial: ",
       "preset_label": "Ajustes rápidos", "preset_hint": "Cambia el ritmo de avisos conservando idioma, posición, inicio automático, audios y listas silenciadas.",
       "preset_balanced": "Equilibrado", "preset_focus": "Enfoque", "preset_loud": "Alto", "preset_presentation": "Presentación",
       "preset_applied": "Ajuste aplicado: {}", "preset_fail": "Error al aplicar ajuste: ",
@@ -5918,9 +5952,18 @@
       }
     }
     pills.push('<span class="ov-pill">' + esc(data.autostart ? tr("health_autostart_on") : tr("health_autostart_off")) + '</span>');
-    const warnHtml = data.trae_cc_overlap
+    const warnOverlap = data.trae_cc_overlap
       ? '<div class="ov-health-warn">' + esc(tr("health_overlap_warn")) + '</div>'
       : "";
+    const invalidLines = Number(data.history_invalid_lines) || 0;
+    const warnCorrupt = invalidLines > 0
+      ? '<div class="ov-health-warn"><span>' + esc(trf("health_history_corrupt_warn", invalidLines)) + '</span> ' +
+        '<button type="button" class="ghost mini btn-ico" data-health-repair="1">' +
+          '<svg class="icon" aria-hidden="true"><use href="#i-restore"/></svg>' +
+          '<span>' + esc(tr("act_repair_history")) + '</span>' +
+        '</button></div>'
+      : "";
+    const warnHtml = warnOverlap + warnCorrupt;
     body.innerHTML =
       '<div class="ov-health-pills">' + pills.join("") + '</div>' +
       warnHtml +
@@ -5947,6 +5990,9 @@
       .catch(() => {});
   }
 
+  document.getElementById("ovHealthBody").addEventListener("click", (e) => {
+    if (e.target.closest("[data-health-repair]")) runRepairHistory();
+  });
   document.getElementById("ovHealthRefreshBtn").addEventListener("click", () => refreshOverviewHealth());
   document.getElementById("ovHealthDataBtn").addEventListener("click", () => {
     if (inTauri) invoke("open_data_folder").catch(() => {});
@@ -6338,6 +6384,28 @@
   document.getElementById("histExportMdBtn").addEventListener("click", () => {
     runListDialog(tr("exported_history"), () => invoke("export_history_markdown"));
   });
+  function runRepairHistory() {
+    if (!inTauri) return;
+    confirmDialog({
+      title: tr("dlg_repair_hist_title"),
+      body: tr("dlg_repair_hist_body"),
+      okText: tr("dlg_repair_ok")
+    }).then((ok) => {
+      if (!ok) return;
+      invoke("main_repair_history")
+        .then((plan) => {
+          const kept = Number(plan && plan.kept_records) || 0;
+          const removed = (Number(plan && plan.corrupt_removed) || 0)
+            + (Number(plan && plan.expired_removed) || 0)
+            + (Number(plan && plan.empty_removed) || 0);
+          flashStatus(removed === 0 ? trf("repair_hist_clean", kept) : trf2("repair_hist_done", kept, removed));
+          refreshHistoryList(true);
+          refreshOverviewHealth();
+        })
+        .catch((err) => flashStatus(tr("repair_hist_fail") + err, true));
+    });
+  }
+  document.getElementById("histRepairBtn").addEventListener("click", () => runRepairHistory());
   document.getElementById("histClearBtn").addEventListener("click", () => {
     confirmDialog({
       title: tr("dlg_clear_hist_title"),

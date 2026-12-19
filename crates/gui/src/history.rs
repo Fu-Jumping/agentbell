@@ -58,11 +58,14 @@ pub fn append_to(path: &Path, reminder: &Reminder) {
 /// 只清内容不删文件：后续追加照常落回同一份文件，回看视图立即变空。
 pub fn clear_file(path: &Path) -> usize {
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    ) else {
         return 0;
     };
     let count = raw.lines().filter(|line| !line.trim().is_empty()).count();
-    if count > 0 {
+    if count > 0 || !raw.is_empty() {
         if let Err(err) = agentbell_core::util::atomic_write(path, b"") {
             crate::pipe::log(&format!("history clear failed: {err}"));
             return 0;
@@ -74,7 +77,10 @@ pub fn clear_file(path: &Path) -> usize {
 /// 读出历史条目，最新的排在前面。损坏的行跳过，不中断整个视图；
 /// 最多取文件里最新的 [`HISTORY_VIEW_MAX`] 条。
 pub fn entries_from(path: &Path) -> Vec<Reminder> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    ) else {
         return Vec::new();
     };
     let mut items: Vec<Reminder> = raw
@@ -91,7 +97,10 @@ pub fn entries_from(path: &Path) -> Vec<Reminder> {
 /// [`HISTORY_VIEW_MAX`] 的 200 条上限约束，文件里能解析的条目全部返回，
 /// 按文件写入序（旧→新）排列；坏行跳过，文件不存在返回空列表。
 pub fn all_entries(path: &Path) -> Vec<Reminder> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    ) else {
         return Vec::new();
     };
     raw.lines()
@@ -102,9 +111,10 @@ pub fn all_entries(path: &Path) -> Vec<Reminder> {
 
 /// 按 id 找回一条历史记录（历史回看里点击条目回到对应对话时用）。
 pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return None;
-    };
+    let raw = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    )?;
     raw.lines()
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Reminder>(line).ok())
@@ -118,7 +128,10 @@ pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
 pub fn prune_expired(path: &Path, keep_days: u32) -> usize {
     // 先加写锁再读取，防止清理窗口期间并发追加的新记录被旧快照覆盖丢失。
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    ) else {
         return 0;
     };
     let cutoff = chrono::Local::now() - chrono::Duration::days(keep_days as i64);
@@ -136,6 +149,16 @@ pub fn prune_expired(path: &Path, keep_days: u32) -> usize {
         return 0;
     }
     removed
+}
+
+/// 在进程内写锁保护下执行历史文件原子修复（去除空行、损坏行及可选的过期记录，改前自动备份为 `.bak`）。
+pub fn repair_file(
+    path: &Path,
+    keep_days: Option<u32>,
+) -> Result<agentbell_core::history_stats::HistoryRepairPlan, String> {
+    let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+    agentbell_core::history_stats::repair_history_file(path, keep_days, chrono::Local::now(), true)
+        .map_err(|e| e.to_string())
 }
 
 /// 清理判定（纯逻辑，供自动检查）：把留底文件按行拆开，返回
@@ -179,13 +202,7 @@ pub(crate) fn csv_field(raw: &str) -> String {
 /// 留底发生时间的表格显示形态：RFC3339 原始写法转成本地「年-月-日 时:分:秒」，
 /// 解析不了的原样保留（坏时间不弄丢记录）。
 fn occurred_display(at: &str) -> String {
-    match chrono::DateTime::parse_from_rfc3339(at) {
-        Ok(time) => time
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
-        Err(_) => at.to_string(),
-    }
+    agentbell_core::history_stats::occurred_display(at)
 }
 
 /// 把全量留底整理成表格 CSV 内容（第 8 波 history-export）：首行表头，
@@ -254,11 +271,14 @@ pub fn history_json(entries: &[Reminder]) -> String {
 /// 只认已登记的助手标识（名称对照见 core 的 agent_display_name），
 /// MCP 自报的杂散标识不进设置页清单；按已知名单顺序返回，行序稳定。
 pub fn agents_seen(path: &Path) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    ) else {
         return Vec::new();
     };
     let known = agentbell_core::event::known_agent_ids();
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in raw.lines().filter(|line| !line.trim().is_empty()) {
         // 逐行按宽松结构取 agent 字段：半行脏数据、字段缺失都跳过，不中断扫描。
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -267,13 +287,13 @@ pub fn agents_seen(path: &Path) -> Vec<String> {
         let Some(agent) = value.get("agent").and_then(|v| v.as_str()) else {
             continue;
         };
-        if known.contains(&agent) && !seen.iter().any(|item| item == agent) {
-            seen.push(agent.to_string());
+        if known.contains(&agent) {
+            seen.insert(agent.to_string());
         }
     }
     known
         .iter()
-        .filter(|id| seen.iter().any(|item| item == *id))
+        .filter(|id| seen.contains(**id))
         .map(|id| (*id).to_string())
         .collect()
 }
@@ -296,11 +316,14 @@ pub fn agents_seen_in(entries: &[Reminder]) -> Vec<String> {
 /// 同一目录的不同写法只出一行，展示保留首次出现的原样写法。坏行与缺 cwd
 /// 的行跳过，不中断扫描。
 pub fn projects_seen(path: &Path) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
+        path,
+        agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
+    ) else {
         return Vec::new();
     };
     let mut seen: Vec<String> = Vec::new();
-    let mut seen_norms: Vec<String> = Vec::new();
+    let mut seen_norms: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in raw.lines().filter(|line| !line.trim().is_empty()) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -310,8 +333,7 @@ pub fn projects_seen(path: &Path) -> Vec<String> {
         };
         let cwd = cwd.trim();
         let norm = crate::settings::normalize_dir_path(cwd);
-        if !norm.is_empty() && !seen_norms.contains(&norm) {
-            seen_norms.push(norm);
+        if !norm.is_empty() && seen_norms.insert(norm) {
             seen.push(cwd.to_string());
         }
     }
@@ -898,5 +920,40 @@ mod tests {
         assert_eq!(parsed[1].duplicates, 2);
 
         assert_eq!(history_json(&[]), "[]");
+    }
+
+    #[test]
+    fn non_utf8_bytes_do_not_break_history_reads_or_repair() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-hist-utf8-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reminders.jsonl");
+        let mut r = reminder("u-1", "codex", &chrono::Local::now().to_rfc3339());
+        r.cwd = r"E:\work\utf8".into();
+        let good_line = serde_json::to_string(&r).unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"\xff\xfe{broken\n\n");
+        raw.extend_from_slice(good_line.as_bytes());
+        raw.push(b'\n');
+        std::fs::write(&path, &raw).unwrap();
+
+        assert_eq!(entries_from(&path).len(), 1);
+        assert_eq!(all_entries(&path).len(), 1);
+        assert!(find_in(&path, "u-1").is_some());
+        assert_eq!(agents_seen(&path), vec!["codex".to_string()]);
+        assert_eq!(projects_seen(&path), vec![r"E:\work\utf8".to_string()]);
+        assert_eq!(prune_expired(&path, 30), 0);
+
+        let plan = repair_file(&path, Some(30)).unwrap();
+        assert_eq!(plan.kept_records, 1);
+        assert_eq!(plan.corrupt_removed, 1);
+        assert_eq!(plan.empty_removed, 1);
+        assert!(plan.backed_up);
+        assert!(dir.join("reminders.jsonl.bak").exists());
+
+        assert_eq!(clear_file(&path), 1);
+        assert!(all_entries(&path).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

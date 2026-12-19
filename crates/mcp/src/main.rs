@@ -5,6 +5,7 @@
 
 use agentbell_core::event::{level_for, Event};
 use agentbell_core::handoff;
+use agentbell_core::history_stats;
 use agentbell_core::i18n::{t, t1, Key, Lang};
 use agentbell_core::ipc;
 use agentbell_core::util;
@@ -386,6 +387,59 @@ fn tools(lang: Lang) -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": "recent_history",
+            "description": t(Key::McpToolRecentHistoryDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 90,
+                        "description": t(Key::McpToolRecentHistoryDays, lang)
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": t(Key::McpToolRecentHistoryAgent, lang)
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": t(Key::McpToolRecentHistoryProject, lang)
+                    },
+                    "keyword": {
+                        "type": "string",
+                        "description": t(Key::McpToolRecentHistoryKeyword, lang)
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": t(Key::McpToolRecentHistoryLimit, lang)
+                    }
+                }
+            }
+        },
+        {
+            "name": "activity_stats",
+            "description": t(Key::McpToolActivityStatsDesc, lang),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 90,
+                        "description": t(Key::McpToolActivityStatsDays, lang)
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["json", "markdown"],
+                        "description": t(Key::McpToolActivityStatsFormat, lang)
+                    }
+                }
+            }
         }
     ])
 }
@@ -517,6 +571,96 @@ fn parse_pause_flag(lang: Lang, args: &Value) -> Result<bool, (i64, String)> {
             t1(Key::McpErrInvalidParams, lang, "paused must be a boolean"),
         )),
     }
+}
+
+fn parse_optional_u64_range(
+    lang: Lang,
+    args: &Value,
+    key: &str,
+    min: u64,
+    max: u64,
+) -> Result<Option<u64>, (i64, String)> {
+    let Some(raw) = args.get(key) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Some(value) = raw.as_u64() else {
+        return Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                &format!("{key} must be an integer between {min} and {max}"),
+            ),
+        ));
+    };
+    if value < min || value > max {
+        return Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                &format!("{key} must be an integer between {min} and {max}"),
+            ),
+        ));
+    }
+    Ok(Some(value))
+}
+
+fn run_recent_history_from(
+    path: &std::path::Path,
+    lang: Lang,
+    args: &Value,
+) -> Result<Value, (i64, String)> {
+    let days = parse_optional_u64_range(lang, args, "days", 1, 90)?.map(|v| v as u32);
+    let limit = parse_optional_u64_range(lang, args, "limit", 1, 100)?.unwrap_or(20) as usize;
+    let agent = optional_string_arg(lang, args, "agent")?;
+    let project = optional_string_arg(lang, args, "project")?;
+    let keyword = optional_string_arg(lang, args, "keyword")?;
+    let (total, shown) = history_stats::query_history_now(
+        path,
+        &history_stats::HistoryFilter {
+            agent,
+            project,
+            level: None,
+            keyword,
+            days,
+        },
+        limit,
+    );
+    Ok(json!({
+        "total": total,
+        "shown": shown.len(),
+        "items": shown,
+    }))
+}
+
+fn run_activity_stats_from(
+    path: &std::path::Path,
+    lang: Lang,
+    args: &Value,
+) -> Result<Value, (i64, String)> {
+    let days = parse_optional_u64_range(lang, args, "days", 1, 90)?.unwrap_or(7) as u32;
+    let format = optional_string_arg(lang, args, "format")?.unwrap_or("json");
+    if !matches!(format, "json" | "markdown") {
+        return Err((
+            -32602,
+            t1(
+                Key::McpErrInvalidParams,
+                lang,
+                "format must be json or markdown",
+            ),
+        ));
+    }
+    if format == "markdown" {
+        return Ok(Value::String(history_stats::render_digest_now(
+            path, days, lang,
+        )));
+    }
+    let stats = history_stats::activity_stats_now(path, days);
+    Ok(serde_json::to_value(stats).unwrap_or_else(|_| json!({})))
 }
 
 fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, String)> {
@@ -660,9 +804,21 @@ fn call_tool(
             }
             ipc_call(runtime, lang, ipc::send_command("wake", body))
         }
+        "recent_history" => {
+            let path = agentbell_core::paths::history_dir().join("reminders.jsonl");
+            Ok(run_recent_history_from(&path, lang, args)?)
+        }
+        "activity_stats" => {
+            let path = agentbell_core::paths::history_dir().join("reminders.jsonl");
+            Ok(run_activity_stats_from(&path, lang, args)?)
+        }
         other => return Err((-32602, t1(Key::McpErrUnknownTool, lang, other))),
     };
     Ok(match exec_result {
+        Ok(Value::String(text)) => json!({
+            "content": [{"type": "text", "text": text}],
+            "isError": false
+        }),
         Ok(result) => json!({
             "content": [{"type": "text", "text": serde_json::to_string_pretty(&result).unwrap_or_default()}],
             "isError": false
@@ -972,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_all_ten_tools() {
+    fn tools_list_exposes_all_twelve_tools() {
         let list = tools(Lang::En);
         let arr = list.as_array().unwrap();
         let names: Vec<&str> = arr
@@ -991,7 +1147,9 @@ mod tests {
                 "pause",
                 "meeting",
                 "snooze",
-                "wake_snoozed"
+                "wake_snoozed",
+                "recent_history",
+                "activity_stats"
             ]
         );
     }
@@ -1054,5 +1212,87 @@ mod tests {
             15
         );
         assert!(parse_snooze_minutes(Lang::En, &json!({"minutes": 0})).is_err());
+    }
+
+    #[test]
+    fn offline_history_and_stats_tools_filter_validate_and_render_digest() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-mcp-hist-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("reminders.jsonl");
+        let recent_ts = util::now_iso();
+        let old_ts = "2020-01-01T10:00:00+00:00";
+        let lines = [
+            json!({
+                "id": "h1",
+                "agent": "codex",
+                "event": "completed",
+                "level": 1,
+                "title": "Fix login bug",
+                "message": "Passed checks",
+                "project": "alpha",
+                "cwd": r"E:\work\alpha",
+                "occurred_at": recent_ts,
+            })
+            .to_string(),
+            json!({
+                "id": "h2",
+                "agent": "workbuddy",
+                "event": "needs_input",
+                "level": 2,
+                "title": "Approve deploy",
+                "message": "Need ok",
+                "project": "beta",
+                "cwd": r"E:\work\beta",
+                "occurred_at": old_ts,
+            })
+            .to_string(),
+        ];
+        std::fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let filtered = run_recent_history_from(
+            &file,
+            Lang::En,
+            &json!({"days": 7, "agent": "codex", "keyword": "login", "limit": 5}),
+        )
+        .unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["shown"], 1);
+        assert_eq!(filtered["items"][0]["id"], "h1");
+
+        let stats = run_activity_stats_from(&file, Lang::En, &json!({"days": 7, "format": "json"}))
+            .unwrap();
+        assert_eq!(stats["days"], 7);
+        assert_eq!(stats["total"], 1);
+        assert_eq!(stats["by_level"]["completed"], 1);
+
+        for lang in Lang::all() {
+            let md =
+                run_activity_stats_from(&file, lang, &json!({"days": 7, "format": "markdown"}))
+                    .unwrap();
+            let text = md.as_str().expect("markdown format should return string");
+            assert!(text.starts_with("# "));
+            assert!(text.contains("alpha"));
+        }
+
+        let rt = test_rt();
+        for raw in [
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"recent_history","arguments":{"days":0}}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"recent_history","arguments":{"days":91}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"recent_history","arguments":{"days":"7"}}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"recent_history","arguments":{"limit":0}}}"#,
+            r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"recent_history","arguments":{"limit":101}}}"#,
+            r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"activity_stats","arguments":{"days":0}}}"#,
+            r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"activity_stats","arguments":{"format":"xml"}}}"#,
+        ] {
+            let resp = process_line(&rt, Lang::En, raw).expect(raw);
+            assert_eq!(resp["error"]["code"], -32602, "input: {raw} -> {resp}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

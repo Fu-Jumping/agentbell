@@ -70,6 +70,7 @@ fn main() {
             mainui::main_quota,
             mainui::main_activity_stats,
             mainui::main_health_summary,
+            mainui::main_repair_history,
             mainui::main_ack,
             mainui::main_ack_all,
             mainui::main_open_session,

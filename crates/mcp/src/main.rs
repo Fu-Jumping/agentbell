@@ -722,6 +722,16 @@ fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, Str
     Ok((ev, level_for(event)))
 }
 
+fn format_list_pending_result(status: &Value) -> Value {
+    json!({
+        "count": status.get("pending").cloned().unwrap_or(json!(0)),
+        "pending": status.get("pending_items").cloned().unwrap_or(json!([])),
+        "snoozed": status.get("snoozed").cloned().unwrap_or(json!(0)),
+        "snoozed_items": status.get("snoozed_items").cloned().unwrap_or(json!([])),
+        "muted": status.get("muted").cloned().unwrap_or(json!(false)),
+    })
+}
+
 fn call_tool(
     runtime: &tokio::runtime::Runtime,
     lang: Lang,
@@ -740,15 +750,8 @@ fn call_tool(
         }
         "status" => ipc_call(runtime, lang, ipc::send_command("status", json!({}))),
         "ack" => ipc_call(runtime, lang, ipc::send_command("ack", json!({}))),
-        "list_pending" => {
-            ipc_call(runtime, lang, ipc::send_command("status", json!({}))).map(|status| {
-                json!({
-                    "count": status.get("pending").cloned().unwrap_or(json!(0)),
-                    "pending": status.get("pending_items").cloned().unwrap_or(json!([])),
-                    "muted": status.get("muted").cloned().unwrap_or(json!(false)),
-                })
-            })
-        }
+        "list_pending" => ipc_call(runtime, lang, ipc::send_command("status", json!({})))
+            .map(|status| format_list_pending_result(&status)),
         "mute" => {
             let minutes = parse_mute_minutes(lang, args)?;
             ipc_call(
@@ -1294,5 +1297,28 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_pending_includes_snoozed_fields() {
+        let populated = format_list_pending_result(&json!({
+            "pending": 1,
+            "pending_items": [{"id": "p1"}],
+            "snoozed": 2,
+            "snoozed_items": [{"id": "s1"}, {"id": "s2"}],
+            "muted": true,
+        }));
+        assert_eq!(populated["count"], 1);
+        assert_eq!(populated["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(populated["snoozed"], 2);
+        assert_eq!(populated["snoozed_items"].as_array().unwrap().len(), 2);
+        assert_eq!(populated["muted"], true);
+
+        let defaults = format_list_pending_result(&json!({}));
+        assert_eq!(defaults["count"], 0);
+        assert_eq!(defaults["pending"], json!([]));
+        assert_eq!(defaults["snoozed"], 0);
+        assert_eq!(defaults["snoozed_items"], json!([]));
+        assert_eq!(defaults["muted"], false);
     }
 }

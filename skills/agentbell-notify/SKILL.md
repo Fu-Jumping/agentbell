@@ -25,7 +25,7 @@ Installing into WorkBuddy and ZCode registers an `agentbell` MCP service. In Wor
 | `status` | Current alert, pending and snoozed counts/items, mute/pause/meeting/DND/quiet state | none |
 | `ack` | Acknowledges the current alert, closes the card and clears the pending count | none |
 | `ack_one` | Acknowledges a single pending reminder by its ID | `id` (required) |
-| `list_pending` | List of unacknowledged alerts | none |
+| `list_pending` | List of unacknowledged and snoozed alerts | none |
 | `mute` | Mute for N minutes (0 cancels); cards still show, they just stay silent | `minutes` |
 | `pause` | Pause or resume sound and voice indefinitely; cards still show | `paused` (boolean, default `true`) |
 | `meeting` | Start or end meeting mode (0 turns off): silences voice and softens sounds | `minutes` (default 60) |

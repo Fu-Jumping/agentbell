@@ -120,6 +120,7 @@
     };
     const HTML_LANG = { zh_cn: "zh-CN", zh_tw: "zh-TW", en: "en", ja: "ja", es: "es" };
     let uiLang = "zh_cn";
+    const pill = document.getElementById("pill");
     window.agentbellLang = function (code) {
       const next = I18N[code] ? code : "zh_cn";
       if (next === uiLang) return;
@@ -138,8 +139,6 @@
         window.__TAURI__.core.invoke(command, args || {}).catch(() => {});
       }
     }
-
-    const pill = document.getElementById("pill");
 
     // ---------------- 提醒界面主题 ----------------
     // 胶囊底色是 light-dark() 双值，「跟随系统」不干预——交给界面框架读系统
@@ -182,6 +181,12 @@
       title.textContent = flash;
       title.title = flash;
       pill.classList.toggle("expanded", Boolean(flash));
+    };
+    window.agentbellCapsuleShrink = function () {
+      pill.classList.remove("expanded");
+      const title = document.getElementById("title");
+      title.textContent = "";
+      title.title = "";
     };
   </script>
 </body>

@@ -594,23 +594,8 @@ fn main() {
                 Some(snapshot) => {
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "agent": snapshot.agent,
-                            "observed_at": snapshot.observed_at,
-                            "windows": snapshot.windows.iter().map(|w| serde_json::json!({
-                                "label": w.label,
-                                "window_minutes": w.window_minutes,
-                                "used_percent": w.used_percent,
-                                "remaining_percent": agentbell_core::usage::remaining_percent(w, now),
-                                "resets_at": w.resets_at,
-                                "resets_at_iso": chrono::Local
-                                    .timestamp_opt(w.resets_at, 0)
-                                    .earliest()
-                                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
-                                    .unwrap_or_default(),
-                            })).collect::<Vec<_>>(),
-                        }))
-                        .unwrap_or_default()
+                        serde_json::to_string_pretty(&usage_snapshot_json(&snapshot, now))
+                            .unwrap_or_default()
                     );
                 }
                 None => {
@@ -642,6 +627,25 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .expect("tokio runtime")
+}
+
+fn usage_snapshot_json(snapshot: &usage::QuotaSnapshot, now_unix: i64) -> Value {
+    json!({
+        "agent": snapshot.agent,
+        "observed_at": snapshot.observed_at,
+        "windows": snapshot.windows.iter().map(|w| json!({
+            "label": w.label,
+            "window_minutes": w.window_minutes,
+            "used_percent": usage::effective_used_percent(w, now_unix),
+            "remaining_percent": usage::remaining_percent(w, now_unix),
+            "resets_at": w.resets_at,
+            "resets_at_iso": chrono::Local
+                .timestamp_opt(w.resets_at, 0)
+                .earliest()
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+                .unwrap_or_default(),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// 「usage」子命令的人类可读输出：每个窗口一行已用/剩余/倒计时/重置时刻。
@@ -684,7 +688,7 @@ fn print_usage_summary(snapshot: &usage::QuotaSnapshot, now_unix: i64) {
                 CliKey::UsageLine,
                 &[
                     &usage::window_display_name_lang(window.window_minutes, lang()),
-                    &format!("{:.0}", window.used_percent),
+                    &format!("{:.0}", usage::effective_used_percent(window, now_unix)),
                     &remaining.to_string(),
                     &reset_text,
                 ],
@@ -784,7 +788,7 @@ fn spool(event: &Event) -> bool {
     );
     let path = paths::spool_dir().join(name);
     match serde_json::to_vec(event) {
-        Ok(data) => std::fs::write(path, data).is_ok(),
+        Ok(data) => util::atomic_write(&path, &data).is_ok(),
         Err(_) => false,
     }
 }
@@ -2937,10 +2941,15 @@ struct SpoolEntrySummary {
     file: String,
     size_bytes: u64,
     valid_json: bool,
+    quarantined: bool,
     agent: String,
     event: String,
     title: String,
     occurred_at: String,
+}
+
+fn is_spool_artifact(p: &Path) -> bool {
+    p.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("json" | "bad"))
 }
 
 fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
@@ -2951,7 +2960,7 @@ fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
     let mut files: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter(|p| is_spool_artifact(p))
         .collect();
     files.sort();
     let mut out = Vec::with_capacity(files.len());
@@ -2960,8 +2969,9 @@ fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let quarantined = file_path.extension().and_then(|e| e.to_str()) == Some("bad");
         let size_bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
-        let parsed: Option<Value> = if size_bytes <= MAX_SPOOL_FILE_BYTES {
+        let parsed: Option<Value> = if !quarantined && size_bytes <= MAX_SPOOL_FILE_BYTES {
             agentbell_core::history_stats::read_bounded_lossy(&file_path, MAX_SPOOL_FILE_BYTES)
                 .and_then(|raw| serde_json::from_str(&raw).ok())
         } else {
@@ -3000,6 +3010,7 @@ fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
             file,
             size_bytes,
             valid_json,
+            quarantined,
             agent,
             event,
             title,
@@ -3017,7 +3028,7 @@ fn clear_spool_dir(dir: &Path) -> (usize, Vec<String>) {
     let mut errors = Vec::new();
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json") {
+        if is_spool_artifact(&p) {
             match std::fs::remove_file(&p) {
                 Ok(()) => removed += 1,
                 Err(e) => errors.push(format!("{}: {e}", p.display())),
@@ -3367,14 +3378,21 @@ fn run_logs_cmd(
 
 fn load_settings_json_value(path: &Path) -> Result<(bool, Value), String> {
     const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
-    if !path.exists() {
-        return Ok((false, json!({})));
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, json!({}))),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut buf = Vec::new();
+    file.take(MAX_SETTINGS_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() > MAX_SETTINGS_BYTES as usize {
+        return Err(format!(
+            "settings file too large (>{MAX_SETTINGS_BYTES} bytes)"
+        ));
     }
-    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if len > MAX_SETTINGS_BYTES {
-        return Err(format!("settings file too large ({len} bytes)"));
-    }
-    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let raw = String::from_utf8(buf).map_err(|e| e.to_string())?;
     let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     Ok((true, val))
 }
@@ -3472,8 +3490,18 @@ fn import_settings_file(src: &Path, dst: &Path, apply: bool) -> Result<(usize, b
     }
     let mut backed_up = false;
     if dst.exists() {
+        const MAX_BACKUP_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
         let bak = dst.with_extension("json.bak");
-        let prev = std::fs::read(dst).map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(dst).map_err(|e| e.to_string())?;
+        let mut prev = Vec::new();
+        file.take(MAX_BACKUP_SETTINGS_BYTES + 1)
+            .read_to_end(&mut prev)
+            .map_err(|e| e.to_string())?;
+        if prev.len() > MAX_BACKUP_SETTINGS_BYTES as usize {
+            return Err(format!(
+                "existing settings file too large to back up (>{MAX_BACKUP_SETTINGS_BYTES} bytes)"
+            ));
+        }
         util::atomic_write(&bak, &prev).map_err(|e| e.to_string())?;
         backed_up = true;
     }
@@ -4148,6 +4176,64 @@ mod extra_cmd_tests {
         assert!(errs.is_empty());
         assert!(log_dir.join("keep.txt").exists());
         assert!(inspect_log_files(&log_dir).is_empty());
+
+        let now_unix = 1_800_000_000;
+        let snap = usage::QuotaSnapshot {
+            agent: "codex",
+            observed_at: "2026-12-19T12:00:00+00:00".into(),
+            windows: vec![
+                usage::QuotaWindow {
+                    label: "5h",
+                    window_minutes: 300,
+                    used_percent: 75.0,
+                    resets_at: now_unix + 3600,
+                },
+                usage::QuotaWindow {
+                    label: "7d",
+                    window_minutes: 10080,
+                    used_percent: 93.0,
+                    resets_at: now_unix - 10,
+                },
+            ],
+        };
+        let usage_val = usage_snapshot_json(&snap, now_unix);
+        assert_eq!(usage_val["windows"][0]["used_percent"], 75.0);
+        assert_eq!(usage_val["windows"][0]["remaining_percent"], 25);
+        assert_eq!(usage_val["windows"][1]["used_percent"], 0.0);
+        assert_eq!(usage_val["windows"][1]["remaining_percent"], 100);
+
+        let spool_bad = dir.join("spool_bad");
+        std::fs::create_dir_all(&spool_bad).unwrap();
+        std::fs::write(
+            spool_bad.join("good.json"),
+            r#"{"agent":"codex","event":"completed"}"#,
+        )
+        .unwrap();
+        std::fs::write(spool_bad.join("corrupt.json.1234.bad"), "{bad").unwrap();
+        std::fs::write(spool_bad.join("ignore.txt"), "stay").unwrap();
+        let spool_items = inspect_spool_dir(&spool_bad);
+        assert_eq!(spool_items.len(), 2);
+        let bad_entry = spool_items
+            .iter()
+            .find(|i| i.file == "corrupt.json.1234.bad")
+            .unwrap();
+        assert!(bad_entry.quarantined && !bad_entry.valid_json);
+        let good_entry = spool_items.iter().find(|i| i.file == "good.json").unwrap();
+        assert!(!good_entry.quarantined && good_entry.valid_json);
+        assert_eq!(check_spool_health(&spool_bad)["status"], "warn");
+        let (spool_removed, spool_errs) = clear_spool_dir(&spool_bad);
+        assert_eq!(spool_removed, 2);
+        assert!(spool_errs.is_empty());
+        assert!(spool_bad.join("ignore.txt").exists());
+        assert!(inspect_spool_dir(&spool_bad).is_empty());
+
+        let big_cfg = dir.join("big.json");
+        std::fs::write(
+            &big_cfg,
+            format!(r#"{{"pad":"{}"}}"#, "x".repeat(1024 * 1024 + 64)),
+        )
+        .unwrap();
+        assert!(load_settings_json_value(&big_cfg).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

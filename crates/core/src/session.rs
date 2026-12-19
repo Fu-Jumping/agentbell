@@ -101,16 +101,19 @@ pub fn save_hint(session: &str, title: &str, cwd: &str) -> std::io::Result<()> {
 }
 
 pub fn load_hint_in(dir: &Path, session: &str) -> Option<SessionHint> {
+    const MAX_SESSION_HINT_BYTES: u64 = 256 * 1024;
     let path = dir.join(format!("{}.json", safe_name(session)));
-    if let Ok(raw) = std::fs::read(&path) {
-        return serde_json::from_slice(&raw).ok();
+    if let Some(raw) = crate::history_stats::read_bounded_lossy(&path, MAX_SESSION_HINT_BYTES) {
+        return serde_json::from_str(&raw).ok();
     }
     // 兼容旧版未带哈希的文件名（长度安全时尝试读取）。
     let legacy = legacy_safe_name(session);
     if legacy.len() <= 120 && !is_windows_reserved(&legacy) {
         let legacy_path = dir.join(format!("{legacy}.json"));
-        if let Ok(raw) = std::fs::read(&legacy_path) {
-            return serde_json::from_slice(&raw).ok();
+        if let Some(raw) =
+            crate::history_stats::read_bounded_lossy(&legacy_path, MAX_SESSION_HINT_BYTES)
+        {
+            return serde_json::from_str(&raw).ok();
         }
     }
     None
@@ -186,6 +189,21 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(prune_stale_hints_in(&dir, Duration::from_secs(0)), 1);
         assert!(load_hint_in(&dir, "a/b:123").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_hint_rejects_oversized_file() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-session-big-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{}.json", safe_name("oversized")));
+        let big_payload = format!(
+            r#"{{"session_id":"oversized","title":"{}","cwd":"C:\\tmp","updated_at":"2026-12-19T00:00:00+08:00"}}"#,
+            "x".repeat(300 * 1024)
+        );
+        std::fs::write(&path, big_payload).unwrap();
+        assert!(load_hint_in(&dir, "oversized").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

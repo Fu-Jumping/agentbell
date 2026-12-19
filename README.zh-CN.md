@@ -302,7 +302,7 @@ agentbell-cli ack-one --id <编号>            # 只确认指定的某一条待�
 agentbell-cli snooze [分钟数] [--id <编号>]  # 延后当前或指定的待处理提醒（默认 5，范围 1..=1440；也支持 --minutes N）
 agentbell-cli wake [--id <编号>]             # 立即唤醒指定或全部已延后的提醒
 agentbell-cli wait [--timeout 300]           # 轮询后台直到待处理清零（退出码 0）或超时（退出码 124；支持 --interval N，0 表示不限时）
-agentbell-cli spool [--clear --yes] [--json] # 查看或清理 spool/ 中的离线积压事件（未传 --yes 时仅预览）
+agentbell-cli spool [--clear --yes] [--json] # 查看或清理 spool/ 中的离线积压事件（`.json`）与隔离损坏文件（`.bad`）（未传 --yes 时仅预览）
 agentbell-cli logs [--lines 40] [--grep 词] [--json] [--clear --yes] [--path] # 查看、筛选或清理后台日志 gui.log（未传 --yes 仅预览；--path 仅打印路径）
 agentbell-cli config [--json] [--export 文件] # 离线查看或原子导出/导入本机 settings.json（加 --import 文件 --yes 会先备份再覆盖）
 agentbell-cli backups [--json]               # 只读列出已保存的宿主配置备份文件
@@ -338,7 +338,7 @@ agentbell-cli notify --event completed --title "构建完成"
 | `status` | 查询后台状态：当前提醒、待处理与已延后数量及摘要、静音/暂停/会议/免打扰/轻声状态 | 无 |
 | `ack` | 确认当前提醒，关闭卡片并清空待处理计数 | 无 |
 | `ack_one` | 按 ID 确认单条待处理提醒，不影响其他条目 | `id`（必填，可从 `list_pending` 获取） |
-| `list_pending` | 查看当前未确认的提醒摘要 | 无 |
+| `list_pending` | 查看当前未确认与已延后的提醒摘要 | 无 |
 | `mute` | 静音指定分钟数（0 取消）；卡片照常显示，只是不出声 | `minutes`（缺省 30，范围 0..10080） |
 | `pause` | 暂停或恢复声音与语音（不限时）；卡片仍会显示 | `paused`（布尔值，缺省 `true`） |
 | `meeting` | 开启或关闭会议模式（0 关闭）：静音语音并减轻提示音 | `minutes`（缺省 60，范围 0..1440） |

@@ -427,18 +427,37 @@
     document.getElementById("snooze").addEventListener("click", () =>
       invoke("mask_snooze", { id: shownId, minutes: 5 })
     );
-    // 点遮罩任意空白处（暗幕）或按 Escape 退回：收起，这一条不再自动重试；按 S 延后 5 分钟。
+    // 点遮罩任意空白处（暗幕）或按 Escape 退回；按 Enter 确认；按 S 延后 5 分钟。
     document.getElementById("veil").addEventListener("click", () => invoke("mask_back"));
+    setInterval(() => {
+      if (document.hidden || !lastMaskData || !document.body.classList.contains("on")) return;
+      document.getElementById("time").textContent = relativeTime(lastMaskData.occurred_at);
+    }, 30000);
     document.addEventListener("keydown", (event) => {
-      if (!document.body.classList.contains("on")) return;
+      if (!document.body.classList.contains("on") || event.isComposing) return;
       if (event.key === "Escape") {
         invoke("mask_back");
+      } else if (
+        event.key === "Enter" &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
+        if (event.target && event.target.closest && event.target.closest("button, a, input, textarea, select, [tabindex]")) {
+          return;
+        }
+        event.preventDefault();
+        invoke("mask_ack", { id: shownId });
       } else if (
         (event.key === "s" || event.key === "S") &&
         !event.ctrlKey &&
         !event.altKey &&
         !event.metaKey
       ) {
+        if (event.target && event.target.closest && event.target.closest("input, textarea, select")) {
+          return;
+        }
+        event.preventDefault();
         invoke("mask_snooze", { id: shownId, minutes: 5 });
       }
     });

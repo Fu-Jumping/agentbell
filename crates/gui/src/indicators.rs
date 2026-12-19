@@ -317,6 +317,8 @@ fn schedule_capsule_shrink(state: &AppState) {
         }
         if let Some(app) = this.app.get() {
             if let Some(window) = app.get_webview_window("capsule") {
+                let _ = window
+                    .eval("window.agentbellCapsuleShrink && window.agentbellCapsuleShrink();");
                 anchor_capsule(&this, &window, CAPSULE_WIDTH);
             }
         }
@@ -455,5 +457,28 @@ mod tests {
         assert_eq!(count_label(3), "3");
         assert_eq!(count_label(99), "99");
         assert_eq!(count_label(100), "99+", "99 以上与角标同一口径");
+    }
+
+    #[test]
+    fn capsule_shrink_collapses_expanded_title() {
+        let html = include_str!("../ui/capsule.html");
+        assert!(
+            html.contains("window.agentbellCapsuleShrink"),
+            "capsule.html 应定义 window.agentbellCapsuleShrink"
+        );
+        assert!(
+            html.contains("pill.classList.remove(\"expanded\")"),
+            "capsule.html 缩回时应移除 expanded 类"
+        );
+        let src = include_str!("indicators.rs");
+        let shrink_section = src
+            .split("fn schedule_capsule_shrink")
+            .nth(1)
+            .and_then(|s| s.split("fn schedule_capsule_hide").next())
+            .expect("应包含 schedule_capsule_shrink 函数");
+        assert!(
+            shrink_section.contains("window.agentbellCapsuleShrink"),
+            "schedule_capsule_shrink 应在缩窗前调用 window.agentbellCapsuleShrink"
+        );
     }
 }

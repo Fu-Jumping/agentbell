@@ -302,7 +302,7 @@ agentbell-cli ack-one --id <id>              # confirm one specific pending remi
 agentbell-cli snooze [minutes] [--id <id>]   # snooze the current or specified reminder (default 5, range 1..=1440; also accepts --minutes N)
 agentbell-cli wake [--id <id>]               # wake one snoozed reminder or all snoozed reminders immediately
 agentbell-cli wait [--timeout 300]           # poll status until pending reaches 0 (exit 0) or timeout (exit 124; --interval N, 0 = no limit)
-agentbell-cli spool [--clear --yes] [--json] # inspect queued offline events in spool/ (preview unless --yes is passed)
+agentbell-cli spool [--clear --yes] [--json] # inspect or clear queued `.json` and quarantined `.bad` events in spool/ (preview unless --yes is passed)
 agentbell-cli logs [--lines 40] [--grep WORD] [--json] [--clear --yes] [--path] # print/filter/clear gui.log (preview unless --yes is passed; --path prints path only)
 agentbell-cli config [--json] [--export F]   # show or atomically export/import local settings.json (use --import F --yes to overwrite with backup)
 agentbell-cli backups [--json]               # list saved host configuration backup files (read-only)
@@ -338,7 +338,7 @@ Assistants connected through MCP (WorkBuddy, ZCode) can call the following twelv
 | `status` | Query the background: current reminder, pending and snoozed counts/items, mute/pause/meeting/DND/quiet state | none |
 | `ack` | Confirm the current reminder, closing the card and clearing the pending count | none |
 | `ack_one` | Confirm one specific pending reminder without clearing the others | `id` (required, reminder ID from `list_pending`) |
-| `list_pending` | View summaries of currently unconfirmed reminders | none |
+| `list_pending` | View summaries of currently unconfirmed and snoozed reminders | none |
 | `mute` | Mute for a number of minutes (0 cancels); cards still show, just without sound | `minutes` (default 30, 0..10080) |
 | `pause` | Pause or resume sound and voice indefinitely; cards still show | `paused` (boolean, default `true`) |
 | `meeting` | Start or end meeting mode (0 turns off): silences voice and softens alert sounds | `minutes` (default 60, 0..1440) |

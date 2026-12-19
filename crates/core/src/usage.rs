@@ -107,6 +107,15 @@ pub fn remaining_percent(window: &QuotaWindow, now_unix: i64) -> u32 {
     (100.0 - window.used_percent).round().clamp(0.0, 100.0) as u32
 }
 
+/// 窗口有效已用百分比（0–100）：窗口已过期（重置时刻已过去）或数值非有限时归 0，
+/// 与 [`remaining_percent`] 返回 100 保持一致，避免「已用 93% · 剩余 100%」的自相矛盾。
+pub fn effective_used_percent(window: &QuotaWindow, now_unix: i64) -> f64 {
+    if window.resets_at <= now_unix || !window.used_percent.is_finite() {
+        return 0.0;
+    }
+    window.used_percent.clamp(0.0, 100.0)
+}
+
 /// 评估一个窗口的告警触发。同一窗口期内每档只报一次：
 /// - 剩余 ≥ 第一档：不触发；
 /// - 第二档 ≤ 剩余 < 第一档：首次报第一档；
@@ -463,10 +472,11 @@ pub fn quota_state_path() -> PathBuf {
 
 /// 读取落盘的武装状态；文件不存在或损坏时返回空表，绝不影响启动。
 pub fn load_quota_states(path: &Path) -> HashMap<String, WindowAlertState> {
-    let Ok(raw) = std::fs::read(path) else {
+    const MAX_QUOTA_STATE_BYTES: u64 = 1024 * 1024;
+    let Some(raw) = crate::history_stats::read_bounded_lossy(path, MAX_QUOTA_STATE_BYTES) else {
         return HashMap::new();
     };
-    serde_json::from_slice(&raw).unwrap_or_default()
+    serde_json::from_str(&raw).unwrap_or_default()
 }
 
 /// 原子落盘武装状态；写失败静默（最坏情况是重启后多报一次，不影响功能）。
@@ -547,7 +557,7 @@ fn recent_rollout_files(sessions_dir: &Path) -> Vec<PathBuf> {
     };
     let mut year_entries: Vec<(u32, String)> = years
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
         .filter_map(|e| e.file_name().to_str().map(String::from))
         .filter(|name| name.len() == 4 && name.chars().all(|c| c.is_ascii_digit()))
         .filter_map(|name| name.parse::<u32>().ok().map(|n| (n, name)))
@@ -560,7 +570,7 @@ fn recent_rollout_files(sessions_dir: &Path) -> Vec<PathBuf> {
         };
         let mut month_entries: Vec<(u32, String)> = months
             .flatten()
-            .filter(|e| e.path().is_dir())
+            .filter(|e| e.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
             .filter_map(|e| e.file_name().to_str().map(String::from))
             .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()))
             .filter_map(|name| name.parse::<u32>().ok().map(|n| (n, name)))
@@ -573,7 +583,7 @@ fn recent_rollout_files(sessions_dir: &Path) -> Vec<PathBuf> {
             };
             let mut day_entries: Vec<(u32, String)> = days
                 .flatten()
-                .filter(|e| e.path().is_dir())
+                .filter(|e| e.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
                 .filter_map(|e| e.file_name().to_str().map(String::from))
                 .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()))
                 .filter_map(|name| name.parse::<u32>().ok().map(|n| (n, name)))
@@ -588,6 +598,9 @@ fn recent_rollout_files(sessions_dir: &Path) -> Vec<PathBuf> {
                 let mut day_files: Vec<(std::time::SystemTime, PathBuf)> = files
                     .flatten()
                     .filter_map(|entry| {
+                        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                            return None;
+                        }
                         let path = entry.path();
                         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                             return None;
@@ -1439,6 +1452,56 @@ mod tests {
         // 文件缺失 / 损坏 → 空表。
         assert!(load_quota_states(&dir.join("没有.json")).is_empty());
         std::fs::write(&path, "不是 JSON").unwrap();
+        assert!(load_quota_states(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_used_percent_matches_remaining_on_expired_and_non_finite() {
+        let active = QuotaWindow {
+            label: "5h",
+            window_minutes: 300,
+            used_percent: 120.0,
+            resets_at: NOW + 60,
+        };
+        assert_eq!(effective_used_percent(&active, NOW), 100.0);
+
+        let negative = QuotaWindow {
+            label: "5h",
+            window_minutes: 300,
+            used_percent: -5.0,
+            resets_at: NOW + 60,
+        };
+        assert_eq!(effective_used_percent(&negative, NOW), 0.0);
+
+        let expired = QuotaWindow {
+            label: "7d",
+            window_minutes: 10080,
+            used_percent: 93.0,
+            resets_at: NOW,
+        };
+        assert_eq!(effective_used_percent(&expired, NOW), 0.0);
+        assert_eq!(remaining_percent(&expired, NOW), 100);
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let w = QuotaWindow {
+                label: "5h",
+                window_minutes: 300,
+                used_percent: bad,
+                resets_at: NOW + 60,
+            };
+            assert_eq!(effective_used_percent(&w, NOW), 0.0);
+        }
+    }
+
+    #[test]
+    fn load_quota_states_rejects_oversized_file() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-usage-big-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("quota-state.json");
+        let big = format!(r#"{{"pad":"{}"}}"#, "x".repeat(1024 * 1024 + 64));
+        std::fs::write(&path, big).unwrap();
         assert!(load_quota_states(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

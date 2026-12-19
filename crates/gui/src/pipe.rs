@@ -657,16 +657,17 @@ fn append_log_line_to(path: &std::path::Path, max_bytes: u64, message: &str) {
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
     );
     // 日志超过上限时轮转成 <name>.1，防止长期运行无限膨胀；跳过符号链接与非普通文件。
-    if std::fs::symlink_metadata(path)
-        .map(|m| if m.file_type().is_file() { m.len() } else { 0 })
-        .unwrap_or(0)
-        > max_bytes
-    {
-        let mut bak_os = path.as_os_str().to_os_string();
-        bak_os.push(".1");
-        let backup = std::path::PathBuf::from(bak_os);
-        let _ = std::fs::remove_file(&backup);
-        let _ = std::fs::rename(path, &backup);
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.file_type().is_file() {
+            return;
+        }
+        if meta.len() > max_bytes {
+            let mut bak_os = path.as_os_str().to_os_string();
+            bak_os.push(".1");
+            let backup = std::path::PathBuf::from(bak_os);
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(path, &backup);
+        }
     }
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -1105,5 +1106,17 @@ mod tests {
         assert_eq!(ok_snooze["ok"], true);
         assert_eq!(ok_snooze["snoozed"], 1);
         assert_eq!(ok_snooze["pending"], 0);
+    }
+
+    #[test]
+    fn append_log_line_to_skips_non_regular_path() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-log-nonreg-{}", uuid::Uuid::new_v4()));
+        let target = dir.join("gui.log");
+        std::fs::create_dir_all(&target).unwrap();
+        append_log_line_to(&target, 16, "should-skip");
+        assert!(target.is_dir());
+        assert!(!dir.join("gui.log.1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

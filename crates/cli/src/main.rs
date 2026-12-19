@@ -771,6 +771,16 @@ fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
     // hook 模式下 stdout 必须保持为空，避免被智能体当作结构化输出解析。
 }
 
+fn normalize_cli_agent(agent: &str) -> String {
+    const MAX_ID_LEN: usize = 128;
+    let trimmed = agent.trim();
+    if trimmed.is_empty() {
+        "generic".to_string()
+    } else {
+        util::truncate(&trimmed.to_ascii_lowercase(), MAX_ID_LEN)
+    }
+}
+
 fn build_cli_notify_event(
     agent: &str,
     event: &str,
@@ -787,14 +797,7 @@ fn build_cli_notify_event(
     ) {
         return Err(trf(CliKey::ErrInvalidEvent, &[event]));
     }
-    let clean_agent = {
-        let trimmed = agent.trim();
-        if trimmed.is_empty() {
-            "generic".to_string()
-        } else {
-            util::truncate(&trimmed.to_ascii_lowercase(), MAX_ID_LEN)
-        }
-    };
+    let clean_agent = normalize_cli_agent(agent);
     let clean_cwd = cwd
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2552,7 +2555,8 @@ fn build_run_event(
     } else {
         "error"
     };
-    let mut ev = Event::new(agent, event_kind, "cli-run");
+    let clean_agent = normalize_cli_agent(agent);
+    let mut ev = Event::new(&clean_agent, event_kind, "cli-run");
     ev.session_id = Some(format!("adhoc-cli-{}", uuid::Uuid::new_v4().simple()));
     let resolved_title = title
         .map(str::trim)
@@ -2560,11 +2564,15 @@ fn build_run_event(
         .map(|s| util::truncate(&util::clean_text(s), 40))
         .unwrap_or_else(|| default_run_title(command));
     ev.title_hint = Some(resolved_title);
-    ev.cwd = cwd.map(str::to_string).or_else(|| {
-        std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().to_string())
-    });
+    ev.cwd = cwd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        });
     let dur = format_duration_lang(outcome.elapsed_secs, lang);
     let msg = match outcome.spawn_error {
         Some(err) => i18n_cli::tf(CliKey::RunSpawnFailedMsg, lang, &[err]),
@@ -2596,7 +2604,7 @@ fn run_wrapped_command(
     if command.len() > 1 {
         cmd.args(&command[1..]);
     }
-    if let Some(dir) = cwd {
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.current_dir(dir);
     }
     cmd.stdin(std::process::Stdio::inherit())
@@ -3320,8 +3328,8 @@ fn inspect_log_files(dir: &Path) -> Vec<(PathBuf, u64)> {
     let mut found = Vec::new();
     for name in ["gui.log", "gui.log.1"] {
         let p = dir.join(name);
-        if let Ok(meta) = std::fs::metadata(&p) {
-            if meta.is_file() {
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.file_type().is_file() {
                 found.push((p, meta.len()));
             }
         }
@@ -3766,6 +3774,12 @@ fn inspect_backups_dir(dir: &Path) -> Vec<BackupEntrySummary> {
             continue;
         };
         for file_entry in files.flatten() {
+            let Ok(file_ft) = file_entry.file_type() else {
+                continue;
+            };
+            if !file_ft.is_file() {
+                continue;
+            }
             let Ok(meta) = file_entry.metadata() else {
                 continue;
             };
@@ -4401,6 +4415,63 @@ mod extra_cmd_tests {
         assert_eq!(items.len(), 1);
         assert!(!items[0].valid_json);
         assert!(read_tail_lines_filtered(&dir, 10, 4096, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_run_event_normalizes_agent_and_ignores_blank_cwd() {
+        let ev1 = build_run_event(
+            "  Codex  ",
+            &["cargo".into(), "test".into()],
+            None,
+            Some("   "),
+            RunOutcome {
+                exit_code: 0,
+                elapsed_secs: 2,
+                spawn_error: None,
+            },
+            Lang::En,
+        );
+        assert_eq!(ev1.agent, "codex");
+        assert!(ev1.cwd.as_deref().map(str::trim) != Some(""));
+
+        let ev2 = build_run_event(
+            "   ",
+            &["echo".into()],
+            None,
+            Some(r"  E:\work\demo  "),
+            RunOutcome {
+                exit_code: 0,
+                elapsed_secs: 1,
+                spawn_error: None,
+            },
+            Lang::En,
+        );
+        assert_eq!(ev2.agent, "generic");
+        assert_eq!(ev2.cwd.as_deref(), Some(r"E:\work\demo"));
+    }
+
+    #[test]
+    fn inspect_log_and_backup_dirs_skip_non_regular_entries() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-nonreg-inspect-{}", uuid::Uuid::new_v4()));
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(logs.join("gui.log")).unwrap();
+        std::fs::write(logs.join("gui.log.1"), b"123").unwrap();
+        let found_logs = inspect_log_files(&logs);
+        assert_eq!(found_logs.len(), 1);
+        assert_eq!(
+            found_logs[0].0.file_name().and_then(|n| n.to_str()),
+            Some("gui.log.1")
+        );
+
+        let backups = dir.join("backups").join("codex");
+        std::fs::create_dir_all(backups.join("nested_dir")).unwrap();
+        std::fs::write(backups.join("config.toml.bak"), b"ok").unwrap();
+        let found_backups = inspect_backups_dir(&dir.join("backups"));
+        assert_eq!(found_backups.len(), 1);
+        assert_eq!(found_backups[0].file, "config.toml.bak");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

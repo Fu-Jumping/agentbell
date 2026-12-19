@@ -3029,6 +3029,7 @@
     setSaveHint("");                             // 底栏回执回到新语言的默认文案
     paintListPrivacyBtn();
     paintListFooter();
+    histFiltersFilled = false;                   // 筛选下拉里含「全部助手/通用」等本地化词，随新语言重填
     buildSearchIndex();                          // 搜索清单按新语言重建
     runSearch();                                 // 按当前搜索框内容重新筛选（空则还原分类）
     refreshCurrentView("lang");                  // 概览 / 列表按新语言重拉重画
@@ -5859,10 +5860,8 @@
 
   // E. 概览 · 最近 7 天活跃度卡
   let actReqSeq = 0;
-  let lastActivityData = null;
 
   function paintOverviewActivity(data) {
-    lastActivityData = data || null;
     const body = document.getElementById("ovActivityBody");
     const peakEl = document.getElementById("ovActivityPeak");
     if (!body || !peakEl) return;
@@ -6111,7 +6110,7 @@
       refreshOverviewPending();
       refreshOverviewAgentsProjects();
       if (lastQuotaData) paintOverviewQuota(lastQuotaData);
-      if (lastActivityData) paintOverviewActivity(lastActivityData);
+      refreshOverviewActivity();
       return;
     }
     // init / view / goto / refresh 等全量刷新
@@ -6162,7 +6161,10 @@
     projectSel.hidden = masked;
     if (masked && projectSel.value) {
       projectSel.value = "";
-      if (currentTab === "history") refreshHistoryList(true);
+      if (currentTab === "history") {
+        if (document.visibilityState === "visible") refreshHistoryList(true);
+        else dirtyReasons.add("history");
+      }
     }
   }
   document.getElementById("listPrivacyBtn").addEventListener("click", () => {
@@ -6935,12 +6937,38 @@
   }
   setInterval(tickLiveTimes, 30000);
 
+  // 窗口隐藏时立即用内存缓存同步把界面重新遮蔽，不等待下次网络或后台刷新。
+  function rehidePrivacyDom() {
+    paintListPrivacyBtn();
+    if (lastPendingData) {
+      const pendingCopy = Object.assign({}, lastPendingData, { privacy: privacyEnabled });
+      paintOverviewPending(pendingCopy);
+      paintListPending(pendingCopy);
+    }
+    if (lastAgentsProjectsData) {
+      paintOverviewAgentsProjects(lastAgentsProjectsData);
+      if (!window.agentbellListFocus) paintListAgents(lastAgentsProjectsData);
+    }
+    if (histState.items.length > 0) {
+      const box = document.getElementById("listHistoryList");
+      if (box) {
+        repaintKeepingScroll(
+          box,
+          histState.items
+            .map((item) => renderReminderRowHtml(item, { showAck: false, showOpen: true, showMessage: true, masked: true, openKind: "history" }))
+            .join("")
+        );
+      }
+    }
+  }
+
   // 窗口从隐藏/最小化恢复可见时补刷攒下的脏状态，并对一次倒计时表。
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") {
       if (privacyEnabled && privacyTempReveal) {
         privacyTempReveal = false;
-        paintListPrivacyBtn();
+        rehidePrivacyDom();
+        dirtyReasons.add("privacy");
       }
       return;
     }

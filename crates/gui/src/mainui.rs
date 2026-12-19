@@ -187,7 +187,7 @@ pub fn filter_history_page(
     let level = level.filter(|l| *l > 0);
     items.retain(|r| {
         if let Some(agent) = agent {
-            if r.agent != agent {
+            if !r.agent.trim().eq_ignore_ascii_case(agent) {
                 return false;
             }
         }
@@ -343,8 +343,8 @@ pub fn summarize_agents_projects_lang(
 ) -> Value {
     use std::collections::HashMap;
     // 单遍建索引：避免 O(项目数 × 历史条数) 反复扫描与反复归一化。
-    let mut agent_hist: HashMap<&str, Vec<&Reminder>> = HashMap::new();
-    let mut agent_pend: HashMap<&str, Vec<&Reminder>> = HashMap::new();
+    let mut agent_hist: HashMap<String, Vec<&Reminder>> = HashMap::new();
+    let mut agent_pend: HashMap<String, Vec<&Reminder>> = HashMap::new();
     let mut cwd_hist: HashMap<String, Vec<&Reminder>> = HashMap::new();
     let mut cwd_pend: HashMap<String, Vec<&Reminder>> = HashMap::new();
     let mut cwds: Vec<String> = Vec::new();
@@ -364,7 +364,10 @@ pub fn summarize_agents_projects_lang(
     };
 
     for r in &latest_first {
-        agent_hist.entry(r.agent.as_str()).or_default().push(r);
+        agent_hist
+            .entry(r.agent.trim().to_ascii_lowercase())
+            .or_default()
+            .push(r);
         let norm = crate::settings::normalize_dir_path(&r.cwd);
         if !norm.is_empty() {
             record_cwd(&r.cwd);
@@ -372,7 +375,10 @@ pub fn summarize_agents_projects_lang(
         }
     }
     for r in &pending {
-        agent_pend.entry(r.agent.as_str()).or_default().push(r);
+        agent_pend
+            .entry(r.agent.trim().to_ascii_lowercase())
+            .or_default()
+            .push(r);
         let norm = crate::settings::normalize_dir_path(&r.cwd);
         if !norm.is_empty() {
             record_cwd(&r.cwd);
@@ -400,7 +406,9 @@ pub fn summarize_agents_projects_lang(
                 .get(id.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let muted = muted_agents.iter().any(|m| m == id);
+            let muted = muted_agents
+                .iter()
+                .any(|m| m.trim().eq_ignore_ascii_case(id));
             let last_at = hit
                 .iter()
                 .chain(pend.iter())
@@ -2225,5 +2233,39 @@ mod tests {
         assert_eq!(codex_name, "Codex");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_and_summary_match_mixed_case_agents() {
+        let h1 = reminder("mc1", " Codex ", r"E:\work\a", 1, "one");
+        let h2 = reminder("mc2", "codex", r"E:\work\a", 2, "two");
+        let p1 = reminder("mp1", "CODEX", r"E:\work\a", 2, "wait");
+
+        let (matched, total) = filter_history_page(
+            vec![h1.clone(), h2.clone()],
+            Some(" codex "),
+            None,
+            None,
+            None,
+            0,
+            50,
+        );
+        assert_eq!(total, 2);
+        assert_eq!(matched.len(), 2);
+
+        let grouped = summarize_agents_projects_lang(
+            vec![h2, h1],
+            vec![p1],
+            &[" Codex ".to_string()],
+            &[],
+            5,
+            agentbell_core::i18n::Lang::En,
+        );
+        let agents = grouped["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0]["id"], "codex");
+        assert_eq!(agents[0]["pending"], 1);
+        assert_eq!(agents[0]["muted"], true);
+        assert_eq!(agents[0]["recent"].as_array().unwrap().len(), 2);
     }
 }

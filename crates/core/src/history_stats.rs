@@ -116,6 +116,16 @@ pub fn normalize_project_key(raw: &str) -> String {
     }
 }
 
+/// 归一化助手标识：去首尾空白并折 ASCII 小写，空白值落到 `generic`。
+fn normalize_agent_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "generic".to_string()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
 /// 有上限地读取文本文件并宽容解码 UTF-8：防止超大文件或半截坏字节阻断读取。
 pub fn read_bounded_lossy(path: &Path, max_bytes: u64) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
@@ -358,13 +368,15 @@ pub fn render_history_csv(records: &[HistoryRecord], lang: Lang) -> String {
     );
     out.push('\n');
     for r in records {
+        let agent_norm = normalize_agent_id(&r.agent);
         let agent_raw = if r.agent_name.is_empty() {
-            agent_display_name(&r.agent)
+            agent_display_name(&agent_norm)
         } else {
             &r.agent_name
         };
+        let event_norm = r.event.trim().to_ascii_lowercase();
         let event_text = if r.event_label.is_empty() {
-            event_label_for(&r.event, lang).to_string()
+            event_label_for(&event_norm, lang).to_string()
         } else {
             translate_event_label(lang, &r.event_label)
         };
@@ -508,7 +520,7 @@ pub fn compute_activity_stats(
         }
         let bucket = &mut daily[offset];
         bucket.total += 1;
-        match record.event.as_str() {
+        match record.event.trim().to_ascii_lowercase().as_str() {
             "completed" => by_level.completed += 1,
             "needs_input" => {
                 by_level.needs_input += 1;
@@ -532,11 +544,7 @@ pub fn compute_activity_stats(
         }
         hour_counts[dt.hour() as usize] += 1;
 
-        let agent_id = if record.agent.trim().is_empty() {
-            "generic".to_string()
-        } else {
-            record.agent.trim().to_string()
-        };
+        let agent_id = normalize_agent_id(&record.agent);
         *agent_counts.entry(agent_id).or_insert(0) += 1;
 
         let key = normalize_project_key(&record.cwd);
@@ -809,11 +817,7 @@ pub fn render_markdown_digest(
         if date < start_date || date > today_date {
             continue;
         }
-        let agent_id = if record.agent.trim().is_empty() {
-            "generic".to_string()
-        } else {
-            record.agent.trim().to_string()
-        };
+        let agent_id = normalize_agent_id(&record.agent);
         *agent_totals.entry(agent_id).or_insert(0) += 1;
 
         let norm = normalize_project_key(&record.cwd);
@@ -869,11 +873,11 @@ pub fn render_markdown_digest(
         let overflow = items.len().saturating_sub(DIGEST_PROJECT_ITEM_LIMIT);
         for (record, dt) in items.into_iter().take(DIGEST_PROJECT_ITEM_LIMIT) {
             let ts = dt.format("%m-%d %H:%M");
-            let agent_name = escape_md_cell(&translate_agent_name(
-                lang,
-                agent_display_name(&record.agent),
-            ));
-            let event_name = escape_md_cell(event_label_for(&record.event, lang));
+            let agent_norm = normalize_agent_id(&record.agent);
+            let agent_name =
+                escape_md_cell(&translate_agent_name(lang, agent_display_name(&agent_norm)));
+            let event_norm = record.event.trim().to_ascii_lowercase();
+            let event_name = escape_md_cell(event_label_for(&event_norm, lang));
             let raw_title = clean_text(&record.title);
             let title = if raw_title.is_empty() {
                 labels.unnamed.to_string()
@@ -1396,5 +1400,40 @@ mod tests {
         );
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, "p1");
+    }
+
+    #[test]
+    fn mixed_case_agent_and_event_normalize_across_stats_digest_and_csv() {
+        let now = fixed_now();
+        let ts = now.to_rfc3339();
+        let records = vec![
+            sample("m1", " Codex ", " Completed ", 1, r"E:\work\a", "a", &ts),
+            sample("m2", "codex", "ERROR", 3, r"E:\work\a", "a", &ts),
+            sample("m3", "   ", "Needs_Input", 2, r"E:\work\b", "b", &ts),
+        ];
+
+        let stats = compute_activity_stats(&records, 7, now);
+        assert_eq!(stats.total, 3);
+        assert_eq!(stats.by_level.completed, 1);
+        assert_eq!(stats.by_level.error, 1);
+        assert_eq!(stats.by_level.needs_input, 1);
+        assert_eq!(stats.top_agents.len(), 2);
+        assert_eq!(stats.top_agents[0].agent, "codex");
+        assert_eq!(stats.top_agents[0].count, 2);
+        assert_eq!(stats.top_agents[1].agent, "generic");
+        assert_eq!(stats.top_agents[1].count, 1);
+
+        let md = render_markdown_digest(&records, 7, now, Lang::En);
+        assert!(md.contains("| Codex | 2 |"), "{md}");
+        assert!(md.contains("| Generic | 1 |"), "{md}");
+        assert!(md.contains("[Codex · Completed]"), "{md}");
+        assert!(md.contains("[Codex · Error]"), "{md}");
+        assert!(md.contains("[Generic · Needs input]"), "{md}");
+        assert!(!md.contains("智能体"), "{md}");
+
+        let csv = render_history_csv(&records, Lang::En);
+        assert!(csv.contains(",Codex,Completed,"), "{csv}");
+        assert!(csv.contains(",Codex,Error,"), "{csv}");
+        assert!(csv.contains(",Generic,Needs input,"), "{csv}");
     }
 }

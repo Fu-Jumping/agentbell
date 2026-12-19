@@ -686,8 +686,9 @@ fn build_notify_event(lang: Lang, args: &Value) -> Result<(Event, u8), (i64, Str
     let agent = optional_string_arg(lang, args, "agent")?
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("generic");
-    let agent = util::truncate(agent, MAX_ID_FIELD_LEN);
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "generic".to_string());
+    let agent = util::truncate(&agent, MAX_ID_FIELD_LEN);
     let event = optional_string_arg(lang, args, "event")?
         .unwrap_or("completed")
         .trim()
@@ -1409,5 +1410,16 @@ mod tests {
         let js = run_activity_stats_from(&file, Lang::En, &json!({"format": "JSON"})).unwrap();
         assert!(js.is_object());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_notify_event_normalizes_agent_casing_and_blank_fallback() {
+        let (ev1, _) =
+            build_notify_event(Lang::En, &json!({"title": "ok", "agent": "  Codex  "})).unwrap();
+        assert_eq!(ev1.agent, "codex");
+
+        let (ev2, _) =
+            build_notify_event(Lang::En, &json!({"title": "ok", "agent": "   "})).unwrap();
+        assert_eq!(ev2.agent, "generic");
     }
 }

@@ -40,6 +40,9 @@ pub fn append_to(path: &Path, reminder: &Reminder) {
         return;
     };
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(std::fs::symlink_metadata(path), Ok(meta) if !meta.file_type().is_file()) {
+        return;
+    }
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -152,6 +155,9 @@ pub fn find_in(path: &Path, id: &str) -> Option<Reminder> {
 pub fn prune_expired(path: &Path, keep_days: u32) -> usize {
     // 先加写锁再读取，防止清理窗口期间并发追加的新记录被旧快照覆盖丢失。
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if !matches!(std::fs::symlink_metadata(path), Ok(meta) if meta.file_type().is_file()) {
+        return 0;
+    }
     let Some(raw) = agentbell_core::history_stats::read_bounded_lossy(
         path,
         agentbell_core::history_stats::MAX_HISTORY_READ_BYTES,
@@ -311,8 +317,9 @@ pub fn agents_seen(path: &Path) -> Vec<String> {
         let Some(agent) = value.get("agent").and_then(|v| v.as_str()) else {
             continue;
         };
-        if known.contains(&agent) {
-            seen.insert(agent.to_string());
+        let norm = agent.trim().to_ascii_lowercase();
+        if known.contains(&norm.as_str()) {
+            seen.insert(norm);
         }
     }
     known
@@ -329,7 +336,11 @@ pub fn agents_seen_in(entries: &[Reminder]) -> Vec<String> {
     let known = agentbell_core::event::known_agent_ids();
     known
         .iter()
-        .filter(|id| entries.iter().any(|r| &r.agent == *id))
+        .filter(|id| {
+            entries
+                .iter()
+                .any(|r| r.agent.trim().eq_ignore_ascii_case(id))
+        })
         .map(|id| (*id).to_string())
         .collect()
 }
@@ -1011,6 +1022,33 @@ mod tests {
         assert!(find_in(&path, "").is_none());
         let found = find_in(&path, "dup-id").unwrap();
         assert_eq!(found.title, "新版本");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agents_seen_normalizes_case_and_append_prune_skip_non_regular_paths() {
+        let path = temp_file("case-nonreg");
+        let dir = path.parent().unwrap().to_path_buf();
+        let r1 = reminder("c1", " Codex ", "2026-12-19T09:00:00+08:00");
+        let r2 = reminder("c2", "ClaudeCode", "2026-12-19T09:05:00+08:00");
+        append_to(&path, &r1);
+        append_to(&path, &r2);
+
+        assert_eq!(
+            agents_seen(&path),
+            vec!["codex".to_string(), "claudecode".to_string()]
+        );
+        assert_eq!(
+            agents_seen_in(&[r1.clone(), r2]),
+            vec!["codex".to_string(), "claudecode".to_string()]
+        );
+
+        let nonreg_dir = dir.join("not-a-file");
+        std::fs::create_dir_all(&nonreg_dir).unwrap();
+        append_to(&nonreg_dir, &r1);
+        assert_eq!(prune_expired(&nonreg_dir, 1), 0);
+        assert!(nonreg_dir.is_dir());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -22,7 +22,7 @@ AgentBell fills in exactly this "call the human" step: the moment something happ
 - **Voice announcements**: the reminder content is read aloud, so the message reaches you even when you have left the screen; the speaking voice is chosen to match the interface language (Simplified Chinese / Traditional Chinese / English / Japanese / Spanish).
 - **Duplicate reminders are merged**: if the same event fires repeatedly within 5 seconds, only one card pops up with a cumulative count; "completed" events additionally go through content fingerprinting, so the same final result re-sent by the host 60 seconds later does not ring again (a new task round is unaffected).
 - **Error alerts are silent by default**: while coding, failed commands and tool retries are normal working state, so these "error" reminders do not pop a card or make a sound by default, and intermediate errors will not flood the screen; turn on "pop a card on errors" in settings whenever you want them back.
-- **Auto-dismiss with a countdown (and 5-minute snooze)**: cards that dismiss themselves have a thin progress bar at the bottom that runs out and then the card goes away; cards that need your confirmation have no bar, stay until handled, and include a **5m** snooze button that hides the card temporarily and re-alerts you five minutes later without duplicating history (the fullscreen focus mask also offers a **5m** snooze button and the `S` shortcut).
+- **Auto-dismiss with a countdown (and 5-minute snooze)**: cards that dismiss themselves have a thin progress bar at the bottom that runs out and then the card goes away; cards that need your confirmation have no bar, stay until handled, and include a **5m** snooze button that hides the card temporarily and re-alerts you five minutes later without duplicating history (both the corner card and the fullscreen focus mask also support the `S` snooze shortcut).
 - **Cards show the key information up front**: when confirmation is needed, the tool and command awaiting your approval are shown; on error, the reason is shown — no need to switch back to the terminal.
 - **One click back to the conversation**: the card's "Open conversation" button pulls the matching agent straight onto that session — WorkBuddy, Codex and Qoder can land on the exact conversation, ZCode on the project, Trae brings an already-running window to the front (button "Back to Trae"), DSH brings its desktop window to the front (button "Open DSH"), and the remaining agents fall back to opening the project folder; targets are tiered automatically by capability, and when one path fails the next tier down is tried, so a click never does nothing.
 - **Important reminders hold back minor ones**: while a "needs confirmation" card is still on screen, an ordinary "task completed" card queues up and only pops after the important one has been dealt with.
@@ -287,7 +287,7 @@ Uninstalling with `agentbell-cli uninstall --agent workbuddy` removes the plugin
 
 ```bash
 agentbell-cli doctor                         # full self-check: daemon, install dir, integrations, backups, settings.json, spool queue, and history integrity
-agentbell-cli status                         # query the background: current reminder, pending/snoozed counts, muted/paused/meeting/DND/quiet state
+agentbell-cli status [--short]               # query the background: current reminder, pending/snoozed counts, mute/pause/meeting/DND/quiet state (--short prints one line)
 agentbell-cli usage                          # view Codex remaining-quota usage (add --json for JSON output)
 agentbell-cli history [--days 7] [--agent X] # query local reminder history offline (also --project, --level, --keyword, --limit, --json, --export-csv, --export-json, --repair --yes)
 agentbell-cli stats [--days 7]               # view local activity stats offline with daily bar chart (add --json for JSON output)
@@ -303,7 +303,7 @@ agentbell-cli snooze [minutes] [--id <id>]   # snooze the current or specified r
 agentbell-cli wake [--id <id>]               # wake one snoozed reminder or all snoozed reminders immediately
 agentbell-cli wait [--timeout 300]           # poll status until pending reaches 0 (exit 0) or timeout (exit 124; --interval N, 0 = no limit)
 agentbell-cli spool [--clear --yes] [--json] # inspect queued offline events in spool/ (preview unless --yes is passed)
-agentbell-cli logs [--lines 40] [--grep WORD] [--json] [--path] # print/filter trailing lines from gui.log (or print its path only)
+agentbell-cli logs [--lines 40] [--grep WORD] [--json] [--clear --yes] [--path] # print/filter/clear gui.log (preview unless --yes is passed; --path prints path only)
 agentbell-cli config [--json] [--export F]   # show or atomically export/import local settings.json (use --import F --yes to overwrite with backup)
 agentbell-cli backups [--json]               # list saved host configuration backup files (read-only)
 agentbell-cli mute [minutes]                 # mute for N minutes (default 30; 0 cancels; also accepts --minutes N)

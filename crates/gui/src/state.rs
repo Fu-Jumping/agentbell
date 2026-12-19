@@ -345,7 +345,10 @@ impl AppState {
             paused: Mutex::new(false),
             meeting_until: Mutex::new(None),
             tray_base_icon: OnceLock::new(),
+            #[cfg(not(test))]
             settings: Mutex::new(crate::settings::load()),
+            #[cfg(test)]
+            settings: Mutex::new(crate::settings::Settings::default()),
             card_size: Mutex::new((380.0, 178.0)),
             card_kind: Mutex::new(CardKind::Card),
             card_view: Mutex::new(CardView::Hidden),
@@ -354,10 +357,19 @@ impl AppState {
             quota_notify: tokio::sync::Notify::new(),
             session_seq: Mutex::new(HashMap::new()),
             prompt_seen: Mutex::new(HashMap::new()),
+            #[cfg(not(test))]
             quota_alerts: Mutex::new(agentbell_core::usage::load_quota_states(
                 &agentbell_core::usage::quota_state_path(),
             )),
+            #[cfg(test)]
+            quota_alerts: Mutex::new(HashMap::new()),
+            #[cfg(not(test))]
             history_file: Mutex::new(crate::history::history_file()),
+            #[cfg(test)]
+            history_file: Mutex::new(std::env::temp_dir().join(format!(
+                "agentbell-test-default-history-{}.jsonl",
+                uuid::Uuid::new_v4()
+            ))),
             history_pruned_day: Mutex::new(None),
             glow_epoch: Mutex::new(0),
             capsule_epoch: Mutex::new(0),
@@ -7359,5 +7371,14 @@ mod tests {
         assert_eq!(st.snoozed_count(), 0);
         assert_eq!(st.pending(), 2);
         assert!(st.wake_snoozed_by_id(None, UiSource::Main).is_empty());
+    }
+
+    #[test]
+    fn app_state_new_in_tests_uses_temp_history_file() {
+        let (tx, _rx) = mpsc::channel();
+        let st = AppState::new(tx);
+        let hist = st.history_file.lock().unwrap().clone();
+        assert!(hist.starts_with(std::env::temp_dir()), "{hist:?}");
+        assert_ne!(hist, crate::history::history_file());
     }
 }

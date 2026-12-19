@@ -789,6 +789,18 @@
           return;
         }
         invoke("ack_click");
+      } else if (
+        !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing &&
+        mode === "card" && event.key && event.key.toLowerCase() === "s"
+      ) {
+        if (event.target && event.target.closest && event.target.closest("input, textarea, select")) {
+          return;
+        }
+        const snz = document.getElementById("snooze");
+        if (snz && snz.style.display !== "none") {
+          event.preventDefault();
+          invoke("snooze_card", { id: shownId || null, minutes: 5 });
+        }
       }
     });
 

@@ -119,7 +119,10 @@ enum Cmd {
         json: bool,
     },
     #[command(about = tr(CliKey::HelpCmdStatus))]
-    Status,
+    Status {
+        #[arg(long, help = tr(CliKey::HelpStatusShort))]
+        short: bool,
+    },
     #[command(about = tr(CliKey::HelpCmdUsage))]
     Usage {
         #[arg(long, help = tr(CliKey::HelpUsageJson))]
@@ -262,12 +265,16 @@ enum Cmd {
     Logs {
         #[arg(long, default_value_t = 40, help = tr(CliKey::HelpLogsLines))]
         lines: usize,
-        #[arg(long, help = tr(CliKey::HelpLogsPath))]
+        #[arg(long, conflicts_with = "clear", help = tr(CliKey::HelpLogsPath))]
         path: bool,
-        #[arg(long, help = tr(CliKey::HelpLogsGrep))]
+        #[arg(long, conflicts_with = "clear", help = tr(CliKey::HelpLogsGrep))]
         grep: Option<String>,
         #[arg(long, help = tr(CliKey::HelpLogsJson))]
         json: bool,
+        #[arg(long, conflicts_with_all = ["path", "grep"], help = tr(CliKey::HelpLogsClear))]
+        clear: bool,
+        #[arg(long, help = tr(CliKey::HelpLogsYes))]
+        yes: bool,
     },
     #[command(about = tr(CliKey::HelpCmdConfig))]
     Config {
@@ -528,8 +535,10 @@ fn main() {
             path,
             grep,
             json: as_json,
+            clear,
+            yes,
         } => {
-            let code = run_logs_cmd(lines, path, grep.as_deref(), as_json);
+            let code = run_logs_cmd(lines, path, grep.as_deref(), as_json, clear, yes);
             if code != 0 {
                 std::process::exit(code);
             }
@@ -555,7 +564,25 @@ fn main() {
             Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
             Err(e) => eprintln!("{}", trf(CliKey::ErrDaemonNotRunning, &[&e.to_string()])),
         },
-        Cmd::Status => send_cli_command("status", json!({})),
+        Cmd::Status { short } => {
+            if !short {
+                send_cli_command("status", json!({}));
+            } else {
+                match runtime().block_on(ipc::send_command("status", json!({}))) {
+                    Ok(v) => {
+                        if v.get("ok").and_then(Value::as_bool) == Some(false) {
+                            eprintln!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                            std::process::exit(1);
+                        }
+                        println!("{}", format_status_short(&v, lang()));
+                    }
+                    Err(e) => {
+                        eprintln!("{}", trf(CliKey::ErrDaemonUnreachable, &[&e.to_string()]));
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
         Cmd::Usage { json: as_json } => {
             let Some(dir) = agentbell_core::usage::codex_sessions_dir() else {
                 eprintln!("{}", tr(CliKey::ErrUsageNoSessionsDir));
@@ -3122,8 +3149,156 @@ fn read_tail_lines(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Re
     read_tail_lines_filtered(path, max_lines, max_bytes, None).map(|(_, rows)| rows)
 }
 
-fn run_logs_cmd(lines: usize, only_path: bool, grep: Option<&str>, as_json: bool) -> i32 {
-    let path = paths::logs_dir().join("gui.log");
+fn format_status_short(status: &Value, current: Lang) -> String {
+    let pending = status.get("pending").and_then(Value::as_u64).unwrap_or(0);
+    let mut parts = vec![i18n_cli::tf(
+        CliKey::StatusShortPending,
+        current,
+        &[&pending.to_string()],
+    )];
+    let snoozed = status.get("snoozed").and_then(Value::as_u64).unwrap_or(0);
+    if snoozed > 0 {
+        parts.push(i18n_cli::tf(
+            CliKey::StatusShortSnoozed,
+            current,
+            &[&snoozed.to_string()],
+        ));
+    }
+    if status.get("paused").and_then(Value::as_bool) == Some(true) {
+        parts.push(i18n_cli::t(CliKey::StatusShortPaused, current).to_string());
+    }
+    let mute_secs = status
+        .get("mute_remaining_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if mute_secs > 0 {
+        let mins = mute_secs.div_ceil(60).max(1);
+        parts.push(i18n_cli::tf(
+            CliKey::StatusShortMuted,
+            current,
+            &[&mins.to_string()],
+        ));
+    }
+    let meeting_secs = status
+        .get("meeting_remaining_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if status.get("meeting").and_then(Value::as_bool) == Some(true) && meeting_secs > 0 {
+        let mins = meeting_secs.div_ceil(60).max(1);
+        parts.push(i18n_cli::tf(
+            CliKey::StatusShortMeeting,
+            current,
+            &[&mins.to_string()],
+        ));
+    }
+    if status.get("dnd_active").and_then(Value::as_bool) == Some(true) {
+        parts.push(i18n_cli::t(CliKey::StatusShortDnd, current).to_string());
+    }
+    if status.get("quiet_active").and_then(Value::as_bool) == Some(true) {
+        parts.push(i18n_cli::t(CliKey::StatusShortQuiet, current).to_string());
+    }
+    format!("AgentBell: {}", parts.join(" · "))
+}
+
+fn inspect_log_files(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    for name in ["gui.log", "gui.log.1"] {
+        let p = dir.join(name);
+        if let Ok(meta) = std::fs::metadata(&p) {
+            if meta.is_file() {
+                found.push((p, meta.len()));
+            }
+        }
+    }
+    found
+}
+
+fn clear_log_files(dir: &Path) -> (usize, u64, Vec<String>) {
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    let mut errors = Vec::new();
+    for (p, size) in inspect_log_files(dir) {
+        match std::fs::remove_file(&p) {
+            Ok(()) => {
+                removed += 1;
+                freed = freed.saturating_add(size);
+            }
+            Err(e) => errors.push(format!("{}: {e}", p.display())),
+        }
+    }
+    (removed, freed, errors)
+}
+
+fn run_logs_cmd(
+    lines: usize,
+    only_path: bool,
+    grep: Option<&str>,
+    as_json: bool,
+    clear: bool,
+    yes: bool,
+) -> i32 {
+    let logs_dir = paths::logs_dir();
+    let path = logs_dir.join("gui.log");
+    if clear {
+        if !yes {
+            let files = inspect_log_files(&logs_dir);
+            let total_bytes: u64 = files.iter().map(|(_, s)| *s).sum();
+            let file_names: Vec<String> = files
+                .iter()
+                .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "dry_run": true,
+                        "dir": logs_dir.to_string_lossy(),
+                        "files": file_names,
+                        "total_bytes": total_bytes,
+                    }))
+                    .unwrap_or_default()
+                );
+            } else if files.is_empty() {
+                println!("{}", tr(CliKey::LogsClearEmpty));
+            } else {
+                println!(
+                    "{}",
+                    trf(
+                        CliKey::LogsClearPreview,
+                        &[&files.len().to_string(), &total_bytes.to_string()]
+                    )
+                );
+            }
+            return 0;
+        }
+        let (removed, freed, errors) = clear_log_files(&logs_dir);
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": errors.is_empty(),
+                    "dir": logs_dir.to_string_lossy(),
+                    "removed_files": removed,
+                    "freed_bytes": freed,
+                    "errors": errors,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            println!(
+                "{}",
+                trf(
+                    CliKey::LogsCleared,
+                    &[&removed.to_string(), &freed.to_string()]
+                )
+            );
+            for err in &errors {
+                eprintln!("{err}");
+            }
+        }
+        return if errors.is_empty() { 0 } else { 1 };
+    }
     if only_path {
         if as_json {
             println!(
@@ -3927,6 +4102,52 @@ mod extra_cmd_tests {
             read_tail_lines_filtered(&grep_log, 10, 4096, Some("zzz-missing")).unwrap();
         assert_eq!(none_total, 0);
         assert!(none_rows.is_empty());
+
+        assert!(Cli::try_parse_from(["agentbell-cli", "status", "--short"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["agentbell-cli", "logs", "--clear", "--yes", "--json"]).is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["agentbell-cli", "logs", "--clear", "--grep", "err"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["agentbell-cli", "logs", "--clear", "--path"]).is_err());
+
+        for lang in Lang::all() {
+            let idle = format_status_short(&json!({"pending": 0}), lang);
+            assert!(idle.starts_with("AgentBell: "), "{idle}");
+            let busy = format_status_short(
+                &json!({
+                    "pending": 2,
+                    "snoozed": 1,
+                    "paused": true,
+                    "mute_remaining_secs": 125,
+                    "meeting": true,
+                    "meeting_remaining_secs": 600,
+                    "dnd_active": true,
+                    "quiet_active": true,
+                }),
+                lang,
+            );
+            assert!(
+                busy.contains("2") && busy.contains("3") && busy.contains("10"),
+                "{busy}"
+            );
+            assert!(busy.matches(" · ").count() >= 6, "{busy}");
+        }
+
+        let log_dir = dir.join("logs_clean");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join("gui.log"), "12345").unwrap();
+        std::fs::write(log_dir.join("gui.log.1"), "abcdef").unwrap();
+        std::fs::write(log_dir.join("keep.txt"), "stay").unwrap();
+        let found = inspect_log_files(&log_dir);
+        assert_eq!(found.len(), 2);
+        let (removed, freed, errs) = clear_log_files(&log_dir);
+        assert_eq!(removed, 2);
+        assert_eq!(freed, 11);
+        assert!(errs.is_empty());
+        assert!(log_dir.join("keep.txt").exists());
+        assert!(inspect_log_files(&log_dir).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

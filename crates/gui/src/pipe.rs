@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Semaphore;
 
 const MAX_PIPE_CONNECTIONS: usize = 32;
+#[cfg(not(test))]
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_LOG_LINE_CHARS: usize = 2048;
 static LOG_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
@@ -531,6 +532,7 @@ fn append_log_line_to(path: &std::path::Path, max_bytes: u64, message: &str) {
     }
 }
 
+#[cfg(not(test))]
 pub fn log(message: &str) {
     static DIRS_READY: OnceLock<()> = OnceLock::new();
     DIRS_READY.get_or_init(|| {
@@ -539,6 +541,9 @@ pub fn log(message: &str) {
     let path = paths::logs_dir().join("gui.log");
     append_log_line_to(&path, MAX_LOG_BYTES, message);
 }
+
+#[cfg(test)]
+pub fn log(_message: &str) {}
 
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]

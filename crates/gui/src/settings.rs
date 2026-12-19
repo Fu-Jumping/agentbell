@@ -42,6 +42,7 @@ mod autostart {
         }
     }
 
+    #[cfg(not(test))]
     pub fn enabled() -> bool {
         agentbell_core::autostart::read_run_value()
             .map(|v| v.is_some())
@@ -1219,6 +1220,7 @@ fn settings_path() -> PathBuf {
 /// 读取设置；文件不存在或内容损坏时用默认值，绝不影响启动。
 /// 开机自启是注册表里的真实状态：设置文件里没记过这一项（首次运行、旧版本文件、
 /// 或文件损坏）时以注册表为准，避免界面显示与实际不符。
+#[cfg(not(test))]
 pub fn load() -> Settings {
     let raw = agentbell_core::history_stats::read_bounded_lossy(&settings_path(), 1024 * 1024);
     let parsed: Option<serde_json::Value> =

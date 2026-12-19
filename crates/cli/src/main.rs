@@ -264,6 +264,10 @@ enum Cmd {
         lines: usize,
         #[arg(long, help = tr(CliKey::HelpLogsPath))]
         path: bool,
+        #[arg(long, help = tr(CliKey::HelpLogsGrep))]
+        grep: Option<String>,
+        #[arg(long, help = tr(CliKey::HelpLogsJson))]
+        json: bool,
     },
     #[command(about = tr(CliKey::HelpCmdConfig))]
     Config {
@@ -519,8 +523,13 @@ fn main() {
                 std::process::exit(code);
             }
         }
-        Cmd::Logs { lines, path } => {
-            let code = run_logs_cmd(lines, path);
+        Cmd::Logs {
+            lines,
+            path,
+            grep,
+            json: as_json,
+        } => {
+            let code = run_logs_cmd(lines, path, grep.as_deref(), as_json);
             if code != 0 {
                 std::process::exit(code);
             }
@@ -2926,8 +2935,7 @@ fn inspect_spool_dir(dir: &Path) -> Vec<SpoolEntrySummary> {
             .unwrap_or_default();
         let size_bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
         let parsed: Option<Value> = if size_bytes <= MAX_SPOOL_FILE_BYTES {
-            std::fs::read_to_string(&file_path)
-                .ok()
+            agentbell_core::history_stats::read_bounded_lossy(&file_path, MAX_SPOOL_FILE_BYTES)
                 .and_then(|raw| serde_json::from_str(&raw).ok())
         } else {
             None
@@ -3075,7 +3083,12 @@ fn run_spool_cmd(clear: bool, yes: bool, as_json: bool) -> i32 {
     0
 }
 
-fn read_tail_lines(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Result<Vec<String>> {
+fn read_tail_lines_filtered(
+    path: &Path,
+    max_lines: usize,
+    max_bytes: u64,
+    grep: Option<&str>,
+) -> std::io::Result<(usize, Vec<String>)> {
     use std::io::{Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -3091,30 +3104,80 @@ fn read_tail_lines(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Re
     if truncated && !lines.is_empty() {
         lines.remove(0);
     }
+    if let Some(needle) = grep.map(str::trim).filter(|s| !s.is_empty()) {
+        let low = needle.to_lowercase();
+        lines.retain(|line| line.to_lowercase().contains(&low));
+    }
+    let total_matched = lines.len();
     let keep = max_lines.clamp(1, 500);
     if lines.len() > keep {
         let start = lines.len() - keep;
         lines = lines.split_off(start);
     }
-    Ok(lines)
+    Ok((total_matched, lines))
 }
 
-fn run_logs_cmd(lines: usize, only_path: bool) -> i32 {
+#[cfg(test)]
+fn read_tail_lines(path: &Path, max_lines: usize, max_bytes: u64) -> std::io::Result<Vec<String>> {
+    read_tail_lines_filtered(path, max_lines, max_bytes, None).map(|(_, rows)| rows)
+}
+
+fn run_logs_cmd(lines: usize, only_path: bool, grep: Option<&str>, as_json: bool) -> i32 {
     let path = paths::logs_dir().join("gui.log");
     if only_path {
-        println!("{}", path.to_string_lossy());
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "path": path.to_string_lossy() }))
+                    .unwrap_or_default()
+            );
+        } else {
+            println!("{}", path.to_string_lossy());
+        }
         return 0;
     }
     if !path.exists() {
-        println!("{}", trf(CliKey::LogsMissing, &[&path.to_string_lossy()]));
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "path": path.to_string_lossy(),
+                    "exists": false,
+                    "total_matched": 0,
+                    "shown": 0,
+                    "lines": [],
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            println!("{}", trf(CliKey::LogsMissing, &[&path.to_string_lossy()]));
+        }
         return 0;
     }
-    match read_tail_lines(&path, lines, 512 * 1024) {
-        Ok(rows) if rows.is_empty() => {
-            println!("{}", trf(CliKey::LogsEmpty, &[&path.to_string_lossy()]));
+    match read_tail_lines_filtered(&path, lines, 512 * 1024, grep) {
+        Ok((total_matched, rows)) if as_json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "path": path.to_string_lossy(),
+                    "exists": true,
+                    "total_matched": total_matched,
+                    "shown": rows.len(),
+                    "lines": rows,
+                }))
+                .unwrap_or_default()
+            );
             0
         }
-        Ok(rows) => {
+        Ok((_, rows)) if rows.is_empty() => {
+            if let Some(needle) = grep.map(str::trim).filter(|s| !s.is_empty()) {
+                println!("{}", trf(CliKey::LogsNoMatch, &[needle]));
+            } else {
+                println!("{}", trf(CliKey::LogsEmpty, &[&path.to_string_lossy()]));
+            }
+            0
+        }
+        Ok((_, rows)) => {
             for row in rows {
                 println!("{row}");
             }
@@ -3840,6 +3903,30 @@ mod extra_cmd_tests {
         assert_eq!(listed[1].file, "manifest.json");
         assert_eq!(listed[2].agent, "workbuddy");
         assert_eq!(listed[2].size_bytes, 4);
+
+        assert!(Cli::try_parse_from([
+            "agentbell-cli",
+            "logs",
+            "--grep",
+            "err",
+            "--json",
+            "--lines",
+            "15"
+        ])
+        .is_ok());
+        let grep_log = dir.join("grep.log");
+        std::fs::write(
+            &grep_log,
+            "INFO start\nERROR one\ninfo middle\nerror TWO\nWARN end\nerror THREE\n",
+        )
+        .unwrap();
+        let (total, matched) = read_tail_lines_filtered(&grep_log, 2, 4096, Some("ERROR")).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(matched, vec!["error TWO", "error THREE"]);
+        let (none_total, none_rows) =
+            read_tail_lines_filtered(&grep_log, 10, 4096, Some("zzz-missing")).unwrap();
+        assert_eq!(none_total, 0);
+        assert!(none_rows.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

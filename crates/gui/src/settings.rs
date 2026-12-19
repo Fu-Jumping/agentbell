@@ -1220,7 +1220,7 @@ fn settings_path() -> PathBuf {
 /// 开机自启是注册表里的真实状态：设置文件里没记过这一项（首次运行、旧版本文件、
 /// 或文件损坏）时以注册表为准，避免界面显示与实际不符。
 pub fn load() -> Settings {
-    let raw = std::fs::read_to_string(settings_path()).ok();
+    let raw = agentbell_core::history_stats::read_bounded_lossy(&settings_path(), 1024 * 1024);
     let parsed: Option<serde_json::Value> =
         raw.as_deref().and_then(|s| serde_json::from_str(s).ok());
     let mut settings: Settings = parsed

@@ -71,6 +71,7 @@ fn main() {
             mainui::main_activity_stats,
             mainui::main_health_summary,
             mainui::main_repair_history,
+            mainui::main_diagnostics_text,
             mainui::main_ack,
             mainui::main_ack_all,
             mainui::main_open_session,
@@ -250,21 +251,25 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
     let mut replayed = 0usize;
     let mut dropped = 0usize;
     for path in files {
+        use std::io::Read;
         const MAX_SPOOL_BYTES: u64 = 256 * 1024;
-        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_SPOOL_BYTES {
-            let bad = path.with_file_name(format!(
-                "{}.{}.bad",
-                path.file_name().unwrap_or_default().to_string_lossy(),
-                uuid::Uuid::new_v4().simple()
-            ));
-            let _ = std::fs::rename(&path, bad);
+        let mut buf = Vec::new();
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        if file
+            .take(MAX_SPOOL_BYTES + 1)
+            .read_to_end(&mut buf)
+            .is_err()
+        {
             continue;
         }
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(_) => continue,
+        let parsed = if buf.len() > MAX_SPOOL_BYTES as usize {
+            Err(())
+        } else {
+            serde_json::from_slice::<serde_json::Value>(&buf).map_err(|_| ())
         };
-        match serde_json::from_str::<serde_json::Value>(&raw) {
+        match parsed {
             Ok(payload) => {
                 if should_replay(&payload, &settings) {
                     state.handle_event(payload, EventOrigin::StartupReplay);
@@ -275,8 +280,8 @@ fn replay_spool_from(dir: &std::path::Path, state: &AppState) {
                     dropped += 1;
                 }
             }
-            Err(_) => {
-                // 损坏文件改名留档（附唯一后缀防 Windows 目标重名失败），不反复尝试。
+            Err(()) => {
+                // 超限、非 UTF-8 或损坏文件统一改名留档（附唯一后缀防重名），不反复尝试。
                 let bad = path.with_file_name(format!(
                     "{}.{}.bad",
                     path.file_name().unwrap_or_default().to_string_lossy(),
@@ -543,6 +548,33 @@ mod tests {
             matches!(audio, Err(TryRecvError::Empty)),
             "启动补发不应生成音频任务，实际收到 {audio:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_spool_quarantines_non_utf8_and_oversized_files() {
+        let (dir, state, _audio_rx) = replay_fixture();
+        let bad_utf8 = dir.join("001-bad-utf8.json");
+        std::fs::write(&bad_utf8, b"\xff\xfe{\"event\":\"completed\"}").unwrap();
+        let oversized = dir.join("002-huge.json");
+        std::fs::write(&oversized, vec![b'a'; 256 * 1024 + 8]).unwrap();
+
+        replay_spool_from(&dir, &state);
+
+        assert!(!bad_utf8.exists());
+        assert!(!oversized.exists());
+        let quarantined: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(quarantined.len(), 2, "{quarantined:?}");
+        assert!(quarantined.iter().all(|n| n.ends_with(".bad")));
+        assert!(quarantined
+            .iter()
+            .any(|n| n.starts_with("001-bad-utf8.json.")));
+        assert!(quarantined.iter().any(|n| n.starts_with("002-huge.json.")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

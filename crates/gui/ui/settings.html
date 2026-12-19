@@ -1317,6 +1317,10 @@
                   <svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>
                   <span data-i18n="act_refresh">刷新</span>
                 </button>
+                <button type="button" class="ghost mini btn-ico" id="ovHealthCopyBtn" title="复制脱敏的本机诊断信息（不含对话标题、正文与个人目录）" data-i18n-title="act_copy_diag_title">
+                  <svg class="icon" aria-hidden="true"><use href="#i-card"/></svg>
+                  <span data-i18n="act_copy_diag">复制诊断摘要</span>
+                </button>
                 <button type="button" class="ghost mini btn-ico" id="ovHealthDataBtn">
                   <svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>
                   <span data-i18n="act_open_data_folder_short">打开数据目录</span>
@@ -2174,6 +2178,8 @@
                 <button type="button" class="ghost" id="openDataFolder" data-i18n="act_open_data_folder">打开数据文件夹</button>
                 <button type="button" class="ghost" id="exportHistoryCsv" data-i18n="act_export_csv_btn">导出 CSV</button>
                 <button type="button" class="ghost" id="exportHistoryJson" data-i18n="act_export_json_btn">导出 JSON</button>
+                <button type="button" class="ghost" id="exportHistoryMd" data-i18n="act_export_md">导出摘要</button>
+                <button type="button" class="ghost" id="repairHistory" data-i18n="act_repair_history">修复历史</button>
                 <button type="button" class="ghost" id="clearHistory" data-i18n="act_clear_history_full">清空历史记录</button>
               </div>
             </div>
@@ -2400,6 +2406,8 @@
       "repair_hist_clean": "历史记录很整洁（保留 {} 条，无需清理）",
       "repair_hist_done": "修复完成：保留 {} 条，已移除 {} 行（已备份原文）",
       "repair_hist_fail": "修复历史失败：",
+      "act_copy_diag": "复制诊断摘要", "act_copy_diag_title": "复制脱敏的本机诊断信息（不含对话标题、正文与个人目录）",
+      "diag_copied": "已复制脱敏诊断摘要", "diag_copy_fail": "复制诊断摘要失败：",
       "preset_label": "场景预设", "preset_hint": "一键调整提醒节奏；保留语言、位置、自启、自定义音频与静音名单。",
       "preset_balanced": "均衡", "preset_focus": "专注", "preset_loud": "强提醒", "preset_presentation": "演示防窥",
       "preset_applied": "已应用预设：{}", "preset_fail": "应用预设失败：",
@@ -2571,6 +2579,8 @@
       "repair_hist_clean": "歷史紀錄很整潔（保留 {} 筆，無需清理）",
       "repair_hist_done": "修復完成：保留 {} 筆，已移除 {} 行（已備份原文）",
       "repair_hist_fail": "修復歷史失敗：",
+      "act_copy_diag": "複製診斷摘要", "act_copy_diag_title": "複製脫敏的本機診斷資訊（不含對話標題、內文與個人目錄）",
+      "diag_copied": "已複製脫敏診斷摘要", "diag_copy_fail": "複製診斷摘要失敗：",
       "preset_label": "場景預設", "preset_hint": "一鍵調整提醒節奏；保留語言、位置、自啟、自訂音訊與靜音名單。",
       "preset_balanced": "均衡", "preset_focus": "專注", "preset_loud": "強提醒", "preset_presentation": "簡報防窺",
       "preset_applied": "已套用預設：{}", "preset_fail": "套用預設失敗：",
@@ -2742,6 +2752,8 @@
       "repair_hist_clean": "History is already clean ({} kept; nothing removed)",
       "repair_hist_done": "Repair complete: kept {}, removed {} line(s) (backup saved)",
       "repair_hist_fail": "History repair failed: ",
+      "act_copy_diag": "Copy diagnostics", "act_copy_diag_title": "Copy privacy-safe diagnostics (no titles, messages, or personal folders)",
+      "diag_copied": "Copied privacy-safe diagnostics", "diag_copy_fail": "Failed to copy diagnostics: ",
       "preset_label": "Scenario presets", "preset_hint": "Quickly switch alert pacing while keeping language, position, autostart, custom audio, and mute lists.",
       "preset_balanced": "Balanced", "preset_focus": "Focus", "preset_loud": "Loud", "preset_presentation": "Presentation",
       "preset_applied": "Preset applied: {}", "preset_fail": "Failed to apply preset: ",
@@ -2840,6 +2852,8 @@
       "repair_hist_clean": "履歴はきれいな状態です（保持 {} 件、削除なし）",
       "repair_hist_done": "修復完了：保持 {} 件、削除 {} 行（バックアップ済み）",
       "repair_hist_fail": "履歴の修復に失敗しました：",
+      "act_copy_diag": "診断情報をコピー", "act_copy_diag_title": "匿名化された診断情報をコピー（タイトル・本文・個人フォルダーは除外）",
+      "diag_copied": "匿名化された診断情報をコピーしました", "diag_copy_fail": "診断情報のコピーに失敗しました：",
       "preset_label": "シナリオプリセット", "preset_hint": "言語・位置・自動起動・カスタム音・ミュート一覧を保ったまま通知リズムを切り替えます。",
       "preset_balanced": "バランス", "preset_focus": "集中", "preset_loud": "強め", "preset_presentation": "プレゼン",
       "preset_applied": "プリセットを適用：{}", "preset_fail": "プリセット適用に失敗：",
@@ -2938,6 +2952,8 @@
       "repair_hist_clean": "El historial ya está limpio ({} conservados; sin cambios)",
       "repair_hist_done": "Reparación completa: {} conservados, {} línea(s) quitadas (copia guardada)",
       "repair_hist_fail": "No se pudo reparar el historial: ",
+      "act_copy_diag": "Copiar diagnóstico", "act_copy_diag_title": "Copiar diagnóstico sin datos privados (sin títulos, mensajes ni carpetas personales)",
+      "diag_copied": "Diagnóstico privado copiado", "diag_copy_fail": "No se pudo copiar el diagnóstico: ",
       "preset_label": "Ajustes rápidos", "preset_hint": "Cambia el ritmo de avisos conservando idioma, posición, inicio automático, audios y listas silenciadas.",
       "preset_balanced": "Equilibrado", "preset_focus": "Enfoque", "preset_loud": "Alto", "preset_presentation": "Presentación",
       "preset_applied": "Ajuste aplicado: {}", "preset_fail": "Error al aplicar ajuste: ",
@@ -4541,6 +4557,10 @@
   document.getElementById("exportHistoryJson").addEventListener("click", () => {
     runDialog(tr("exported_history"), () => invoke("export_history_json"));
   });
+  document.getElementById("exportHistoryMd").addEventListener("click", () => {
+    runDialog(tr("exported_history"), () => invoke("export_history_markdown"));
+  });
+  document.getElementById("repairHistory").addEventListener("click", () => runRepairHistory(true));
 
   // 导入设置：后台先校验文件，不合格明确报错且当前设置原样不动；合格则
   // 立即生效并返回新设置，这里拿它整页重画（快捷键可能随导入变化，重查注册状态）。
@@ -5990,8 +6010,40 @@
       .catch(() => {});
   }
 
+  function copyTextSafe(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => copyTextFallback(text));
+    }
+    return copyTextFallback(text);
+  }
+  function copyTextFallback(text) {
+    return new Promise((resolve, reject) => {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        if (ok) resolve();
+        else reject(new Error("clipboard unavailable"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
   document.getElementById("ovHealthBody").addEventListener("click", (e) => {
-    if (e.target.closest("[data-health-repair]")) runRepairHistory();
+    if (e.target.closest("[data-health-repair]")) runRepairHistory(false);
+  });
+  document.getElementById("ovHealthCopyBtn").addEventListener("click", () => {
+    if (!inTauri) return;
+    invoke("main_diagnostics_text")
+      .then((text) => copyTextSafe(text))
+      .then(() => flashStatus(tr("diag_copied")))
+      .catch((err) => flashStatus(tr("diag_copy_fail") + err, true));
   });
   document.getElementById("ovHealthRefreshBtn").addEventListener("click", () => refreshOverviewHealth());
   document.getElementById("ovHealthDataBtn").addEventListener("click", () => {
@@ -6384,8 +6436,9 @@
   document.getElementById("histExportMdBtn").addEventListener("click", () => {
     runListDialog(tr("exported_history"), () => invoke("export_history_markdown"));
   });
-  function runRepairHistory() {
+  function runRepairHistory(fromSettings) {
     if (!inTauri) return;
+    const report = fromSettings ? setSaveHint : flashStatus;
     confirmDialog({
       title: tr("dlg_repair_hist_title"),
       body: tr("dlg_repair_hist_body"),
@@ -6398,14 +6451,14 @@
           const removed = (Number(plan && plan.corrupt_removed) || 0)
             + (Number(plan && plan.expired_removed) || 0)
             + (Number(plan && plan.empty_removed) || 0);
-          flashStatus(removed === 0 ? trf("repair_hist_clean", kept) : trf2("repair_hist_done", kept, removed));
+          report(removed === 0 ? trf("repair_hist_clean", kept) : trf2("repair_hist_done", kept, removed));
           refreshHistoryList(true);
           refreshOverviewHealth();
         })
-        .catch((err) => flashStatus(tr("repair_hist_fail") + err, true));
+        .catch((err) => report(tr("repair_hist_fail") + err, true));
     });
   }
-  document.getElementById("histRepairBtn").addEventListener("click", () => runRepairHistory());
+  document.getElementById("histRepairBtn").addEventListener("click", () => runRepairHistory(false));
   document.getElementById("histClearBtn").addEventListener("click", () => {
     confirmDialog({
       title: tr("dlg_clear_hist_title"),

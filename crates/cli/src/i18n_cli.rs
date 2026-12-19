@@ -391,6 +391,9 @@ pub enum CliKey {
     HelpCmdBackups,
     BackupsEmpty,
     BackupsHeader,
+    HelpLogsGrep,
+    HelpLogsJson,
+    LogsNoMatch,
 }
 
 impl CliKey {
@@ -773,6 +776,9 @@ impl CliKey {
         CliKey::HelpCmdBackups,
         CliKey::BackupsEmpty,
         CliKey::BackupsHeader,
+        CliKey::HelpLogsGrep,
+        CliKey::HelpLogsJson,
+        CliKey::LogsNoMatch,
     ];
 }
 
@@ -3418,6 +3424,27 @@ const fn entry(
             "Found {0} backup files (dir: {1}):",
             "{0} 件のバックアップが見つかりました（保存先：{1}）：",
             "Se encontraron {0} archivos de copia (directorio: {1}):",
+        ),
+        CliKey::HelpLogsGrep => (
+            "按关键词筛选日志行（不区分大小写）",
+            "依關鍵字篩選日誌行（不區分大小寫）",
+            "Filter log lines by keyword (case-insensitive)",
+            "キーワードでログ行を絞り込みます（大文字・小文字を区別しない）",
+            "Filtra líneas del registro por palabra clave (sin distinguir mayúsculas)",
+        ),
+        CliKey::HelpLogsJson => (
+            "以 JSON 格式输出匹配到的日志行",
+            "以 JSON 格式輸出符合條件的日誌行",
+            "Output matched log lines as JSON",
+            "一致したログ行を JSON 形式で出力します",
+            "Muestra las líneas coincidentes en formato JSON",
+        ),
+        CliKey::LogsNoMatch => (
+            "没有日志行包含关键词：{0}",
+            "沒有日誌行包含關鍵字：{0}",
+            "No log lines matched keyword: {0}",
+            "キーワードに一致するログ行はありません：{0}",
+            "Ninguna línea del registro coincide con: {0}",
         ),
     }
 }

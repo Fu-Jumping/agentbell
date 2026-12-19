@@ -1077,6 +1077,67 @@ pub async fn main_repair_history(
     main_repair_history_inner(state.inner().as_ref()).await
 }
 
+/// 生成脱敏的本机纯文本诊断摘要（不含用户目录、对话标题、正文与项目路径）。
+pub async fn main_diagnostics_text_inner(state: &AppState) -> String {
+    let health = main_health_summary_inner(state).await;
+    let integrations = health["integrations"]
+        .as_array()
+        .map(|arr| {
+            let names: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            }
+        })
+        .unwrap_or_else(|| "none".to_string());
+    format!(
+        "AgentBell Diagnostics\n\
+version: {}\n\
+os: {}/{}\n\
+language: {}\n\
+autostart: {}\n\
+integrations: {}\n\
+trae_cc_overlap: {}\n\
+pending: {}\n\
+snoozed: {}\n\
+muted: {}\n\
+paused: {}\n\
+meeting: {}\n\
+history_records: {}\n\
+history_invalid_lines: {}\n\
+backup_files: {}\n\
+spool_files: {}\n\
+custom_sounds: {}\n",
+        agentbell_core::VERSION,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        state.effective_language().code(),
+        health["autostart"].as_bool().unwrap_or(false),
+        integrations,
+        health["trae_cc_overlap"].as_bool().unwrap_or(false),
+        state.pending(),
+        state.snoozed_count(),
+        state.is_muted(),
+        state.paused_active(),
+        state.meeting_active(),
+        health["history_records"].as_u64().unwrap_or(0),
+        health["history_invalid_lines"].as_u64().unwrap_or(0),
+        health["backup_files"].as_u64().unwrap_or(0),
+        health["spool_files"].as_u64().unwrap_or(0),
+        health["custom_sounds"].as_u64().unwrap_or(0),
+    )
+}
+
+#[tauri::command]
+pub async fn main_diagnostics_text(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(main_diagnostics_text_inner(state.inner().as_ref()).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2018,6 +2079,33 @@ mod tests {
         let after = main_health_summary_inner(&st).await;
         assert_eq!(after["history_records"], 1);
         assert_eq!(after["history_invalid_lines"], 0);
+
+        st.handle_event(
+            json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-diag-secret",
+                "title_hint": "SUPER-SECRET-TITLE",
+                "message": "SUPER-SECRET-MESSAGE",
+                "cwd": r"E:\private\SUPER-SECRET-PROJECT",
+            }),
+            crate::state::EventOrigin::Live,
+        );
+        let diag = main_diagnostics_text_inner(&st).await;
+        assert!(diag.contains("AgentBell Diagnostics"));
+        assert!(diag.contains(&format!("version: {}", agentbell_core::VERSION)));
+        assert!(diag.contains(&format!(
+            "os: {}/{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )));
+        assert!(diag.contains("pending: 1"));
+        assert!(diag.contains("history_records:"));
+        assert!(!diag.contains("SUPER-SECRET-TITLE"));
+        assert!(!diag.contains("SUPER-SECRET-MESSAGE"));
+        assert!(!diag.contains("SUPER-SECRET-PROJECT"));
+        assert!(!diag.contains("data_dir"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

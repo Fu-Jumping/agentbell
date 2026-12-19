@@ -10,6 +10,8 @@ use tokio::sync::Semaphore;
 
 const MAX_PIPE_CONNECTIONS: usize = 32;
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_LOG_LINE_CHARS: usize = 2048;
+static LOG_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
 
 pub fn spawn(state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
@@ -493,21 +495,31 @@ fn handle_line_with_quit(state: &AppState, line: &str) -> (String, bool) {
     }
 }
 
-pub fn log(message: &str) {
-    static DIRS_READY: OnceLock<()> = OnceLock::new();
-    DIRS_READY.get_or_init(|| {
-        let _ = paths::ensure_dirs();
-    });
+fn sanitize_log_message(message: &str) -> String {
+    let cleaned: String = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    agentbell_core::util::truncate(cleaned.trim(), MAX_LOG_LINE_CHARS)
+}
+
+fn append_log_line_to(path: &std::path::Path, max_bytes: u64, message: &str) {
+    let _guard = LOG_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let sanitized = sanitize_log_message(message);
     let line = format!(
-        "{} {message}\n",
+        "{} {sanitized}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
     );
-    let path = paths::logs_dir().join("gui.log");
-    // 日志超过 5 MiB 时轮转成 gui.log.1，防止长期运行无限膨胀。
-    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_LOG_BYTES {
-        let backup = paths::logs_dir().join("gui.log.1");
+    // 日志超过上限时轮转成 <name>.1，防止长期运行无限膨胀。
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > max_bytes {
+        let mut bak_os = path.as_os_str().to_os_string();
+        bak_os.push(".1");
+        let backup = std::path::PathBuf::from(bak_os);
         let _ = std::fs::remove_file(&backup);
-        let _ = std::fs::rename(&path, &backup);
+        let _ = std::fs::rename(path, &backup);
     }
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -517,6 +529,15 @@ pub fn log(message: &str) {
     {
         let _ = file.write_all(line.as_bytes());
     }
+}
+
+pub fn log(message: &str) {
+    static DIRS_READY: OnceLock<()> = OnceLock::new();
+    DIRS_READY.get_or_init(|| {
+        let _ = paths::ensure_dirs();
+    });
+    let path = paths::logs_dir().join("gui.log");
+    append_log_line_to(&path, MAX_LOG_BYTES, message);
 }
 
 #[cfg(test)]
@@ -783,5 +804,28 @@ mod tests {
         assert_eq!(parsed["ok"], false);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn log_sanitizes_control_chars_truncates_and_rotates() {
+        let dir = std::env::temp_dir().join(format!("agentbell-log-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gui.log");
+
+        let huge = format!("line1\r\nline2\t{}", "x".repeat(MAX_LOG_LINE_CHARS + 200));
+        append_log_line_to(&path, 80, &huge);
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(first.lines().count(), 1);
+        assert!(first.contains("line1  line2 "));
+        assert!(first.chars().count() < MAX_LOG_LINE_CHARS + 40);
+
+        append_log_line_to(&path, 80, "after-rotate");
+        let rotated = dir.join("gui.log.1");
+        assert!(rotated.exists());
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("after-rotate"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

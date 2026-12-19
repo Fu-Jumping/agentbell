@@ -16,38 +16,58 @@ use crate::i18n::lang_from_langid;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
+const MAX_SETTINGS_READ_BYTES: u64 = 1024 * 1024;
+type LangCacheKey = Option<(SystemTime, u64)>;
+
 static RESOLVED: OnceLock<Lang> = OnceLock::new();
-static CACHED_BY_MTIME: OnceLock<Mutex<(Option<SystemTime>, Lang)>> = OnceLock::new();
+static CACHED_BY_MTIME: OnceLock<Mutex<(LangCacheKey, Lang)>> = OnceLock::new();
+
+fn file_cache_key(path: &std::path::Path) -> LangCacheKey {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn resolve_from_path(path: &std::path::Path, system: Lang) -> Lang {
+    match crate::history_stats::read_bounded_lossy(path, MAX_SETTINGS_READ_BYTES) {
+        Some(raw) => resolve_from_settings_json(&raw, system),
+        None => system,
+    }
+}
+
+fn current_lang_from_path(
+    path: &std::path::Path,
+    cache: &Mutex<(LangCacheKey, Lang)>,
+    system: Lang,
+) -> Lang {
+    let key = file_cache_key(path);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.0 == key {
+        return guard.1;
+    }
+    let fresh = resolve_from_path(path, system);
+    *guard = (key, fresh);
+    fresh
+}
 
 /// 本次运行使用的语言（进程内第一次用到时判定，之后复用；适合命令行等短进程）。
 pub fn lang() -> Lang {
     *RESOLVED.get_or_init(resolve)
 }
 
-/// 动态语言判定：按 settings.json 修改时间缓存，适合长驻的 MCP 服务即时跟随界面语言切换。
+/// 动态语言判定：按 settings.json 修改时间与大小缓存，适合长驻的 MCP 服务即时跟随界面语言切换。
 pub fn current_lang() -> Lang {
     let settings_path = crate::paths::data_dir().join("settings.json");
-    let mtime = std::fs::metadata(&settings_path)
-        .and_then(|m| m.modified())
-        .ok();
-    let cache = CACHED_BY_MTIME.get_or_init(|| Mutex::new((None, resolve())));
-    if let Ok(mut guard) = cache.lock() {
-        if guard.0 == mtime {
-            return guard.1;
-        }
-        let fresh = resolve();
-        *guard = (mtime, fresh);
-        return fresh;
-    }
-    resolve()
+    let system = system_lang();
+    let cache = CACHED_BY_MTIME.get_or_init(|| {
+        let key = file_cache_key(&settings_path);
+        Mutex::new((key, resolve_from_path(&settings_path, system)))
+    });
+    current_lang_from_path(&settings_path, cache, system)
 }
 
 fn resolve() -> Lang {
-    let system = system_lang();
-    match std::fs::read_to_string(crate::paths::data_dir().join("settings.json")) {
-        Ok(raw) => resolve_from_settings_json(&raw, system),
-        Err(_) => system,
-    }
+    let settings_path = crate::paths::data_dir().join("settings.json");
+    resolve_from_path(&settings_path, system_lang())
 }
 
 /// 纯函数：settings.json 全文 + 系统语言 → 本次该用的语言。
@@ -167,5 +187,26 @@ mod tests {
     #[test]
     fn system_lang_returns_a_supported_language() {
         assert!(Lang::all().contains(&system_lang()), "{:?}", system_lang());
+    }
+
+    #[test]
+    fn current_lang_cache_reloads_on_change_and_tolerates_bad_utf8() {
+        let dir = std::env::temp_dir().join(format!("agentbell-langpref-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let cache = Mutex::new((None, Lang::Es));
+
+        assert_eq!(current_lang_from_path(&path, &cache, Lang::Es), Lang::Es);
+
+        std::fs::write(&path, r#"{"ui_language":"zh_tw"}"#).unwrap();
+        assert_eq!(current_lang_from_path(&path, &cache, Lang::Es), Lang::ZhTw);
+
+        std::fs::write(&path, r#"{"ui_language":"ja"}"#).unwrap();
+        assert_eq!(current_lang_from_path(&path, &cache, Lang::Es), Lang::Ja);
+
+        std::fs::write(&path, b"\xff\xfe{\"ui_language\":\"en\"}").unwrap();
+        assert_eq!(current_lang_from_path(&path, &cache, Lang::Es), Lang::Es);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

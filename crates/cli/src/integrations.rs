@@ -22,6 +22,8 @@ const CODEX_NAME: &str = "agentbell";
 const CODEX_KEY: &str = "agentbell@agentbell-local";
 
 const DSH_PKG: &str = "agentbell-dsh-plugin";
+const MAX_CONFIG_READ_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_BACKUP_RESTORE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// 收集一次接入/卸载要落盘的路径、语义变更与备份，dry-run 时只记录不执行。
 struct Journal {
@@ -67,7 +69,9 @@ impl Journal {
     }
 
     fn write(&mut self, path: &Path, data: &[u8]) -> Result<bool, String> {
-        let unchanged = std::fs::read(path).map(|cur| cur == data).unwrap_or(false);
+        let unchanged = agentbell_core::util::read_bounded_bytes(path, data.len() as u64)
+            .map(|cur| cur == data)
+            .unwrap_or(false);
         if unchanged {
             return Ok(false);
         }
@@ -90,7 +94,9 @@ impl Journal {
     }
 
     fn write_owned(&mut self, path: &Path, data: &[u8]) -> Result<bool, String> {
-        let unchanged = std::fs::read(path).map(|cur| cur == data).unwrap_or(false);
+        let unchanged = agentbell_core::util::read_bounded_bytes(path, data.len() as u64)
+            .map(|cur| cur == data)
+            .unwrap_or(false);
         if unchanged {
             return Ok(false);
         }
@@ -142,10 +148,7 @@ impl Journal {
         let dest = plugin_root.join(exe_name);
         self.cli_source = Some(src.to_string_lossy().to_string());
         // 按内容比较：仅比文件大小会在版本升级但体积碰巧相同时漏掉更新。
-        let unchanged = match (std::fs::read(&dest), std::fs::read(src)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        };
+        let unchanged = agentbell_core::util::files_equal(&dest, src);
         if unchanged {
             return Ok(false);
         }
@@ -159,7 +162,11 @@ impl Journal {
                 &[&plugin_root.display().to_string(), &e.to_string()],
             )
         })?;
-        let tmp = plugin_root.join(format!("{exe_name}.agentbell-tmp"));
+        let tmp = plugin_root.join(format!(
+            "{exe_name}.{}.{}.tmp",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
         if let Err(e) = std::fs::copy(src, &tmp) {
             let _ = std::fs::remove_file(&tmp);
             return Err(trf(CliKey::ErrCopyFailed, &[exe_name, &e.to_string()]));
@@ -264,7 +271,7 @@ fn manifest_path_in(root: &Path, agent: &str) -> PathBuf {
 }
 
 fn read_manifest_in(root: &Path, agent: &str) -> BTreeMap<String, String> {
-    std::fs::read_to_string(manifest_path_in(root, agent))
+    agentbell_core::util::read_bounded_string(&manifest_path_in(root, agent), MAX_CONFIG_READ_BYTES)
         .ok()
         .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
         .unwrap_or_default()
@@ -397,12 +404,13 @@ fn restore_from(root: &Path, agent: &str, dry_run: bool) -> Result<RestoreReport
         return Ok(report);
     }
     for (target, backup) in &report.restored {
-        let data = std::fs::read(backup).map_err(|e| {
-            trf(
-                CliKey::ErrRestoreFailed,
-                &[&target.display().to_string(), &e.to_string()],
-            )
-        })?;
+        let data = agentbell_core::util::read_bounded_bytes(backup, MAX_BACKUP_RESTORE_BYTES)
+            .map_err(|e| {
+                trf(
+                    CliKey::ErrRestoreFailed,
+                    &[&target.display().to_string(), &e.to_string()],
+                )
+            })?;
         atomic_write(target, &data).map_err(|e| {
             trf(
                 CliKey::ErrRestoreFailed,
@@ -555,38 +563,13 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    use std::io::Read;
-    const MAX_INTEGRATION_JSON_BYTES: u64 = 4 * 1024 * 1024;
-    let file = std::fs::File::open(path).map_err(|e| {
-        trf(
-            CliKey::ErrReadFailed,
-            &[&path.display().to_string(), &e.to_string()],
-        )
-    })?;
-    let mut buf = Vec::new();
-    file.take(MAX_INTEGRATION_JSON_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| {
+    let raw =
+        agentbell_core::util::read_bounded_string(path, MAX_CONFIG_READ_BYTES).map_err(|e| {
             trf(
                 CliKey::ErrReadFailed,
                 &[&path.display().to_string(), &e.to_string()],
             )
         })?;
-    if buf.len() as u64 > MAX_INTEGRATION_JSON_BYTES {
-        return Err(trf(
-            CliKey::ErrReadFailed,
-            &[
-                &path.display().to_string(),
-                &format!("file exceeds {MAX_INTEGRATION_JSON_BYTES} bytes"),
-            ],
-        ));
-    }
-    let raw = String::from_utf8(buf).map_err(|e| {
-        trf(
-            CliKey::ErrReadFailed,
-            &[&path.display().to_string(), &e.to_string()],
-        )
-    })?;
     serde_json::from_str(&raw).map_err(|e| {
         trf(
             CliKey::ErrNotValidJson,
@@ -1649,7 +1632,8 @@ pub fn install_codex(dry_run: bool) -> Result<Value, String> {
         ));
     }
 
-    let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
+    let raw = agentbell_core::util::read_bounded_string(&config, MAX_CONFIG_READ_BYTES)
+        .map_err(|e| e.to_string())?;
     if detect_codex_notify(&raw) {
         j.change(tr(CliKey::ChangeCodexNotifyKept));
     }
@@ -1697,7 +1681,8 @@ pub fn uninstall_codex(dry_run: bool) -> Result<Value, String> {
     let mut j = Journal::new_without_backup("codex", dry_run);
     restore_note("codex", dry_run, &mut j);
     if config.exists() {
-        let raw = std::fs::read_to_string(&config).map_err(|e| e.to_string())?;
+        let raw = agentbell_core::util::read_bounded_string(&config, MAX_CONFIG_READ_BYTES)
+            .map_err(|e| e.to_string())?;
         let (stripped, removed) = strip_codex_block(&raw);
         if removed {
             toml::from_str::<toml::Value>(&stripped)
@@ -2367,17 +2352,20 @@ pub fn dsh_health() -> Value {
     let root = paths::data_dir().join("plugins").join("dsh");
     let patch_ok = root.join("cordis.patch.yml").is_file();
     let package_ok = patch_ok
-        && std::fs::read_to_string(root.join("package.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .map(|package| {
-                package
-                    .get("dsh")
-                    .and_then(|d| d.get("bundle"))
-                    .and_then(|b| b.get("patch"))
-                    .is_some()
-            })
-            .unwrap_or(false);
+        && agentbell_core::util::read_bounded_string(
+            &root.join("package.json"),
+            MAX_CONFIG_READ_BYTES,
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|package| {
+            package
+                .get("dsh")
+                .and_then(|d| d.get("bundle"))
+                .and_then(|b| b.get("patch"))
+                .is_some()
+        })
+        .unwrap_or(false);
 
     let profile = dsh_pick_profile(&home, None).ok();
     let profile_dir = profile.as_deref().map(|name| dsh_profile_dir(&home, name));
@@ -2405,7 +2393,11 @@ pub fn dsh_health() -> Value {
         .as_ref()
         .map(|dir| dir.join("node_modules").join(DSH_PKG).exists())
         .unwrap_or(false);
-    let index_js = std::fs::read_to_string(root.join("lib").join("index.js")).unwrap_or_default();
+    let index_js = agentbell_core::util::read_bounded_string(
+        &root.join("lib").join("index.js"),
+        MAX_CONFIG_READ_BYTES,
+    )
+    .unwrap_or_default();
     let approval_i18n_ok = index_js.contains("message_i18n");
     let cli_ok = index_js
         .lines()

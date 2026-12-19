@@ -419,7 +419,7 @@ mod macos {
         let Some(path) = plist_path() else {
             return Ok(None);
         };
-        match std::fs::read_to_string(&path) {
+        match crate::util::read_bounded_string(&path, 256 * 1024) {
             Ok(raw) => Ok(parse_macos_launch_agent_program(&raw)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err.to_string()),
@@ -464,7 +464,7 @@ mod linux {
         let Some(path) = desktop_path() else {
             return Ok(None);
         };
-        match std::fs::read_to_string(&path) {
+        match crate::util::read_bounded_string(&path, 256 * 1024) {
             Ok(raw) => Ok(parse_linux_autostart_exec(&raw)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err.to_string()),

@@ -2576,11 +2576,10 @@ impl AppState {
         };
         let mut seen_now: Vec<(String, String)> = Vec::new();
         for entry in entries.flatten() {
-            let Ok(raw) = std::fs::read(entry.path()) else {
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
                 continue;
-            };
-            // 半行脏数据、字段缺失的线索文件跳过，不中断整轮扫描。
-            let Ok(hint) = serde_json::from_slice::<session::SessionHint>(&raw) else {
+            }
+            let Some(hint) = session::read_hint_file(&entry.path()) else {
                 continue;
             };
             if hint.session_id.is_empty() || hint.updated_at.is_empty() {
@@ -7677,5 +7676,83 @@ mod tests {
 
         map.insert("latest".to_string(), base + Duration::from_secs(40));
         assert_eq!(map.len(), 3);
+    }
+
+    #[test]
+    fn poll_back_to_chat_skips_oversized_and_non_json_hint_files() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-poll-hint-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (st, _audio_rx) = state();
+        lock_or_recover(&st.settings).back_to_chat_clear = true;
+
+        for (sid, title) in [("s-ok", "正常"), ("s-big", "超大"), ("s-txt", "非JSON")] {
+            st.handle_event(
+                serde_json::json!({
+                    "kind": "event",
+                    "agent": "codex",
+                    "event": "needs_input",
+                    "session_id": sid,
+                    "title_hint": title,
+                }),
+                EventOrigin::Live,
+            );
+        }
+        assert_eq!(st.pending(), 3);
+
+        // 第一轮建立基线：合法 json 记入基线，超大 json 与 txt 被忽略。
+        std::fs::write(
+            dir.join("ok.json"),
+            r#"{"session_id":"s-ok","title":"t","cwd":"C:\\tmp","updated_at":"2026-12-19T10:00:00+08:00"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("big.json"),
+            format!(
+                r#"{{"session_id":"s-big","title":"{}","cwd":"C:\\tmp","updated_at":"2026-12-19T10:00:00+08:00"}}"#,
+                "x".repeat(300 * 1024)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("other.txt"),
+            r#"{"session_id":"s-txt","title":"t","cwd":"C:\\tmp","updated_at":"2026-12-19T10:00:00+08:00"}"#,
+        )
+        .unwrap();
+        st.poll_back_to_chat_from(&dir);
+        assert_eq!(st.pending(), 3);
+
+        // 第二轮推进时间戳：只有合法 .json 触发清卡，超大 .json 与 .txt 均被跳过。
+        std::fs::write(
+            dir.join("ok.json"),
+            r#"{"session_id":"s-ok","title":"t","cwd":"C:\\tmp","updated_at":"2026-12-19T10:01:00+08:00"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("big.json"),
+            format!(
+                r#"{{"session_id":"s-big","title":"{}","cwd":"C:\\tmp","updated_at":"2026-12-19T10:01:00+08:00"}}"#,
+                "x".repeat(300 * 1024)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("other.txt"),
+            r#"{"session_id":"s-txt","title":"t","cwd":"C:\\tmp","updated_at":"2026-12-19T10:01:00+08:00"}"#,
+        )
+        .unwrap();
+        st.poll_back_to_chat_from(&dir);
+
+        let left: Vec<String> = st
+            .pending_items()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(!left.contains(&"s-ok".to_string()));
+        assert!(left.contains(&"s-big".to_string()));
+        assert!(left.contains(&"s-txt".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -292,6 +292,71 @@ fn replace_file_atomic(tmp: &std::path::Path, dst: &std::path::Path) -> std::io:
     std::fs::rename(tmp, dst)
 }
 
+/// 单次打开文件并按字节上限读取，避免先查大小再读取之间的空当或大文件撑爆内存。
+pub fn read_bounded_bytes(path: &std::path::Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("file exceeds {max_bytes} bytes"),
+        ));
+    }
+    Ok(buf)
+}
+
+/// 单次打开文件并按字节上限读取为严格 UTF-8 字符串。
+pub fn read_bounded_string(path: &std::path::Path, max_bytes: u64) -> std::io::Result<String> {
+    let buf = read_bounded_bytes(path, max_bytes)?;
+    String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+fn read_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+/// 以 64 KiB 固定缓冲区流式比对两个普通文件是否内容完全一致（不把整文件读进内存）。
+pub fn files_equal(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (Ok(ma), Ok(mb)) = (fa.metadata(), fb.metadata()) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    let mut buf_a = vec![0u8; 64 * 1024];
+    let mut buf_b = vec![0u8; 64 * 1024];
+    loop {
+        let (Ok(na), Ok(nb)) = (
+            read_chunk(&mut fa, &mut buf_a),
+            read_chunk(&mut fb, &mut buf_b),
+        ) else {
+            return false;
+        };
+        if na != nb || buf_a[..na] != buf_b[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +459,232 @@ mod tests {
         atomic_write(&path, br#"{"v":2,"ok":true}"#).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), br#"{"v":2,"ok":true}"#);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_bounded_bytes_and_string_enforce_limits_and_utf8() {
+        let dir = std::env::temp_dir().join(format!("agentbell-bounded-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ok = dir.join("ok.txt");
+        std::fs::write(&ok, "hello!").unwrap();
+        assert_eq!(read_bounded_bytes(&ok, 6).unwrap(), b"hello!");
+        assert_eq!(read_bounded_string(&ok, 6).unwrap(), "hello!");
+        assert_eq!(
+            read_bounded_bytes(&ok, 5).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+
+        let bad_utf8 = dir.join("bad.bin");
+        std::fs::write(&bad_utf8, [0xff, 0xfe, 0x61]).unwrap();
+        assert_eq!(read_bounded_bytes(&bad_utf8, 8).unwrap().len(), 3);
+        assert_eq!(
+            read_bounded_string(&bad_utf8, 8).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+
+        let missing = dir.join("missing.txt");
+        assert_eq!(
+            read_bounded_bytes(&missing, 8).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_equal_compares_content_and_size_via_streaming() {
+        let dir = std::env::temp_dir().join(format!("agentbell-eq-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut big = vec![b'A'; 130 * 1024];
+        big[70_000] = b'B';
+        let a = dir.join("a.bin");
+        let b = dir.join("b.bin");
+        let c = dir.join("c.bin");
+        let d = dir.join("d.bin");
+        std::fs::write(&a, &big).unwrap();
+        std::fs::write(&b, &big).unwrap();
+        let mut diff = big.clone();
+        diff[129 * 1024] = b'Z';
+        std::fs::write(&c, &diff).unwrap();
+        std::fs::write(&d, &big[..big.len() - 1]).unwrap();
+
+        assert!(files_equal(&a, &b));
+        assert!(!files_equal(&a, &c));
+        assert!(!files_equal(&a, &d));
+        assert!(!files_equal(&a, &dir.join("missing.bin")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_prod_unbounded_fs_io_across_workspace() {
+        fn strip_cfg_test_items(src: &str) -> String {
+            let mut out = String::with_capacity(src.len());
+            let lines: Vec<&str> = src.lines().collect();
+            let mut i = 0usize;
+            while i < lines.len() {
+                let t = lines[i].trim();
+                if t == "#[cfg(test)]" || t.starts_with("#[cfg(all(test,") {
+                    // 跳过紧随其后的属性行与被 #[cfg(test)] 修饰的声明/模块/函数块。
+                    let mut j = i + 1;
+                    while j < lines.len() && lines[j].trim().starts_with("#[") {
+                        j += 1;
+                    }
+                    let mut depth = 0i32;
+                    let mut saw_brace = false;
+                    let mut in_str = false;
+                    let mut in_raw_hashes: Option<usize> = None;
+                    while j < lines.len() {
+                        let line = lines[j];
+                        let trimmed = line.trim();
+                        if in_str || in_raw_hashes.is_some() || !trimmed.starts_with("//") {
+                            let bytes = line.as_bytes();
+                            let mut k = 0usize;
+                            let mut in_char = false;
+                            while k < bytes.len() {
+                                let b = bytes[k];
+                                if let Some(hashes) = in_raw_hashes {
+                                    if b == b'"' {
+                                        let mut matched = 0usize;
+                                        while matched < hashes
+                                            && k + 1 + matched < bytes.len()
+                                            && bytes[k + 1 + matched] == b'#'
+                                        {
+                                            matched += 1;
+                                        }
+                                        if matched == hashes {
+                                            in_raw_hashes = None;
+                                            k += 1 + hashes;
+                                            continue;
+                                        }
+                                    }
+                                    k += 1;
+                                    continue;
+                                } else if in_str {
+                                    if b == b'\\' {
+                                        k += 2;
+                                        continue;
+                                    }
+                                    if b == b'"' {
+                                        in_str = false;
+                                    }
+                                } else if in_char {
+                                    if b == b'\\' {
+                                        k += 2;
+                                        continue;
+                                    }
+                                    if b == b'\'' {
+                                        in_char = false;
+                                    }
+                                } else if b == b'/' && k + 1 < bytes.len() && bytes[k + 1] == b'/' {
+                                    break;
+                                } else if b == b'r'
+                                    && k + 1 < bytes.len()
+                                    && (bytes[k + 1] == b'"' || bytes[k + 1] == b'#')
+                                    && (k == 0
+                                        || !(bytes[k - 1].is_ascii_alphanumeric()
+                                            || bytes[k - 1] == b'_'))
+                                {
+                                    let mut hashes = 0usize;
+                                    while k + 1 + hashes < bytes.len()
+                                        && bytes[k + 1 + hashes] == b'#'
+                                    {
+                                        hashes += 1;
+                                    }
+                                    if k + 1 + hashes < bytes.len() && bytes[k + 1 + hashes] == b'"'
+                                    {
+                                        in_raw_hashes = Some(hashes);
+                                        k += 2 + hashes;
+                                        continue;
+                                    }
+                                } else if b == b'"' {
+                                    in_str = true;
+                                } else if b == b'\''
+                                    && k + 2 < bytes.len()
+                                    && (bytes[k + 2] == b'\'' || bytes[k + 1] == b'\\')
+                                {
+                                    in_char = true;
+                                } else if b == b'{' {
+                                    depth += 1;
+                                    saw_brace = true;
+                                } else if b == b'}' {
+                                    depth -= 1;
+                                } else if b == b';' && !saw_brace {
+                                    j += 1;
+                                    break;
+                                }
+                                k += 1;
+                            }
+                        }
+                        if saw_brace && depth <= 0 {
+                            j += 1;
+                            break;
+                        }
+                        if !saw_brace
+                            && in_raw_hashes.is_none()
+                            && !in_str
+                            && lines[j].trim().ends_with(';')
+                        {
+                            j += 1;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                    continue;
+                }
+                out.push_str(lines[i]);
+                out.push('\n');
+                i += 1;
+            }
+            out
+        }
+
+        let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let skip_files = [
+            "i18n_audit.rs",
+            "skill_md_tests.rs",
+            "uninstall_app_tests.rs",
+        ];
+        let forbidden = ["fs::write(", "fs::read(", "fs::read_to_string("];
+        let mut violations = Vec::new();
+        for crate_name in ["core", "gui", "cli", "mcp"] {
+            let src_dir = workspace_root.join("crates").join(crate_name).join("src");
+            for entry in std::fs::read_dir(&src_dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let fname = path.file_name().unwrap().to_string_lossy();
+                if skip_files.contains(&fname.as_ref()) {
+                    continue;
+                }
+                let raw = std::fs::read_to_string(&path).unwrap();
+                let prod = strip_cfg_test_items(&raw);
+                for (idx, line) in prod.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("//") {
+                        continue;
+                    }
+                    for needle in forbidden {
+                        if trimmed.contains(needle) {
+                            violations
+                                .push(format!("{crate_name}/src/{fname}:{}: {trimmed}", idx + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "found unbounded or raw fs I/O in production code:\n{}",
+            violations.join("\n")
+        );
     }
 }

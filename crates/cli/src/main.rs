@@ -721,6 +721,8 @@ fn sanitize_filename_token(raw: &str) -> String {
     }
 }
 
+const MAX_HOST_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
 fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
     const MAX_HOOK_STDIN_BYTES: u64 = 4 * 1024 * 1024;
     let raw = read_stdin_bounded(MAX_HOOK_STDIN_BYTES, std::time::Duration::from_secs(2));
@@ -734,7 +736,7 @@ fn run_hook(agent: &str, event: &str, dump_stdin: bool) {
             chrono::Local::now().format("%Y%m%d-%H%M%S%.3f"),
             uuid::Uuid::new_v4().simple()
         ));
-        let _ = std::fs::write(file, &raw);
+        let _ = util::atomic_write(&file, raw.as_bytes());
     }
 
     let mut payload: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
@@ -896,10 +898,7 @@ fn is_managed_entry(entry: &Value) -> bool {
 /// 两个文件内容是否完全一致；任一文件读不到时视为不一致。
 /// 只比大小不可靠：改动后大小恰好相同（如嵌入的界面资源变化）会被误判为未变化、漏部署。
 fn files_identical(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::read(a), std::fs::read(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => false,
-    }
+    util::files_equal(a, b)
 }
 
 fn setup(no_autostart: bool) -> Result<Value, String> {
@@ -1027,7 +1026,8 @@ fn mcp_source() -> Result<PathBuf, String> {
 
 fn install_zcode(dry_run: bool, dump_stdin: bool) -> Result<Value, String> {
     let config_path = zcode_config_path()?;
-    let raw = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
+    let raw = util::read_bounded_string(&config_path, MAX_HOST_CONFIG_BYTES)
+        .map_err(|e| e.to_string())?;
     let original_cfg: Value = serde_json::from_str(&raw)
         .map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
     let mut cfg = original_cfg.clone();
@@ -1239,7 +1239,8 @@ fn uninstall_zcode(agent: &str, dry_run: bool) -> Result<Value, String> {
     if let Some(ref cfg_path) = config_path {
         if cfg_path.exists() {
             // 纵深防御：即使已从备份还原，也再核对并剥离仍残留的托管 hooks 与 MCP 条目。
-            let raw = std::fs::read_to_string(cfg_path).map_err(|e| e.to_string())?;
+            let raw = util::read_bounded_string(cfg_path, MAX_HOST_CONFIG_BYTES)
+                .map_err(|e| e.to_string())?;
             let mut cfg: Value = serde_json::from_str(&raw)
                 .map_err(|e| trf(CliKey::ErrConfigInvalidJson, &[&e.to_string()]))?;
 
@@ -2015,7 +2016,7 @@ fn workbuddy_health(home: &Path) -> Value {
     let mut checks: Vec<(&str, bool, String)> = Vec::new();
 
     let registry = plugins.join("installed_plugins.json");
-    let registered = std::fs::read_to_string(&registry)
+    let registered = util::read_bounded_string(&registry, MAX_HOST_CONFIG_BYTES)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .map(|v| {
@@ -2031,7 +2032,7 @@ fn workbuddy_health(home: &Path) -> Value {
     ));
 
     let settings = base.join("settings.json");
-    let enabled = std::fs::read_to_string(&settings)
+    let enabled = util::read_bounded_string(&settings, MAX_HOST_CONFIG_BYTES)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .map(|v| {
@@ -2048,7 +2049,7 @@ fn workbuddy_health(home: &Path) -> Value {
     ));
 
     let known = plugins.join("known_marketplaces.json");
-    let market_ok = std::fs::read_to_string(&known)
+    let market_ok = util::read_bounded_string(&known, MAX_HOST_CONFIG_BYTES)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .map(|v| v.get("agentbell-local").is_some())
@@ -2060,7 +2061,7 @@ fn workbuddy_health(home: &Path) -> Value {
     ));
 
     let hooks_path = plugin_root.join("hooks").join("hooks.json");
-    let hook_count = std::fs::read_to_string(&hooks_path)
+    let hook_count = util::read_bounded_string(&hooks_path, MAX_HOST_CONFIG_BYTES)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.get("hooks").and_then(|h| h.as_object()).map(|o| o.len()))
@@ -2080,7 +2081,7 @@ fn workbuddy_health(home: &Path) -> Value {
     ));
 
     let mcp_config = base.join("mcp.json");
-    let mcp_ok = std::fs::read_to_string(&mcp_config)
+    let mcp_ok = util::read_bounded_string(&mcp_config, MAX_HOST_CONFIG_BYTES)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| {
@@ -2175,7 +2176,7 @@ fn doctor() -> Value {
     let config = zcode_config_path();
     items.push(match config {
         Ok(path) => {
-            let raw = std::fs::read_to_string(&path).unwrap_or_default();
+            let raw = util::read_bounded_string(&path, MAX_HOST_CONFIG_BYTES).unwrap_or_default();
             match serde_json::from_str::<Value>(&raw) {
                 Err(err) => json!({
                     "item": trf(CliKey::ItemAgentIntegration, &["ZCode"]),
@@ -2261,7 +2262,7 @@ fn doctor() -> Value {
 
     if let Some(home) = paths::home_dir() {
         let cc_settings = home.join(".claude").join("settings.json");
-        let cc_cmd_exe = std::fs::read_to_string(&cc_settings)
+        let cc_cmd_exe = util::read_bounded_string(&cc_settings, MAX_HOST_CONFIG_BYTES)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .and_then(|cfg| {
@@ -2300,7 +2301,7 @@ fn doctor() -> Value {
             .join("plugins")
             .join("installed_plugins_v2.json");
         let qoder_settings = home.join(".qoder-cn").join("settings.json");
-        let qoder_cli_ok = std::fs::read_to_string(&qoder_registry)
+        let qoder_cli_ok = util::read_bounded_string(&qoder_registry, MAX_HOST_CONFIG_BYTES)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .and_then(|v| {
@@ -2313,7 +2314,7 @@ fn doctor() -> Value {
                     .map(|p| Path::new(p).join(paths::cli_exe_name()).is_file())
             })
             .unwrap_or(false);
-        let qoder_enabled = std::fs::read_to_string(&qoder_settings)
+        let qoder_enabled = util::read_bounded_string(&qoder_settings, MAX_HOST_CONFIG_BYTES)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .and_then(|v| {
@@ -2334,7 +2335,7 @@ fn doctor() -> Value {
 
         let trae_home = paths::trae_dir().unwrap_or_else(|| home.join(".trae-cn"));
         let trae_hooks = trae_home.join("hooks.json");
-        let trae_parsed = std::fs::read_to_string(&trae_hooks)
+        let trae_parsed = util::read_bounded_string(&trae_hooks, MAX_HOST_CONFIG_BYTES)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
         let trae_cmds: Vec<String> = trae_parsed
@@ -2404,9 +2405,20 @@ fn doctor() -> Value {
     // 接入安全网（1.3 第 12 条）：接入备份是否存在、能否一键还原。
     items.push(integrations::backup_health());
 
-    let probe = paths::data_dir().join("doctor.tmp");
+    let probe = paths::data_dir().join(format!(
+        "doctor-{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
     let writable = paths::ensure_dirs()
-        .and_then(|_| std::fs::write(&probe, b"ok"))
+        .and_then(|_| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)?;
+            file.write_all(b"ok")
+        })
         .is_ok();
     let _ = std::fs::remove_file(&probe);
     items.push(json!({

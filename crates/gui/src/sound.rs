@@ -70,11 +70,20 @@ pub fn validate(path: &Path, lang: Lang) -> Result<(), String> {
     Ok(())
 }
 
+fn looks_like_wav_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+}
+
+fn looks_like_mp3_bytes(bytes: &[u8]) -> bool {
+    (bytes.len() >= 3 && &bytes[0..3] == b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+}
+
 fn looks_like_wav(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 12];
     match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)) {
-        Ok(()) => &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE",
+        Ok(()) => looks_like_wav_bytes(&head),
         Err(_) => false,
     }
 }
@@ -83,10 +92,47 @@ fn looks_like_mp3(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 3];
     match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
-        Ok(n) if n >= 3 && &head[0..3] == b"ID3" => true,
-        Ok(n) if n >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 => true,
+        Ok(n) => looks_like_mp3_bytes(&head[..n]),
         _ => false,
     }
+}
+
+/// 单次打开音频文件并完成大小、非空与魔数校验，消除校验与读取之间的空当及重复打开。
+fn read_bounded_sound_bytes_with_cap(
+    src: &Path,
+    max_bytes: u64,
+    lang: Lang,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let ext = extension(src);
+    if !ALLOWED.contains(&ext.as_str()) {
+        return Err(t(Key::SndOnlyWavMp3, lang).to_string());
+    }
+    let file = std::fs::File::open(src).map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
+    if !meta.is_file() {
+        return Err(t(Key::SndNotFile, lang).to_string());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
+    if buf.is_empty() {
+        return Err(t(Key::SndEmptyFile, lang).to_string());
+    }
+    if (buf.len() as u64) > max_bytes {
+        let reported = meta.len().max(buf.len() as u64);
+        let mb = format!("{:.1}", reported as f64 / 1_048_576.0);
+        return Err(t1(Key::SndTooLarge, lang, &mb));
+    }
+    if (ext == "wav" && !looks_like_wav_bytes(&buf))
+        || (ext == "mp3" && !looks_like_mp3_bytes(&buf))
+    {
+        return Err(t(Key::SndWavBroken, lang).to_string());
+    }
+    Ok(buf)
 }
 
 pub fn store(src: &Path, lang: Lang) -> Result<PathBuf, String> {
@@ -130,15 +176,15 @@ fn safe_stored_name_from_bytes(src: &Path, bytes: &[u8]) -> Result<String, ()> {
 /// 复制到 `dir`，不再盲删同目录里的其他提示音——多个槽位（全局/分事件/按助手）
 /// 会同时引用各自的文件，未被引用的旧副本改为在设置保存提交后由 [`prune_unreferenced`] 统一清理。
 fn store_into(src: &Path, dir: &Path, lang: Lang) -> Result<PathBuf, String> {
-    validate(src, lang)?;
-    std::fs::create_dir_all(dir).map_err(|e| t1(Key::SndMkdirFailed, lang, &e.to_string()))?;
-    // 若用户直接选回已在 sounds_dir 里的副本，原样返回，避免重复套一层哈希前缀。
+    // 若用户直接选回已在 sounds_dir 里的副本，校验后原样返回，避免重复套一层哈希前缀。
     if let (Ok(src_c), Ok(dir_c)) = (src.canonicalize(), dir.canonicalize()) {
         if src_c.starts_with(&dir_c) {
+            validate(src, lang)?;
             return Ok(src.to_path_buf());
         }
     }
-    let bytes = std::fs::read(src).map_err(|e| t1(Key::SndCopyFailed, lang, &e.to_string()))?;
+    let bytes = read_bounded_sound_bytes_with_cap(src, MAX_BYTES, lang)?;
+    std::fs::create_dir_all(dir).map_err(|e| t1(Key::SndMkdirFailed, lang, &e.to_string()))?;
     let name = safe_stored_name_from_bytes(src, &bytes)
         .map_err(|_| t(Key::SndBadName, lang).to_string())?;
     let target = dir.join(name);
@@ -445,5 +491,24 @@ mod tests {
         assert_eq!(std::fs::read(&stored).unwrap(), b"ID3-long-audio");
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn read_bounded_sound_bytes_rejects_oversized_empty_and_bad_magic() {
+        let dir = temp_dir("bounded");
+        let ok = write_file(&dir, "ok.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ");
+        assert_eq!(
+            read_bounded_sound_bytes_with_cap(&ok, 32, Lang::En).unwrap(),
+            b"RIFF\x24\x00\x00\x00WAVEfmt "
+        );
+        assert!(read_bounded_sound_bytes_with_cap(&ok, 10, Lang::En).is_err());
+
+        let empty = write_file(&dir, "empty.mp3", b"");
+        assert!(read_bounded_sound_bytes_with_cap(&empty, 32, Lang::En).is_err());
+
+        let bad_magic = write_file(&dir, "bad.mp3", b"not-an-mp3");
+        assert!(read_bounded_sound_bytes_with_cap(&bad_magic, 32, Lang::En).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

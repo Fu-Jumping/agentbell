@@ -2,7 +2,6 @@ use crate::i18n_cli::{tr, trf, CliKey};
 use agentbell_core::paths;
 use serde_json::{json, Value};
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 pub fn config_path() -> Result<PathBuf, String> {
@@ -59,31 +58,12 @@ fn require(checks: &mut Vec<Value>, name: &str, valid: bool, detail: &str) -> Re
 const MAX_CODEX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(path).map_err(|error| {
+    agentbell_core::util::read_bounded_bytes(path, MAX_CODEX_FILE_BYTES).map_err(|error| {
         trf(
             CliKey::ErrCannotRead,
             &[&path.display().to_string(), &error.to_string()],
         )
-    })?;
-    let mut buf = Vec::new();
-    file.take(MAX_CODEX_FILE_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|error| {
-            trf(
-                CliKey::ErrCannotRead,
-                &[&path.display().to_string(), &error.to_string()],
-            )
-        })?;
-    if buf.len() as u64 > MAX_CODEX_FILE_BYTES {
-        return Err(trf(
-            CliKey::ErrCannotRead,
-            &[
-                &path.display().to_string(),
-                &format!("file exceeds {MAX_CODEX_FILE_BYTES} bytes"),
-            ],
-        ));
-    }
-    Ok(buf)
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {

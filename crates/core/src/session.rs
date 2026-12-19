@@ -100,21 +100,34 @@ pub fn save_hint(session: &str, title: &str, cwd: &str) -> std::io::Result<()> {
     save_hint_in(&crate::paths::sessions_dir(), session, title, cwd)
 }
 
+pub const MAX_SESSION_HINT_BYTES: u64 = 256 * 1024;
+
+/// 读取单个会话线索 `.json` 文件：拒绝非 `.json` 扩展名、符号链接与超过 256 KiB 的文件。
+pub fn read_hint_file(path: &Path) -> Option<SessionHint> {
+    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        return None;
+    }
+    if !std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let raw = crate::history_stats::read_bounded_lossy(path, MAX_SESSION_HINT_BYTES)?;
+    serde_json::from_str(&raw).ok()
+}
+
 pub fn load_hint_in(dir: &Path, session: &str) -> Option<SessionHint> {
-    const MAX_SESSION_HINT_BYTES: u64 = 256 * 1024;
     let path = dir.join(format!("{}.json", safe_name(session)));
-    if let Some(raw) = crate::history_stats::read_bounded_lossy(&path, MAX_SESSION_HINT_BYTES) {
-        return serde_json::from_str(&raw).ok();
+    if let Some(hint) = read_hint_file(&path) {
+        return Some(hint);
     }
     // 兼容旧版未带哈希的文件名（长度安全时尝试读取）。
     let legacy = legacy_safe_name(session);
     if legacy.len() <= 120 && !is_windows_reserved(&legacy) {
         let legacy_path = dir.join(format!("{legacy}.json"));
-        if let Some(raw) =
-            crate::history_stats::read_bounded_lossy(&legacy_path, MAX_SESSION_HINT_BYTES)
-        {
-            return serde_json::from_str(&raw).ok();
-        }
+        return read_hint_file(&legacy_path);
     }
     None
 }
@@ -136,6 +149,9 @@ pub fn prune_stale_hints_in(dir: &Path, max_age: Duration) -> usize {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -204,6 +220,32 @@ mod tests {
         );
         std::fs::write(&path, big_payload).unwrap();
         assert!(load_hint_in(&dir, "oversized").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_hint_file_rejects_non_json_and_oversized() {
+        let dir =
+            std::env::temp_dir().join(format!("agentbell-session-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let txt = dir.join("hint.txt");
+        let valid = r#"{"session_id":"s1","title":"ok","cwd":"C:\\tmp","updated_at":"2026-12-19T00:00:00+08:00"}"#;
+        std::fs::write(&txt, valid).unwrap();
+        assert!(read_hint_file(&txt).is_none());
+
+        let ok = dir.join("hint.json");
+        std::fs::write(&ok, valid).unwrap();
+        assert_eq!(read_hint_file(&ok).unwrap().session_id, "s1");
+
+        let big = dir.join("big.json");
+        let big_payload = format!(
+            r#"{{"session_id":"s2","title":"{}","cwd":"C:\\tmp","updated_at":"2026-12-19T00:00:00+08:00"}}"#,
+            "y".repeat(300 * 1024)
+        );
+        std::fs::write(&big, big_payload).unwrap();
+        assert!(read_hint_file(&big).is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

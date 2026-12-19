@@ -86,6 +86,24 @@ pub const LIVE_VOICE_MAX_AGE_SECS: i64 = 5 * 60;
 
 /// 会话动态序号的保留时长：超过没再动的会话条目清掉，避免表越长越大。
 const SESSION_SEQ_TTL: Duration = Duration::from_secs(60 * 60);
+/// 内存去重/指纹/会话序号表的上限条数，防止极端高频不同会话撑大内存。
+const MAX_TRACKED_KEYS: usize = 2048;
+
+fn enforce_map_cap<V, F>(map: &mut HashMap<String, V>, cap: usize, mut timestamp_of: F)
+where
+    F: FnMut(&V) -> Instant,
+{
+    while map.len() >= cap {
+        let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, value)| timestamp_of(value))
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest_key);
+    }
+}
 /// 会议模式时长的默认档（分钟）：托盘菜单出 30 分钟/1 小时/2 小时三项，
 /// 旁路送来的非法值回落到这一档（现状 1 小时）。校验见 `clamp_meeting_mins`。
 const MEETING_MODE_DEFAULT_MINS: u64 = 60;
@@ -1400,6 +1418,13 @@ impl AppState {
         }
     }
 
+    /// 关闭当前正在显示的遮罩，但不清空其他待处理提醒的退回记录（供单条遮罩按钮使用）。
+    pub fn mask_close_current(&self) {
+        if lock_or_recover(&self.mask_shown).take().is_some() {
+            crate::win::hide_mask(self);
+        }
+    }
+
     /// 点遮罩任意空白处退回：收起遮罩并记录这一条，之后不再自动重试同一条；
     /// 提醒本身不动，仍留在待处理清单里。返回退回的提醒 id。
     pub fn mask_back_out(&self) -> Option<String> {
@@ -1815,15 +1840,24 @@ impl AppState {
                     }
                 };
                 if let Some(reminder) = updated_current {
-                    if !self.uses_system_notification() {
+                    let hide_card =
+                        self.in_dnd_window() && lock_or_recover(&self.settings).dnd_hide_cards;
+                    if !hide_card && !self.uses_system_notification() {
                         crate::win::show_reminder(self, &reminder);
                     }
                 }
                 if count > 1 {
-                    let mut pending = lock_or_recover(&self.pending);
-                    if let Some(pending_reminder) = pending.iter_mut().find(|r| r.id == reminder_id)
                     {
-                        pending_reminder.duplicates = count;
+                        let mut pending = lock_or_recover(&self.pending);
+                        if let Some(pending_reminder) =
+                            pending.iter_mut().find(|r| r.id == reminder_id)
+                        {
+                            pending_reminder.duplicates = count;
+                        }
+                    }
+                    let mut snoozed = lock_or_recover(&self.snoozed);
+                    if let Some(entry) = snoozed.iter_mut().find(|e| e.reminder.id == reminder_id) {
+                        entry.reminder.duplicates = count;
                     }
                 }
                 crate::win::main_refresh(self, "reminder");
@@ -2031,6 +2065,9 @@ impl AppState {
                     {
                         true
                     } else {
+                        if !ledger.contains_key(&fp_key) {
+                            enforce_map_cap(&mut ledger, MAX_TRACKED_KEYS, |(_, at)| *at);
+                        }
                         ledger.insert(fp_key, (fp, now));
                         false
                     }
@@ -2053,6 +2090,9 @@ impl AppState {
         {
             let mut dedup = lock_or_recover(&self.dedup);
             dedup.retain(|_, (at, _, _)| now.duration_since(*at) < entry_ttl);
+            if !dedup.contains_key(&key) {
+                enforce_map_cap(&mut dedup, MAX_TRACKED_KEYS, |(at, _, _)| *at);
+            }
             dedup.insert(key, (now, id.clone(), 1));
         }
 
@@ -2065,6 +2105,9 @@ impl AppState {
         {
             let mut seq = self.session_seq.lock_safe();
             seq.retain(|_, (_, at)| now.duration_since(*at) < SESSION_SEQ_TTL);
+            if !seq.contains_key(&session_key) {
+                enforce_map_cap(&mut seq, MAX_TRACKED_KEYS, |(_, at)| *at);
+            }
             let entry = seq.entry(session_key.clone()).or_insert((0, now));
             entry.0 += 1;
             entry.1 = now;
@@ -7507,5 +7550,132 @@ mod tests {
         let token2 = lock_or_recover(&st.snoozed)[0].token;
         assert!(st.wake_snoozed(token2));
         assert!(lock_or_recover(&st.current).is_some());
+    }
+
+    #[test]
+    fn mask_close_current_preserves_other_backed_out_entries() {
+        let (st, _audio_rx) = state();
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-mask-1",
+                "title_hint": "遮罩1",
+            }),
+            EventOrigin::Live,
+        );
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-mask-2",
+                "title_hint": "遮罩2",
+            }),
+            EventOrigin::Live,
+        );
+        let ids: Vec<String> = st.pending_items().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids.len(), 2);
+        let (r1, r2) = (ids[0].clone(), ids[1].clone());
+
+        {
+            let mut backed = lock_or_recover(&st.mask_backed_out);
+            backed.insert(r1.clone());
+            backed.insert(r2.clone());
+        }
+        *lock_or_recover(&st.mask_shown) = Some(r1.clone());
+
+        st.mask_close_current();
+        st.dismiss(&r1, "mask:ack");
+
+        assert!(lock_or_recover(&st.mask_shown).is_none());
+        let backed = lock_or_recover(&st.mask_backed_out);
+        assert!(!backed.contains(&r1));
+        assert!(backed.contains(&r2));
+        drop(backed);
+
+        st.mask_close_any();
+        assert!(lock_or_recover(&st.mask_backed_out).is_empty());
+    }
+
+    #[test]
+    fn dedup_merge_updates_snoozed_duplicates_and_respects_dnd_hide() {
+        let (st, _audio_rx) = state();
+        let now_min = local_minute_now();
+        {
+            let mut s = lock_or_recover(&st.settings);
+            s.dnd_enabled = true;
+            s.dnd_start_min = now_min;
+            s.dnd_end_min = (now_min + 60) % (24 * 60);
+            s.dnd_hide_cards = true;
+        }
+        st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-dup-dnd",
+                "title_hint": "重复免打扰",
+            }),
+            EventOrigin::Live,
+        );
+        assert!(st.in_dnd_window());
+        assert_eq!(st.pending(), 1);
+        // 即使免打扰隐藏卡片，重复事件也应正常合并并返回 deduped，计数同步到待处理与当前记录。
+        let res_dnd = st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-dup-dnd",
+                "title_hint": "重复免打扰",
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(res_dnd["deduped"], serde_json::json!(true));
+        assert_eq!(st.pending_items()[0].duplicates, 2);
+        assert_eq!(
+            lock_or_recover(&st.current).as_ref().map(|r| r.duplicates),
+            Some(2)
+        );
+
+        // 延后后再收到重复事件，延后队列中的 duplicates 也应同步递增。
+        let rid = st.pending_items()[0].id.clone();
+        let _ = st
+            .snooze_reminder_for(Some(&rid), 5, UiSource::Card)
+            .unwrap();
+        let res_snz = st.handle_event(
+            serde_json::json!({
+                "kind": "event",
+                "agent": "codex",
+                "event": "needs_input",
+                "session_id": "s-dup-dnd",
+                "title_hint": "重复免打扰",
+            }),
+            EventOrigin::Live,
+        );
+        assert_eq!(res_snz["deduped"], serde_json::json!(true));
+        assert_eq!(lock_or_recover(&st.snoozed)[0].reminder.duplicates, 3);
+    }
+
+    #[test]
+    fn enforce_map_cap_evicts_oldest_entries_only() {
+        let base = Instant::now();
+        let mut map = HashMap::new();
+        map.insert("oldest".to_string(), base);
+        map.insert("older".to_string(), base + Duration::from_secs(10));
+        map.insert("newer".to_string(), base + Duration::from_secs(20));
+        map.insert("newest".to_string(), base + Duration::from_secs(30));
+
+        enforce_map_cap(&mut map, 3, |at| *at);
+        assert_eq!(map.len(), 2);
+        assert!(!map.contains_key("oldest"));
+        assert!(!map.contains_key("older"));
+        assert!(map.contains_key("newer"));
+        assert!(map.contains_key("newest"));
+
+        map.insert("latest".to_string(), base + Duration::from_secs(40));
+        assert_eq!(map.len(), 3);
     }
 }

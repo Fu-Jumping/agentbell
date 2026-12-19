@@ -8,13 +8,18 @@ use tauri_plugin_notification::NotificationExt;
 
 // ---------------- 单实例与窗口鉴权 ----------------
 
-/// 仅允许主设置窗口调用敏感的设置/历史/控制命令，防止其他只读展示窗口越权调用。
-pub(crate) fn require_settings_window(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() == "settings" {
+/// 限制命令只允许特定标签的窗口调用，防止越权访问。
+pub(crate) fn require_window_label(window: &WebviewWindow, expected: &str) -> Result<(), String> {
+    if window.label() == expected {
         Ok(())
     } else {
         Err("forbidden window".into())
     }
+}
+
+/// 仅允许主设置窗口调用敏感的设置/历史/控制命令，防止其他只读展示窗口越权调用。
+pub(crate) fn require_settings_window(window: &WebviewWindow) -> Result<(), String> {
+    require_window_label(window, "settings")
 }
 
 #[cfg(windows)]
@@ -1730,22 +1735,23 @@ pub fn anchor_fullscreen_primary(window: &WebviewWindow) {
 /// 弹窗密度档（第 3 波）决定窗口宽度与高度上限——大字档字号大，同一内容
 /// 占高更多，上限相应放宽避免正文被裁；标准档与改动前写死的 380×460 一致。
 #[tauri::command]
-pub fn resize_card(state: tauri::State<'_, Arc<AppState>>, height: f64) {
+pub fn resize_card(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    height: f64,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     if !height.is_finite() {
-        return;
+        return Ok(());
     }
-    let Some(app) = state.app.get() else {
-        return;
+    let (width, max_h) = {
+        let s = crate::state::lock_or_recover(&state.settings);
+        let (width, _) = s.card_density.card_size();
+        (width, s.card_density.card_max_height())
     };
-    if let Some(window) = app.get_webview_window("card") {
-        let (width, max_h) = {
-            let s = crate::state::lock_or_recover(&state.settings);
-            let (width, _) = s.card_density.card_size();
-            (width, s.card_density.card_max_height())
-        };
-        let h = height.clamp(120.0, max_h);
-        anchor_card_in_place(state.inner().as_ref(), &window, width, h);
-    }
+    let h = height.clamp(120.0, max_h);
+    anchor_card_in_place(state.inner().as_ref(), &window, width, h);
+    Ok(())
 }
 
 /// 卡片内容高度重算时按卡片当前所在显示器锚定，避免鼠标晃动到副屏导致卡片跳屏/缩放畸变。
@@ -1805,31 +1811,49 @@ fn anchor_card_in_place(state: &AppState, window: &WebviewWindow, logical_w: f64
 
 /// 列表行内撤销单条提醒。
 #[tauri::command]
-pub fn ack_one(state: tauri::State<'_, Arc<AppState>>, id: String) {
+pub fn ack_one(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     state.dismiss(&id, "ui:ack_one");
+    Ok(())
 }
 
 #[tauri::command]
 pub fn snooze_card(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     id: Option<String>,
     minutes: Option<u64>,
-) -> bool {
-    state
+) -> Result<bool, String> {
+    require_window_label(&window, "card")?;
+    Ok(state
         .snooze_reminder(id.as_deref(), minutes.unwrap_or(5))
-        .is_some()
+        .is_some())
 }
 
 /// 仅收起当前视图（不确认任何提醒）。
 #[tauri::command]
-pub fn dismiss_view(state: tauri::State<'_, Arc<AppState>>) {
+pub fn dismiss_view(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     crate::pipe::log("dismiss_view");
     hide_card(state.inner().as_ref());
+    Ok(())
 }
 
 #[tauri::command]
-pub fn ack(state: tauri::State<'_, Arc<AppState>>) {
+pub fn ack(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     state.ack_all("ui:ack");
+    Ok(())
 }
 
 /// 卡片上的「知道了」（本次任务 2）：交由状态侧按「确认需二次点击」开关
@@ -1837,16 +1861,27 @@ pub fn ack(state: tauri::State<'_, Arc<AppState>>) {
 /// 第二次点击才确认。待处理列表的「全部确认」与行内「×」仍走 ack/ack_one，
 /// 不在此列。键盘的回车/ Esc 确认同样维持一次按键即确认。
 #[tauri::command]
-pub fn ack_click(state: tauri::State<'_, Arc<AppState>>) {
+pub fn ack_click(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     state.ack_click();
+    Ok(())
 }
 
 /// 卡片标题与正文区域的点击（本次任务 1）：按设置的「点击卡片」档分流——
 /// 打开对话（默认，与右下角跳转按钮同路）/ 打开项目 / 确认掉（与「知道了」
 /// 一致）。两个按钮各走各的，不受影响。
 #[tauri::command]
-pub fn card_blank_click(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
+pub fn card_blank_click(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: Option<String>,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     card_blank_click_inner(state.inner().as_ref(), id);
+    Ok(())
 }
 
 /// card_blank_click 的实质逻辑：按当前设置分流到三个动作，测试直接调它。
@@ -1865,8 +1900,13 @@ pub fn card_blank_click_inner(state: &AppState, id: Option<String>) {
 }
 
 #[tauri::command]
-pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
+pub fn dismiss(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     state.ack_all("ui:dismiss");
+    Ok(())
 }
 
 /// 卡片上的「打开对话 / 打开项目」：按智能体能力调起对应程序。
@@ -1875,8 +1915,14 @@ pub fn dismiss(state: tauri::State<'_, Arc<AppState>>) {
 /// 会话级深链打不开（协议未注册、版本不认）就退到项目目录，
 /// 避免用户点了没反应还以为程序坏了。打开成功后撤销这一条提醒——人已经去处理了。
 #[tauri::command]
-pub fn open_session(state: tauri::State<'_, Arc<AppState>>, id: Option<String>) {
+pub fn open_session(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: Option<String>,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     open_session_inner(state.inner().as_ref(), id, crate::state::UiSource::Card);
+    Ok(())
 }
 
 /// open_session 的实质逻辑：遮罩上的「打开对话」（4.7）、卡片按钮与主界面的
@@ -1986,46 +2032,65 @@ fn workspace_open_plan(agent: &str, cwd: &str) -> WorkspaceOpen {
 
 /// 遮罩上的「知道了」：确认这一条（移出待处理清单），遮罩随之收起。
 #[tauri::command]
-pub fn mask_ack(state: tauri::State<'_, Arc<AppState>>, id: String) {
+pub fn mask_ack(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    require_window_label(&window, "mask")?;
     crate::pipe::log(&format!("mask ack id={id}"));
     let inner = state.inner().as_ref();
-    inner.mask_close_any();
+    inner.mask_close_current();
     inner.dismiss(&id, "mask:ack");
+    Ok(())
 }
 
 /// 遮罩上的「打开对话」：与卡片按钮同一套落点跳转（会话/项目/窗口/目录四档），
 /// 跳转成功提醒随之撤销；无论成败都先收起遮罩——遮罩是最后通牒形态，
 /// 点过按钮就算处理过这一次，提醒没撤掉时托盘列表里仍找得回。
 #[tauri::command]
-pub fn mask_open(state: tauri::State<'_, Arc<AppState>>, id: String) {
+pub fn mask_open(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    require_window_label(&window, "mask")?;
     crate::pipe::log(&format!("mask open id={id}"));
     let inner = state.inner().as_ref();
-    inner.mask_close_any();
+    inner.mask_close_current();
     open_session_inner(inner, Some(id), crate::state::UiSource::Card);
+    Ok(())
 }
 
 /// 点遮罩任意空白处退回：收起遮罩，这一条不再自动重试（提醒仍在待处理清单里）。
 #[tauri::command]
-pub fn mask_back(state: tauri::State<'_, Arc<AppState>>) {
+pub fn mask_back(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    require_window_label(&window, "mask")?;
     let backed = state.inner().as_ref().mask_back_out();
     crate::pipe::log(&format!(
         "mask back id={}",
         backed.as_deref().unwrap_or("-")
     ));
+    Ok(())
 }
 
 #[tauri::command]
 pub fn mask_snooze(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     id: String,
     minutes: Option<u64>,
-) -> bool {
+) -> Result<bool, String> {
+    require_window_label(&window, "mask")?;
     crate::pipe::log(&format!("mask snooze id={id}"));
     let inner = state.inner().as_ref();
-    inner.mask_close_any();
-    inner
+    inner.mask_close_current();
+    Ok(inner
         .snooze_reminder(Some(&id), minutes.unwrap_or(5))
-        .is_some()
+        .is_some())
 }
 
 /// 历史条目的点击回跳（4.6 第一步）：按 id 从本机历史留底里找出那条记录，
@@ -2033,8 +2098,14 @@ pub fn mask_snooze(
 /// 历史条目不在待处理清单里，没有撤销动作；打开成功后收起回看视图——
 /// 人已经被带去处理了，视图还挂在屏幕上反而碍事。
 #[tauri::command]
-pub fn open_history_entry(state: tauri::State<'_, Arc<AppState>>, id: String) {
+pub fn open_history_entry(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    require_window_label(&window, "card")?;
     open_history_entry_inner(state.inner().as_ref(), &id, crate::state::UiSource::Card);
+    Ok(())
 }
 
 /// 历史条目点击回跳的实质逻辑（三区工作台）：按 id 从本机历史留底里找出那条

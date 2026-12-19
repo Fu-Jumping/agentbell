@@ -1734,7 +1734,8 @@ pub async fn export_settings(
         else {
             return Ok(None);
         };
-        std::fs::write(&path, json).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
+        agentbell_core::util::atomic_write(&path, json.as_bytes())
+            .map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
         Ok(Some(path))
     })
     .await
@@ -1744,6 +1745,29 @@ pub async fn export_settings(
     };
     crate::pipe::log(&format!("settings exported path={}", path.display()));
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+fn read_bounded_utf8(
+    path: &std::path::Path,
+    max_bytes: u64,
+    lang: agentbell_core::i18n::Lang,
+) -> Result<String, String> {
+    use agentbell_core::i18n::{t1, Key};
+    use std::io::Read;
+    let file =
+        std::fs::File::open(path).map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(t1(
+            Key::ImportReadFailed,
+            lang,
+            &format!("file too large (> {max_bytes} bytes)"),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))
 }
 
 /// 导入设置文件：选中后先校验（语法与字段），不合格明确报错且当前设置
@@ -1769,17 +1793,7 @@ pub async fn import_settings(
     };
     let read_path = path.clone();
     let raw = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        let meta = std::fs::metadata(&read_path)
-            .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
-        if meta.len() > MAX_IMPORT_BYTES {
-            return Err(t1(
-                Key::ImportReadFailed,
-                lang,
-                &format!("file too large ({} bytes)", meta.len()),
-            ));
-        }
-        std::fs::read_to_string(&read_path)
-            .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))
+        read_bounded_utf8(&read_path, MAX_IMPORT_BYTES, lang)
     })
     .await
     .map_err(|e| t1(Key::PickBoxError, lang, &e.to_string()))??;
@@ -1808,9 +1822,13 @@ pub async fn import_settings(
 
 /// 主界面（设置窗口）读取设置：完整设置对象外加当前生效语言与系统语言。
 #[tauri::command]
-pub fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+pub fn get_settings(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
     let snapshot = crate::state::lock_or_recover(&state.settings).clone();
-    settings_value_with_langs(&snapshot)
+    Ok(settings_value_with_langs(&snapshot))
 }
 
 /// 设置页「出现屏幕」行的显隐依据（2.3）：本机接了几块屏。
@@ -1822,14 +1840,18 @@ pub struct ScreenSetup {
 }
 
 #[tauri::command]
-pub fn screen_setup(app: tauri::AppHandle) -> ScreenSetup {
+pub fn screen_setup(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<ScreenSetup, String> {
+    crate::win::require_settings_window(&window)?;
     let count = app
         .available_monitors()
         .map(|monitors| monitors.len())
         .unwrap_or(1);
-    ScreenSetup {
+    Ok(ScreenSetup {
         multi_monitor: count > 1,
-    }
+    })
 }
 
 /// 设置页「接入过的助手」一行（3.4 专属提示音 / 2.7 按助手开关）的数据。
@@ -1874,8 +1896,10 @@ pub(crate) fn merge_known_agents(
 /// 没接入过任何助手时返回空列表，设置页整块只留「运行出错时弹卡片」开关。
 #[tauri::command]
 pub async fn connected_agents(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Vec<AgentInfo>, String> {
+    crate::win::require_settings_window(&window)?;
     // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
     // 不读真实历史。
     let path = crate::state::lock_or_recover(&state.history_file).clone();
@@ -1913,8 +1937,10 @@ pub struct ProjectInfo {
 /// 设置页整块不出现。
 #[tauri::command]
 pub async fn connected_projects(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<Vec<ProjectInfo>, String> {
+    crate::win::require_settings_window(&window)?;
     // 历史留底路径走 state.history_file：自动检查把它指到临时文件即可隔离，
     // 不读真实历史。
     let path = crate::state::lock_or_recover(&state.history_file).clone();
@@ -2221,7 +2247,8 @@ pub async fn export_history_csv(
         else {
             return Ok(None);
         };
-        std::fs::write(&target, content).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
+        agentbell_core::util::atomic_write(&target, content.as_bytes())
+            .map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
         Ok(Some(target.to_string_lossy().into_owned()))
     })
     .await
@@ -2264,7 +2291,8 @@ pub async fn export_history_json(
         else {
             return Ok(None);
         };
-        std::fs::write(&target, content).map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
+        agentbell_core::util::atomic_write(&target, content.as_bytes())
+            .map_err(|e| t1(Key::WriteFailed, lang, &e.to_string()))?;
         Ok(Some(target.to_string_lossy().into_owned()))
     })
     .await
@@ -2459,12 +2487,15 @@ pub fn preview_sound(
 /// 参数由界面直接带上，不等保存落盘，点了立刻能听到效果。
 #[tauri::command]
 pub fn preview_voice(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     voice: Option<String>,
     rate: i32,
     volume: u8,
-) {
+) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     state.preview_voice(voice, rate, volume);
+    Ok(())
 }
 
 /// 设置页「打开历史记录」：与托盘菜单的「历史提醒」走同一入口（4.6 第一步）。
@@ -2482,15 +2513,22 @@ pub fn open_history_view(
 /// 开着开关且选了键位但这里返回 false，即键位被系统或其他程序占用，
 /// 界面据此在该行标注「键位被占用，换个组合」。
 #[tauri::command]
-pub fn hotkey_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
-    state.hotkey_status()
+pub fn hotkey_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(state.hotkey_status())
 }
 
 /// 设置页「嗓音」下拉的数据：本机已装的五语可用人声（简中/繁中/英文/日文/西文，条目
 /// 带语种标识，第 4 波）——界面据此在下拉里区分语种，不再只列中文人声。
 /// 朗读接口在本机枚举，全程不联网；枚举失败返回空列表，界面据此隐藏该选项。
 #[tauri::command]
-pub async fn list_voices() -> Result<Vec<crate::audio::VoiceInfo>, String> {
+pub async fn list_voices(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<crate::audio::VoiceInfo>, String> {
+    crate::win::require_settings_window(&window)?;
     Ok(
         tauri::async_runtime::spawn_blocking(crate::audio::list_supported_voices)
             .await
@@ -2500,8 +2538,13 @@ pub async fn list_voices() -> Result<Vec<crate::audio::VoiceInfo>, String> {
 
 /// 设置页右下角「发送测试提醒」：按当前设置弹一张卡片，方便预览位置。
 #[tauri::command]
-pub fn send_test(state: tauri::State<'_, Arc<AppState>>) {
+pub fn send_test(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     state.emit_test();
+    Ok(())
 }
 
 // ---------------- 设置窗口的界面状态（本次运行期间，不落盘） ----------------
@@ -2545,11 +2588,10 @@ pub fn normalize_settings_page(page: &str) -> &str {
 /// 另带当前生效语言（effective_language，第 2 波）：主界面每次新建打开与
 /// 首屏加载都从这里同步语言，防止先闪简中再切语言。
 pub fn get_settings_ui_inner(state: &AppState) -> serde_json::Value {
-    let (view, tab, page) = state
-        .settings_win
-        .lock()
-        .map(|memory| (memory.view.clone(), memory.tab.clone(), memory.page.clone()))
-        .unwrap_or_default();
+    let (view, tab, page) = {
+        let memory = crate::state::lock_or_recover(&state.settings_win);
+        (memory.view.clone(), memory.tab.clone(), memory.page.clone())
+    };
     let language = state.effective_language().code().to_string();
     serde_json::json!({
         "view": crate::win::normalize_main_view(&view),
@@ -2562,8 +2604,12 @@ pub fn get_settings_ui_inner(state: &AppState) -> serde_json::Value {
 /// 主界面上次停留的落点：窗口打开时页面先问这个，再决定显示哪个一级视图、
 /// 列表页签与分类页（三区工作台，产品决定 8）。
 #[tauri::command]
-pub fn get_settings_ui(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
-    get_settings_ui_inner(state.inner().as_ref())
+pub fn get_settings_ui(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(get_settings_ui_inner(state.inner().as_ref()))
 }
 
 /// 主界面切换落点时记下的实质逻辑（只在本次运行期间，不落盘）：一级视图、
@@ -2578,28 +2624,30 @@ pub fn save_settings_ui_inner(
     let view = view.map(|v| crate::win::normalize_main_view(&v).to_string());
     let tab = tab.map(|t| crate::win::normalize_main_tab(&t).to_string());
     let page = page.map(|p| normalize_settings_page(&p).to_string());
-    if let Ok(mut memory) = state.settings_win.lock() {
-        if let Some(view) = view {
-            memory.view = view;
-        }
-        if let Some(tab) = tab {
-            memory.tab = tab;
-        }
-        if let Some(page) = page {
-            memory.page = page;
-        }
+    let mut memory = crate::state::lock_or_recover(&state.settings_win);
+    if let Some(view) = view {
+        memory.view = view;
+    }
+    if let Some(tab) = tab {
+        memory.tab = tab;
+    }
+    if let Some(page) = page {
+        memory.page = page;
     }
 }
 
 /// 主界面切换落点时记下（只在本次运行期间，不落盘）。
 #[tauri::command]
 pub fn save_settings_ui(
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
     view: Option<String>,
     tab: Option<String>,
     page: Option<String>,
-) {
-    save_settings_ui_inner(state.inner().as_ref(), view, tab, page)
+) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
+    save_settings_ui_inner(state.inner().as_ref(), view, tab, page);
+    Ok(())
 }
 
 /// 主界面左下角「运行状态」的数据：暂停、限时静音、会议模式、定时免打扰、
@@ -2622,29 +2670,46 @@ fn status_snapshot(state: &AppState) -> serde_json::Value {
 
 /// 设置页「运行状态」：窗口可见时页面定期来问，数字与托盘保持一致。
 #[tauri::command]
-pub fn settings_status(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
-    status_snapshot(&state)
+pub fn settings_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
+    Ok(status_snapshot(&state))
 }
 
 /// 设置页「暂停 / 恢复」按钮：与托盘菜单同一入口，返回切换后的运行状态。
 #[tauri::command]
-pub fn settings_toggle_pause(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+pub fn settings_toggle_pause(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
     state.toggle_pause();
-    status_snapshot(&state)
+    Ok(status_snapshot(&state))
 }
 
 /// 设置页「静音 / 取消」按钮：与静音快捷键同一入口（按「快捷静音默认时长」静音，
 /// 静音中则取消），返回切换后的运行状态。
 #[tauri::command]
-pub fn settings_toggle_mute(state: tauri::State<'_, Arc<AppState>>) -> serde_json::Value {
+pub fn settings_toggle_mute(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    crate::win::require_settings_window(&window)?;
     state.toggle_mute();
-    status_snapshot(&state)
+    Ok(status_snapshot(&state))
 }
 
 /// 设置页「待处理列表」按钮：与托盘菜单同一入口。
 #[tauri::command]
-pub fn settings_open_pending_list(state: tauri::State<'_, Arc<AppState>>) {
+pub fn settings_open_pending_list(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    crate::win::require_settings_window(&window)?;
     state.open_pending_list();
+    Ok(())
 }
 
 /// 设置页「打开数据文件夹」（本次任务 3）：在文件管理器中打开程序数据目录
@@ -5832,41 +5897,41 @@ mod tests {
         assert!(apply_scenario_preset(&base, "invalid", agentbell_core::i18n::Lang::En).is_err());
     }
 
-    #[test]
-    fn no_prod_mutex_lock_unwrap_in_gui() {
-        fn prod_slice(src: &str) -> &str {
-            let mut offset = 0usize;
-            while let Some(rel) = src[offset..].find("mod tests") {
-                let pos = offset + rel;
-                let line_start = src[..pos].rfind('\n').map_or(0, |i| i + 1);
-                if src[line_start..pos].trim().is_empty() {
-                    let mut attrs: Vec<&str> = src[..line_start].lines().rev().collect();
-                    let mut cut = line_start;
-                    let mut saw_cfg_test = false;
-                    for line in attrs.drain(..) {
-                        let t = line.trim();
-                        if t.is_empty() {
-                            break;
-                        }
-                        if t.starts_with("#[") {
-                            cut = cut.saturating_sub(line.len() + 1);
-                            if t == "#[cfg(test)]" {
-                                saw_cfg_test = true;
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
+    fn prod_slice(src: &str) -> &str {
+        let mut offset = 0usize;
+        while let Some(rel) = src[offset..].find("mod tests") {
+            let pos = offset + rel;
+            let line_start = src[..pos].rfind('\n').map_or(0, |i| i + 1);
+            if src[line_start..pos].trim().is_empty() {
+                let mut attrs: Vec<&str> = src[..line_start].lines().rev().collect();
+                let mut cut = line_start;
+                let mut saw_cfg_test = false;
+                for line in attrs.drain(..) {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        break;
                     }
-                    if saw_cfg_test {
-                        return &src[..cut.min(src.len())];
+                    if t.starts_with("#[") {
+                        cut = cut.saturating_sub(line.len() + 1);
+                        if t == "#[cfg(test)]" || t.starts_with("#[cfg(all(test,") {
+                            saw_cfg_test = true;
+                            break;
+                        }
+                    } else {
+                        break;
                     }
                 }
-                offset = pos + "mod tests".len();
+                if saw_cfg_test {
+                    return &src[..cut.min(src.len())];
+                }
             }
-            src
+            offset = pos + "mod tests".len();
         }
+        src
+    }
 
+    #[test]
+    fn no_prod_mutex_lock_unwrap_in_gui() {
         let files: &[(&str, &str)] = &[
             ("state.rs", include_str!("state.rs")),
             ("win.rs", include_str!("win.rs")),
@@ -6013,5 +6078,88 @@ mod tests {
                 assert_eq!(keys, base_keys, "{page}: key set mismatch in {lang}");
             }
         }
+    }
+
+    #[test]
+    fn read_bounded_utf8_enforces_limit_and_validates_utf8() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentbell-bounded-utf8-{}-{}",
+            std::process::id(),
+            chrono::Local::now()
+                .timestamp_nanos_opt()
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lang = agentbell_core::i18n::Lang::En;
+
+        let ok_path = dir.join("ok.json");
+        std::fs::write(&ok_path, "{\"ok\":1}").unwrap();
+        assert_eq!(read_bounded_utf8(&ok_path, 8, lang).unwrap(), "{\"ok\":1}");
+        assert!(read_bounded_utf8(&ok_path, 7, lang).is_err());
+
+        let bad_utf8 = dir.join("bad.json");
+        std::fs::write(&bad_utf8, [0xff, 0xfe, 0x7b, 0x7d]).unwrap();
+        assert!(read_bounded_utf8(&bad_utf8, 64, lang).is_err());
+
+        let missing = dir.join("missing.json");
+        assert!(read_bounded_utf8(&missing, 64, lang).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_prod_raw_fs_write_in_gui() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(&src_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let prod = prod_slice(&text);
+            for (idx, line) in prod.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                assert!(
+                    !trimmed.contains("fs::write("),
+                    "{}:{} uses raw fs::write in production code (use agentbell_core::util::atomic_write)",
+                    path.file_name().unwrap().to_string_lossy(),
+                    idx + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_gui_tauri_commands_enforce_window_guard() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let checks: &[(&str, &str)] = &[
+            ("settings.rs", "require_settings_window(&window)?"),
+            ("mainui.rs", "require_settings_window(&window)?"),
+            ("win.rs", "require_window_label(&window,"),
+            ("indicators.rs", "require_window_label(&window,"),
+        ];
+        let mut total = 0usize;
+        for (file, guard) in checks {
+            let text = std::fs::read_to_string(src_dir.join(file)).unwrap();
+            let prod = prod_slice(&text);
+            let mut parts = prod.split("#[tauri::command]");
+            let _ = parts.next();
+            for (idx, block) in parts.enumerate() {
+                let body = block.split("\n// ---").next().unwrap_or(block);
+                assert!(
+                    body.contains(guard),
+                    "{file} command #{} is missing window guard `{guard}`",
+                    idx + 1
+                );
+                total += 1;
+            }
+        }
+        assert_eq!(
+            total, 59,
+            "expected all 59 GUI Tauri commands to be guarded"
+        );
     }
 }

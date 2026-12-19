@@ -310,10 +310,24 @@ fn record_created_file(agent: &str, original: &Path) -> Result<(), String> {
     record_created_file_in(&paths::backups_dir(), agent, original)
 }
 
+fn is_safe_backup_entry_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 /// 把一个原配置文件备份到指定备份根；若清单里已记录该文件的安装前快照且文件仍在，
 /// 保留最初那份安装前快照不被重复安装覆盖。返回备份文件路径（保留旧快照时也返回）。
 fn backup_into(root: &Path, agent: &str, original: &Path) -> Result<Option<PathBuf>, String> {
-    if !original.is_file() {
+    if !std::fs::symlink_metadata(original)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
+    {
         return Ok(None);
     }
     let dir = agent_backup_dir_in(root, agent);
@@ -321,7 +335,10 @@ fn backup_into(root: &Path, agent: &str, original: &Path) -> Result<Option<PathB
     let backup = dir.join(&name);
     let mut entries = read_manifest_in(root, agent);
     let orig_str = original.to_string_lossy().to_string();
-    if entries.get(&name).map(String::as_str) == Some(orig_str.as_str()) && backup.is_file() {
+    let backup_is_regular = std::fs::symlink_metadata(&backup)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false);
+    if entries.get(&name).map(String::as_str) == Some(orig_str.as_str()) && backup_is_regular {
         return Ok(Some(backup));
     }
     if entries
@@ -336,10 +353,17 @@ fn backup_into(root: &Path, agent: &str, original: &Path) -> Result<Option<PathB
             &[&dir.display().to_string(), &e.to_string()],
         )
     })?;
-    std::fs::copy(original, &backup).map_err(|e| {
+    let data = agentbell_core::util::read_bounded_bytes(original, MAX_BACKUP_RESTORE_BYTES)
+        .map_err(|e| {
+            trf(
+                CliKey::ErrBackupFailed,
+                &[&original.display().to_string(), &e.to_string()],
+            )
+        })?;
+    atomic_write(&backup, &data).map_err(|e| {
         trf(
             CliKey::ErrBackupFailed,
-            &[&original.display().to_string(), &e.to_string()],
+            &[&original.display().to_string(), &e],
         )
     })?;
     entries.insert(name, orig_str);
@@ -376,13 +400,25 @@ fn restore_from(root: &Path, agent: &str, dry_run: bool) -> Result<RestoreReport
     for (name, original) in &entries {
         let target = PathBuf::from(original);
         if name.starts_with(CREATED_PREFIX) {
-            if target.exists() {
+            let is_regular = std::fs::symlink_metadata(&target)
+                .map(|m| m.file_type().is_file())
+                .unwrap_or(false);
+            if is_regular {
                 created_to_remove.push(target);
             }
             continue;
         }
+        if !is_safe_backup_entry_name(name) {
+            return Err(trf(
+                CliKey::ErrRestoreFailed,
+                &[original, "invalid backup entry name"],
+            ));
+        }
         let backup = agent_backup_dir_in(root, agent).join(name);
-        if !backup.is_file() {
+        let backup_is_regular = std::fs::symlink_metadata(&backup)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false);
+        if !backup_is_regular {
             return Err(trf(
                 CliKey::ErrBackupFileMissing,
                 &[&backup.display().to_string()],
@@ -2790,5 +2826,36 @@ mod safety_net_tests {
         std::fs::write(&path, big).unwrap();
         assert!(read_json(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_rejects_path_traversal_backup_entry_name() {
+        let root = temp_root("traversal");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, "secret").unwrap();
+        let target = home.join("settings.json");
+
+        std::fs::create_dir_all(agent_backup_dir_in(&root, "codex")).unwrap();
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "../outside.txt".to_string(),
+            target.to_string_lossy().to_string(),
+        );
+        write_manifest_in(&root, "codex", &entries).unwrap();
+        assert!(restore_from(&root, "codex", false).is_err());
+        assert!(!target.exists());
+
+        entries.clear();
+        entries.insert(
+            "sub/nested.json".to_string(),
+            target.to_string_lossy().to_string(),
+        );
+        write_manifest_in(&root, "codex", &entries).unwrap();
+        assert!(restore_from(&root, "codex", false).is_err());
+        assert!(!target.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

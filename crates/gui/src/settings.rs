@@ -1290,8 +1290,14 @@ impl Settings {
                 }
             }
         }
-        self.agent_sound_files
-            .retain(|_, path| crate::sound::is_managed_sound_path(path));
+        let mut clean_agent_sounds = std::collections::HashMap::new();
+        for (agent, path) in std::mem::take(&mut self.agent_sound_files) {
+            let key = agent.trim().to_ascii_lowercase();
+            if !key.is_empty() && crate::sound::is_managed_sound_path(&path) {
+                clean_agent_sounds.insert(key, path);
+            }
+        }
+        self.agent_sound_files = clean_agent_sounds;
 
         let mut projects: Vec<String> = self
             .muted_projects
@@ -1303,6 +1309,7 @@ impl Settings {
         projects.dedup();
         self.muted_projects = projects;
 
+        self.muted_agents = sanitize_agent_ids(std::mem::take(&mut self.muted_agents));
         self.muted_keywords = sanitize_muted_keywords(std::mem::take(&mut self.muted_keywords));
         self.terminal_extra_exes =
             sanitize_exe_names(std::mem::take(&mut self.terminal_extra_exes));
@@ -1753,21 +1760,8 @@ fn read_bounded_utf8(
     lang: agentbell_core::i18n::Lang,
 ) -> Result<String, String> {
     use agentbell_core::i18n::{t1, Key};
-    use std::io::Read;
-    let file =
-        std::fs::File::open(path).map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(t1(
-            Key::ImportReadFailed,
-            lang,
-            &format!("file too large (> {max_bytes} bytes)"),
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))
+    agentbell_core::util::read_bounded_string(path, max_bytes)
+        .map_err(|e| t1(Key::ImportReadFailed, lang, &e.to_string()))
 }
 
 /// 导入设置文件：选中后先校验（语法与字段），不合格明确报错且当前设置
@@ -5648,6 +5642,22 @@ mod tests {
             Vec::<String>::new(),
             "空条目剔除"
         );
+    }
+
+    #[test]
+    fn sanitize_normalizes_muted_agents_and_drops_invalid_sound_paths() {
+        let mut s = Settings::default();
+        s.muted_agents = vec![" Codex ".into(), "zcode, CODEX".into(), "  ".into()];
+        s.agent_sound_files
+            .insert("  ".into(), r"C:\outside\fake.wav".into());
+        s.agent_sound_files
+            .insert(" Codex ".into(), r"C:\outside\fake.wav".into());
+        s.sanitize();
+        assert_eq!(
+            s.muted_agents,
+            vec!["codex".to_string(), "zcode".to_string()]
+        );
+        assert!(s.agent_sound_files.is_empty());
     }
 
     // ---------------- 第 8 波：设置导出与导入 ----------------

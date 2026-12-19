@@ -22,13 +22,29 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// 校验文件路径是否安全地位于数据目录 sounds/ 内（防止 WebView 或导入配置传入 UNC/任意本地路径）。
-pub fn is_managed_sound_path(raw: &str) -> bool {
-    let candidate = Path::new(raw.trim());
-    if raw.trim().is_empty() || !ALLOWED.contains(&extension(candidate).as_str()) {
+fn read_audio_header(file: &mut std::fs::File) -> std::io::Result<([u8; 12], usize)> {
+    use std::io::Read;
+    let mut head = [0u8; 12];
+    let mut filled = 0usize;
+    while filled < head.len() {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((head, filled))
+}
+
+fn is_managed_sound_path_in(raw: &str, dir: &Path) -> bool {
+    let trimmed = raw.trim();
+    let candidate = Path::new(trimmed);
+    let ext = extension(candidate);
+    if trimmed.is_empty() || !ALLOWED.contains(&ext.as_str()) {
         return false;
     }
-    let Ok(dir_canon) = sounds_dir().canonicalize() else {
+    let Ok(dir_canon) = dir.canonicalize() else {
         return false;
     };
     let Ok(file_canon) = candidate.canonicalize() else {
@@ -37,9 +53,26 @@ pub fn is_managed_sound_path(raw: &str) -> bool {
     if !file_canon.starts_with(&dir_canon) {
         return false;
     }
-    std::fs::metadata(&file_canon)
+    let Ok(mut file) = std::fs::File::open(&file_canon) else {
+        return false;
+    };
+    let ok_meta = file
+        .metadata()
         .map(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_BYTES)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !ok_meta {
+        return false;
+    }
+    let Ok((head, n)) = read_audio_header(&mut file) else {
+        return false;
+    };
+    (ext == "wav" && looks_like_wav_bytes(&head[..n]))
+        || (ext == "mp3" && looks_like_mp3_bytes(&head[..n]))
+}
+
+/// 校验文件路径是否安全地位于数据目录 sounds/ 内（防止 WebView 或导入配置传入 UNC/任意本地路径）。
+pub fn is_managed_sound_path(raw: &str) -> bool {
+    is_managed_sound_path_in(raw, &sounds_dir())
 }
 
 /// 只做检查、不搬文件：扩展名、大小与文件头在这里挡掉，错误信息直接给用户看
@@ -49,7 +82,11 @@ pub fn validate(path: &Path, lang: Lang) -> Result<(), String> {
     if !ALLOWED.contains(&ext.as_str()) {
         return Err(t(Key::SndOnlyWavMp3, lang).to_string());
     }
-    let meta = std::fs::metadata(path).map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
+    let mut file =
+        std::fs::File::open(path).map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
     if !meta.is_file() {
         return Err(t(Key::SndNotFile, lang).to_string());
     }
@@ -61,10 +98,11 @@ pub fn validate(path: &Path, lang: Lang) -> Result<(), String> {
         return Err(t1(Key::SndTooLarge, lang, &mb));
     }
     // WAV/MP3 头一眼就能验：扩展名对、内容却是别的东西（改后缀、下载不全）时直接挡掉。
-    if ext == "wav" && !looks_like_wav(path) {
-        return Err(t(Key::SndWavBroken, lang).to_string());
-    }
-    if ext == "mp3" && !looks_like_mp3(path) {
+    let (head, n) =
+        read_audio_header(&mut file).map_err(|_| t(Key::SndCannotRead, lang).to_string())?;
+    if (ext == "wav" && !looks_like_wav_bytes(&head[..n]))
+        || (ext == "mp3" && !looks_like_mp3_bytes(&head[..n]))
+    {
         return Err(t(Key::SndWavBroken, lang).to_string());
     }
     Ok(())
@@ -77,24 +115,6 @@ fn looks_like_wav_bytes(bytes: &[u8]) -> bool {
 fn looks_like_mp3_bytes(bytes: &[u8]) -> bool {
     (bytes.len() >= 3 && &bytes[0..3] == b"ID3")
         || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
-}
-
-fn looks_like_wav(path: &Path) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 12];
-    match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)) {
-        Ok(()) => looks_like_wav_bytes(&head),
-        Err(_) => false,
-    }
-}
-
-fn looks_like_mp3(path: &Path) -> bool {
-    use std::io::Read;
-    let mut head = [0u8; 3];
-    match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
-        Ok(n) => looks_like_mp3_bytes(&head[..n]),
-        _ => false,
-    }
 }
 
 /// 单次打开音频文件并完成大小、非空与魔数校验，消除校验与读取之间的空当及重复打开。
@@ -209,10 +229,10 @@ fn prune_unreferenced_in(dir: &Path, referenced: &std::collections::HashSet<Path
         .filter_map(|p| p.canonicalize().ok())
         .collect();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
             continue;
         }
+        let path = entry.path();
         let keep = path
             .canonicalize()
             .map(|c| canon_refs.contains(&c))
@@ -510,5 +530,34 @@ mod tests {
         assert!(read_bounded_sound_bytes_with_cap(&bad_magic, 32, Lang::En).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_managed_sound_path_in_enforces_dir_and_magic() {
+        let managed = temp_dir("managed-ok");
+        let outside = temp_dir("managed-out");
+        let wav = write_file(&managed, "ok.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ");
+        let mp3 = write_file(&managed, "ok.mp3", b"ID3....");
+        let fake_wav = write_file(&managed, "fake.wav", b"not-a-wav-file");
+        let fake_mp3 = write_file(&managed, "fake.mp3", b"not-an-mp3-file");
+        let ext_wav = write_file(&outside, "ext.wav", b"RIFF\x24\x00\x00\x00WAVEfmt ");
+
+        assert!(is_managed_sound_path_in(&wav.to_string_lossy(), &managed));
+        assert!(is_managed_sound_path_in(&mp3.to_string_lossy(), &managed));
+        assert!(!is_managed_sound_path_in(
+            &fake_wav.to_string_lossy(),
+            &managed
+        ));
+        assert!(!is_managed_sound_path_in(
+            &fake_mp3.to_string_lossy(),
+            &managed
+        ));
+        assert!(!is_managed_sound_path_in(
+            &ext_wav.to_string_lossy(),
+            &managed
+        ));
+
+        let _ = std::fs::remove_dir_all(&managed);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

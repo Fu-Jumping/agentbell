@@ -10,17 +10,24 @@ pub const VALUE_NAME: &str = "AgentBell";
 pub const MACOS_LAUNCH_AGENT_LABEL: &str = "com.agentbell.desktop";
 pub const LINUX_AUTOSTART_FILE: &str = "agentbell.desktop";
 
-/// 拼装写入 Windows Run 键的启动命令行：加双引号，避免用户名/路径里含空格时被拆段。
+/// 拼装写入 Windows Run 键的启动命令行：加双引号并清除控制字符与内嵌引号，避免路径拆分或参数注入。
 pub fn format_run_command(exe_path: &Path) -> String {
     let raw = exe_path.to_string_lossy();
-    let trimmed = raw.trim().trim_matches('"');
-    format!("\"{trimmed}\"")
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .collect();
+    format!("\"{clean}\"")
 }
 
 /// XML 文本转义（macOS LaunchAgent plist 用）。
 pub fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
+        if matches!(ch as u32, 0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F) {
+            continue;
+        }
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -123,6 +130,9 @@ pub fn linux_desktop_path(xdg_config_home: Option<&Path>, home: Option<&Path>) -
 fn escape_desktop_exec_arg(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
         match ch {
             '\\' => out.push_str(r"\\"),
             '"' => out.push_str(r#"\""#),
@@ -325,11 +335,15 @@ mod win {
         if value_type != REG_SZ && value_type != REG_EXPAND_SZ {
             return Ok(None);
         }
+        const MAX_REG_VALUE_BYTES: Dword = 64 * 1024;
         if needed == 0 {
             return Ok(Some(String::new()));
         }
+        if needed > MAX_REG_VALUE_BYTES {
+            return Err("registry autostart value exceeds 64 KiB".into());
+        }
         let mut buf = vec![0u8; needed as usize + 2];
-        let mut actual_len = needed;
+        let mut actual_len = buf.len() as Dword;
         // SAFETY: buf 至少容纳 needed 字节，且多留 2 字节防止未以 NUL 结尾的注册表值。
         let status = unsafe {
             RegQueryValueExW(
@@ -567,5 +581,29 @@ mod tests {
             ))
         );
         assert_eq!(linux_desktop_path(Some(Path::new("")), None), None);
+    }
+
+    #[test]
+    fn autostart_formatters_strip_control_chars_and_embedded_quotes() {
+        let win_cmd = format_run_command(Path::new("C:\\App\" /c calc\r\n\\agentbell.exe"));
+        assert!(win_cmd.starts_with('"') && win_cmd.ends_with('"'));
+        let inner = &win_cmd[1..win_cmd.len() - 1];
+        assert!(!inner.contains('"'), "{win_cmd}");
+        assert!(!inner.contains('\r') && !inner.contains('\n'), "{win_cmd}");
+
+        let desktop = format_linux_autostart_desktop(Path::new("/opt/app\nExec=evil\r/agentbell"));
+        assert_eq!(
+            desktop.lines().filter(|l| l.starts_with("Exec=")).count(),
+            1,
+            "{desktop}"
+        );
+        assert!(!desktop.contains('\r'), "{desktop}");
+
+        let plist = format_macos_launch_agent_plist(Path::new("/opt/app\0\x07/agentbell"));
+        assert!(!plist.contains('\0') && !plist.contains('\x07'), "{plist}");
+        assert_eq!(
+            parse_macos_launch_agent_program(&plist).as_deref(),
+            Some("/opt/app/agentbell")
+        );
     }
 }
